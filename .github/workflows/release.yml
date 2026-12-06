@@ -93,7 +93,7 @@ jobs:
                 owner, repo,
                 tag_name: tag,
                 target_commitish: sha,
-                name: `Vibe Assistant ${tag}`,
+                name: `HiveDock ${tag}`,
                 draft: true,
                 prerelease: false,
                 body: [
@@ -111,7 +111,7 @@ jobs:
                   '> **macOS note**: If macOS says it cannot verify the developer, right-click the app → Open → confirm. This is only needed once.',
                   '',
                   '---',
-                  '完整更新日志见 [CHANGELOG](https://github.com/Zafer-Liu/Vibe_Assistant/blob/main/CHANGELOG.md)（如有）。',
+                  '完整更新日志见 [CHANGELOG](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md)（如有）。',
                 ].join('\n'),
               })).data;
             }

@@ -45,8 +45,26 @@ test('custom NSIS template is pinned to the installed Tauri CLI and keeps the in
     pinned,
     cliVersion,
     `src-tauri/installer/installer.nsi is based on @tauri-apps/cli ${pinned}, but package-lock.json has ${cliVersion}. ` +
-      're-copy the template for the new tag, re-apply the "Vibe Assistant:" change and update the version marker (see the file header).',
+      're-copy the template for the new tag, re-apply the "HiveDock:" changes and update the version marker (see the file header).',
   )
-  assert.match(template, /Vibe Assistant: reinstalling the same version or upgrading overwrites in place/)
+  assert.match(template, /HiveDock: reinstalling the same version or upgrading overwrites in place/)
   assert.match(template, /\$\{AndIf\} \$R0 >= 0/)
+})
+
+test('NSIS keeps the installed identity and migrates the shipped product-name aliases on success', async () => {
+  const template = await readFile(join(tauriDir, nsis.template), 'utf8')
+  assert.equal(config.identifier, 'com.hivedock.desktop')
+  assert.match(template, /^!define INSTALLIDENTITY "com\.hivedock\.desktop"$/m)
+  assert.match(template, /^!define LEGACY_INSTALLIDENTITY "com\.agentmanager\.desktop"$/m)
+  assert.match(template, /^!define UNINSTKEY "\$\{UNINSTALL_ROOT\}\\\$\{INSTALLIDENTITY\}"$/m)
+  assert.match(template, /^!define MANUKEY "Software\\\$\{INSTALLIDENTITY\}"$/m)
+  const windows = JSON.parse(await readFile(join(tauriDir, 'tauri.windows.conf.json'), 'utf8'))
+  assert.ok(windows.bundle.externalBin.includes('binaries/agent-manager'), 'legacy executable is a forwarding shim')
+  await access(join(tauriDir, 'installer/migrate-local-data.ps1'))
+  assert.match(template, /!insertmacro \$\{action\} "Vibe Assistant"/)
+  assert.match(template, /!insertmacro \$\{action\} "智管-Agent Manager"/)
+  const discovery = template.match(/^Function FindPreviousNsisInstallation\n([\s\S]*?)^FunctionEnd$/m)?.[1] ?? ''
+  assert.match(discovery, /!insertmacro ForEachLegacyProduct ProbeLegacyNsisProduct/)
+  const success = template.match(/^Function \.onInstSuccess\n([\s\S]*?)^FunctionEnd$/m)?.[1] ?? ''
+  assert.match(success, /!insertmacro ForEachLegacyProduct RemoveLegacyRegistration/)
 })

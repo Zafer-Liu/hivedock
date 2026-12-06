@@ -138,7 +138,7 @@ const headerImage = sharp({
 await writeFile(path.join(installerDir, 'header.bmp'), bmp24(HEADER.width, HEADER.height, await flattenToRgb(headerImage)))
 console.log('header.bmp: 150x57')
 
-// ── 欢迎/完成页侧栏图：深蓝渐变底 + 光晕 + logo ───────────────────────────
+// ── 欢迎/完成页侧栏图：深琥珀黑底 + 蜂巢金光晕 + logo ───────────────────────────
 const SIDE = { width: 164, height: 314 }
 const sideLogoSize = 124
 const sideLogoLeft = Math.round((SIDE.width - sideLogoSize) / 2)
@@ -146,12 +146,12 @@ const sideLogoTop = 72
 const backdrop = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${SIDE.width}" height="${SIDE.height}">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#04122a"/>
-      <stop offset="1" stop-color="#0b3a86"/>
+      <stop offset="0" stop-color="#140e06"/>
+      <stop offset="1" stop-color="#3b2307"/>
     </linearGradient>
     <radialGradient id="glow" cx="${(SIDE.width / 2).toFixed(0)}" cy="${sideLogoTop + sideLogoSize / 2}" r="110" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#38bdf8" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+      <stop offset="0" stop-color="#fbbf24" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#fbbf24" stop-opacity="0"/>
     </radialGradient>
   </defs>
   <rect width="100%" height="100%" fill="url(#bg)"/>

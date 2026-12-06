@@ -43,6 +43,9 @@ jobs:
       - name: Installer configuration regression tests
         run: node --test ../tools/test-installer-config.mjs
 
+      - name: MCP sidecar build regression tests
+        run: node --test ../tools/test-build-mcp-launcher.mjs
+
   rust:
     name: Rust tests
     runs-on: ubuntu-22.04

@@ -38,8 +38,7 @@ fn install_sidecar(base: &str, subdir: &str, label: &str) -> Result<String, Stri
         .ok_or_else(|| format!("{label} 不存在，请先构建 {base}"))?;
     let bytes = std::fs::read(&bundled).map_err(|_| format!("无法读取 {label}"))?;
     let digest = format!("{:x}", Sha256::digest(&bytes));
-    let install_dir = dirs_next::config_dir().ok_or("无法定位应用数据目录")?
-        .join("agent-manager").join(subdir);
+    let install_dir = crate::app_paths::config_root()?.join(subdir);
     std::fs::create_dir_all(&install_dir).map_err(|_| format!("无法创建 {label} 目录"))?;
     let file_name = if cfg!(windows) {
         format!("{base}-{digest}.exe")

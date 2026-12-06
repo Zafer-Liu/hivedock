@@ -15,7 +15,7 @@ test('development build output can write normal data after inheriting Low integr
   t.after(() => rm(directory, { recursive: true, force: true }))
   const checkout = join(directory, 'low checkout')
   const target = join(checkout, 'custom target')
-  const existingExe = join(target, 'debug', 'write-probe.exe')
+  const existingExe = join(target, 'debug', 'hivedock.exe')
   const data = join(directory, 'normal-data.txt')
   await writeFile(data, 'original')
   await mkdir(join(existingExe, '..'), { recursive: true })
@@ -29,11 +29,19 @@ test('development build output can write normal data after inheriting Low integr
   assert.match(before.stderr, /EACCES|EPERM/)
   assert.equal(await readFile(data, 'utf8'), 'original')
 
-  prepareDevelopmentTarget(target)
+  assert.equal(prepareDevelopmentTarget(target), true, 'a Low build target must be repaired')
   const after = probe(existingExe)
   assert.equal(after.status, 0, after.stderr)
   assert.equal(await readFile(data, 'utf8'), 'updated')
-  prepareDevelopmentTarget(target)
+  assert.equal(prepareDevelopmentTarget(target), false, 'a prepared target must not be relabeled')
+
+  // Simulate interrupted propagation or an executable copied in with an
+  // explicit Low label, even though its enclosing directories are healthy.
+  execFileSync('icacls.exe', [existingExe, '/setintegritylevel', 'L'], { windowsHide: true })
+  assert.notEqual(probe(existingExe).status, 0)
+  assert.equal(prepareDevelopmentTarget(target), true, 'the existing executable must be checked too')
+  assert.equal(probe(existingExe).status, 0)
+
   const freshTarget = join(checkout, 'fresh target')
   prepareDevelopmentTarget(freshTarget)
   const freshExe = join(freshTarget, 'new-build.exe')
@@ -57,8 +65,8 @@ test('development cleanup stops only this build and preserves MCP connections', 
     }))
     await rm(directory, { recursive: true, force: true })
   })
-  const ownExe = join(directory, 'own build', 'agent-manager.exe')
-  const otherExe = join(directory, 'other build', 'agent-manager.exe')
+  const ownExe = join(directory, 'own build', 'hivedock.exe')
+  const otherExe = join(directory, 'other build', 'hivedock.exe')
   for (const executable of [ownExe, otherExe]) {
     await mkdir(join(executable, '..'), { recursive: true })
     await copyFile(process.execPath, executable)

@@ -19,14 +19,16 @@ import time
 import uuid
 
 
+from hivedock_paths import config_root
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CONFIG_ROOT = pathlib.Path(os.environ["APPDATA"]) / "agent-manager"
+CONFIG_ROOT = config_root()
 OBSERVATIONS = CONFIG_ROOT / "mcp-observation"
 AGENT = "claude_desktop"
 CONFIG = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Claude-3p" / "claude_desktop_config.json"
 BACKUP = CONFIG.with_name(CONFIG.name + ".vibe-fallback-smoke-backup")
 LAUNCHER = (ROOT / "src-tauri" / "mcp-launcher" / "target" / "debug" / "mcp-launcher.exe").resolve()
-RELAY = (ROOT / "src-tauri" / "target" / "debug" / "agent-manager.exe").resolve()
+RELAY = (ROOT / "src-tauri" / "target" / "debug" / "hivedock.exe").resolve()
 NAME = "zai-mcp-server"
 TEST_IMAGE = ROOT / "src-tauri" / "icons" / "32x32.png"
 

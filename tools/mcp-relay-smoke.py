@@ -14,6 +14,9 @@ import threading
 import time
 
 
+from hivedock_paths import config_root
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--name', default='zread')
@@ -22,7 +25,7 @@ def main():
     parser.add_argument('--initialize-only', action='store_true', help='Only initialize and list tools (any MCP server)')
     parser.add_argument('--timeout', type=float, default=90)
     args = parser.parse_args()
-    root = Path(os.environ['APPDATA']) / 'agent-manager'
+    root = config_root()
     manifests = [json.loads(p.read_text('utf-8')) for p in (root / 'mcp-observation').glob('*.json')]
     matches = [m for m in manifests if m['name'] == args.name and m['agent'] == args.agent]
     if len(matches) != 1 or matches[0]['phase'] != 'active':

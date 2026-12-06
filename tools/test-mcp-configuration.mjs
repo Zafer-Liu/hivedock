@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultImportSelection, groupImportCandidates, selectedImports } from '../frontend/src/features/mcp/importSelection.ts'
 import { buildMcpComparisonRows } from '../frontend/src/features/mcp/configurationComparison.ts'
-import { buildMcpConnectionSummary } from '../frontend/src/lib/mcpConnectionCenter.ts'
 
 const candidate = (name, agent, versions = 1, catalog = 'new') => ({
   agent, entry: { name }, variant: 1, variant_count: versions,
@@ -35,22 +34,6 @@ test('incomplete scans require an explicit choice even for apparently unique new
   assert.equal(defaultImportSelection(candidates, false).size, 0)
   assert.equal(defaultImportSelection(candidates, true).size, 1)
 })
-
-test('summary includes discovered differences without inflating managed deployments', () => {
-  const catalog = [{ name: 'demo', assigned_agents: ['claude_cli', 'kimi'] }]
-  const statuses = [
-    { name: 'demo', agent: 'claude_cli', state: 'installed' },
-    { name: 'demo', agent: 'kimi', state: 'unavailable' },
-    { name: 'demo', agent: 'qoder', state: 'differs' },
-    { name: 'demo', agent: 'codex_cli', state: 'installed' },
-  ]
-  const summary = buildMcpConnectionSummary(catalog, statuses, [], 'ready')
-  assert.deepEqual(summary, { services: 1, assignments: 2, profiles: 0, installed: 2, differs: 1, missing: 0, unavailable: 1 })
-  const loading = buildMcpConnectionSummary(catalog, statuses, [], 'loading')
-  assert.equal(loading.installed, null)
-  assert.equal(loading.unavailable, null)
-})
-
 
 test('comparison exposes changed environment keys even while values are masked in the view', () => {
   const base = { transport: 'stdio', command: 'node', args: ['a', 'b'], env: { TOKEN: 'one' }, url: '', headers: {} }

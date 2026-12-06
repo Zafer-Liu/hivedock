@@ -1,5 +1,8 @@
 //! Small process boundary for an observed stdio MCP server. The resolver is
 //! shared with the app so the fallback cannot bypass its manifest checks.
+#[allow(dead_code)]
+#[path = "../../src/app_paths.rs"]
+mod app_paths;
 #[path = "../../src/mcp_fallback_resolver.rs"]
 mod resolver;
 #[path = "../../src/mcp_command.rs"]
@@ -311,8 +314,8 @@ struct FallbackHeartbeat {
 
 impl FallbackHeartbeat {
     fn new(id: &str) -> io::Result<Self> {
-        let root = dirs_next::config_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "config directory unavailable"))?
-            .join("agent-manager").join("mcp-observation").join("fallback").join(id);
+        let root = crate::app_paths::config_root().map_err(io::Error::other)?
+            .join("mcp-observation").join("fallback").join(id);
         std::fs::create_dir_all(&root)?;
         let heartbeat = Self { path: root.join(format!("{}.json", std::process::id())), id: id.to_string() };
         heartbeat.write()?;

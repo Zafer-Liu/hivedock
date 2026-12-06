@@ -19,14 +19,16 @@ import time
 import uuid
 
 
+from hivedock_paths import config_root
+
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG_ROOT = Path(os.environ["APPDATA"]) / "agent-manager"
+CONFIG_ROOT = config_root()
 CONFIG = Path(os.environ["LOCALAPPDATA"]) / "Claude-3p" / "claude_desktop_config.json"
 BACKUP = CONFIG.with_name(CONFIG.name + ".vibe-web-search-smoke-backup")
 OBSERVATIONS = CONFIG_ROOT / "mcp-observation"
 DATABASE = CONFIG_ROOT / "telemetry.sqlite3"
 LAUNCHER = (ROOT / "src-tauri" / "mcp-launcher" / "target" / "debug" / "mcp-launcher.exe").resolve()
-RELAY = (ROOT / "src-tauri" / "target" / "debug" / "agent-manager.exe").resolve()
+RELAY = (ROOT / "src-tauri" / "target" / "debug" / "hivedock.exe").resolve()
 NAME = "web-search-prime"
 SETTING = "mcp_catalog"
 
