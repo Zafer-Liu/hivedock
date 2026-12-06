@@ -9,6 +9,46 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [v2.0.0] - 2026-12-06
+
+### 新增
+
+- 品牌全面升级为 **HiveDock**：全新应用图标、蜂巢浅色/暗金主题、实时客户端采集与记忆分发拓扑图、动态演示素材及中英文 README。
+- 历史明细归档与主库收缩（SQLite v11）：支持将超过阈值的历史 `PostToolUse` 载荷与 MCP 注入详情按月压缩外置到本地 Zstd 分片并透明回读，提供完整性校验、还原回库、孤儿分片清理、带 2.2 倍磁盘空间预算保护的手动 `VACUUM` 主库收缩，以及默认关闭、前台繁忙时自动让出的低优先后台定时归档。
+- 备份导出与导入升级：导出采用 64 KiB 流式读取并自动打包归档分片，导入前先校验全部归档分片 SHA-256 并在切换失败时回滚原目录。
+
+### 变更
+
+- 记忆中心与首屏性能重构（SQLite v10）：可检索记忆改用覆盖索引分页按需加载，置顶/取消置顶仅刷新已加载条目排名，拆离 2s/10s/120s 轮询频率；已整理对话统计直接读取记忆缓存。
+- 写入侧体积治理与提取聚焦：`PostToolUse` Hook 落盘仅保留定位与去重元信息包，记忆提取聚焦用户对话与助手回复，不再将冗长的工具输入输出塞入提取缓冲或持续膨胀主库。
+- 代码库模块化与瘦身：拆分多个 Rust/前端超大模块，彻底下线遗留 MindMemOS sidecar 壳子与闲置命令，移除零引用的 `mermaid` 和 `@huggingface/transformers` 依赖。
+- 全面审校并精简中英文界面文案：去除冗余修饰语、内部层级代号及与实际功能不符的过时描述。
+
+### 修复
+
+- 修复 Windows 托盘图标延迟注册与关闭行为弹窗同步问题，提升高 DPI 下的托盘稳定性。
+- 修复交互式语义检索租约获取在 SQLite 瞬时写锁竞争下返回 `database is locked` 的问题（改用 `BEGIN IMMEDIATE` 并在请求预算内重试）。
+- 修复 MCP 连接中心页签切换与错误日志筛选状态串态问题，以及设置页记忆定时重算加载提示错位问题。
+
+### Added
+
+- Full rebrand to **HiveDock**: new app icons, Hive Light / Hive Dark themes, live client capture and memory distribution topology, animated showcase assets, and updated bilingual READMEs.
+- History detail archival and safe database compaction (SQLite v11): compress cold `PostToolUse` payloads and MCP injection details into monthly local Zstd shards with transparent on-demand reads, SHA-256 verification, full restore, orphan shard reconciliation, disk-budget-guarded manual `VACUUM`, and an opt-in low-priority background archive scheduler that yields to foreground activity.
+- Upgraded backup export and import: 64 KiB streaming database copy bundling archive shards, with full pre-restore SHA-256 shard verification and rollback protection on directory swap failure.
+
+### Changed
+
+- Memory Center and startup performance overhaul (SQLite v10): paginated memory browsing backed by a covering index, pin/unpin refreshing only loaded ranks, separated 2s/10s/120s polling cadences, and organized conversation counts served from the memory cache.
+- Ingestion-side storage control and focused extraction: `PostToolUse` hook receipts store compact locator/deduplication metadata instead of raw tool output blobs, keeping memory extraction focused on user prompts and assistant replies.
+- Codebase modularization and cleanup: split oversized Rust and frontend files, removed the legacy MindMemOS sidecar shell and unused commands, and dropped zero-reference `mermaid` and `@huggingface/transformers` dependencies.
+- Audited and tightened bilingual UI copy: removed decorative filler, internal layer jargon, and stale or inaccurate descriptions.
+
+### Fixed
+
+- Improved Windows system tray registration retry, HiDPI icon handling, and close-behavior dialog synchronization.
+- Fixed transient `database is locked` failures during interactive semantic lease claims under concurrent SQLite writes by using `BEGIN IMMEDIATE` and retrying within the recall budget.
+- Fixed MCP tab switching and error-filter state leakage, as well as the mismatched loading label in Settings scheduled memory refresh.
+
 ## [v1.3.1] - 2026-11-18
 
 ### 新增
@@ -385,6 +425,7 @@ Initial public release of 智管-Agent Manager.
 - CI and a manual, tag-driven release workflow bundling all platforms; in-app update checker and auto-updater.
 - Resizable panels, logs, and actions.
 
+[v2.0.0]: https://github.com/Zafer-Liu/hivedock/compare/v1.3.1...v2.0.0
 [v1.3.1]: https://github.com/Zafer-Liu/Vibe_Assistant/compare/v1.3.0...v1.3.1
 [v1.3.0]: https://github.com/Zafer-Liu/Vibe_Assistant/compare/v1.2.4...v1.3.0
 [v1.2.4]: https://github.com/Zafer-Liu/Vibe_Assistant/compare/v1.2.3...v1.2.4

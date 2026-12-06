@@ -88,3 +88,6 @@ DESIGN.md
 # Session scratch files
 .tmp_*
 bump-version.bat
+.claude/
+.claude-scratch/
+__pycache__/

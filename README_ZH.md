@@ -6,7 +6,7 @@
 
 **终结多 Agent 失忆与重复配置：用一个本地桌面应用，让 Claude Code、Codex、DeepSeek、Kimi、Copilot 等 10+ 客户端共享同一份记忆、Skills 与 MCP。**
 
-[![版本](https://img.shields.io/badge/版本-v1.3.1-blue.svg)](https://github.com/Zafer-Liu/hivedock/releases)
+[![版本](https://img.shields.io/badge/版本-v2.0.0-blue.svg)](./CHANGELOG.md)
 [![官网主页](https://img.shields.io/badge/官网主页-HiveDock-F5A623?style=flat-square)](https://hivedock-mainpage-production.up.railway.app)
 [![帮助文档](https://img.shields.io/badge/帮助文档-15%20篇指南-D97706?style=flat-square)](https://hivedock-mainpage-production.up.railway.app/docs)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
@@ -18,7 +18,7 @@
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![赞助商 88API](https://img.shields.io/badge/赞助商-88API-FF6B35?style=flat-square&logo=OpenAI&logoColor=white)](https://88api.ai/sign-up?aff=VNNV)
 
-[🌐 官网主页](https://hivedock-mainpage-production.up.railway.app) · [📖 帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
+[🌐 官网主页](https://hivedock-mainpage-production.up.railway.app) · [📖 帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [📝 更新日志](./CHANGELOG.md) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
 
 [English](./README.md) | **简体中文**
 
@@ -88,6 +88,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 - [模型配置](#llm-配置)
 - [数据存储](#数据路径)
 - [遥测与 Hook 接入](#遥测接入)
+- [版本更新](#版本更新)（[CHANGELOG.md](./CHANGELOG.md)）
 - [FAQ](#faq)
 - [参与贡献](#参与贡献)
 - [License](#license)
@@ -415,16 +416,17 @@ Windows 的 `npm run dev` 会将 Cargo 构建目录设为 Medium 完整性，避
 
 ## 🗺️ 版本更新
 
-> **当前版本 `v1.3.1`**
+> **当前版本 `v2.0.0`** — 完整历史变更详见 **[CHANGELOG.md](./CHANGELOG.md)**
 
-**近期重点更新**
+**v2.0.0 重点更新**
 
-- ✅ **全新官网主页与独立帮助文档中心**（[官网](https://hivedock-mainpage-production.up.railway.app) · [帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [`Zafer-Liu/HiveDockmainpage`](https://github.com/Zafer-Liu/HiveDockmainpage)）——将原应用内全部 15 篇记忆中心与 MCP 帮助说明迁移至独立双语文档站，提供交互式原理演示与全文检索，桌面工作区更专注轻量
-- ✅ **记忆中心实时蜜蜂采集分发拓扑**——重构「客户端采集与记忆分发」可折叠面板，由真实活跃会话、采集事件与注入/召回日志实时驱动工蜂双向飞行，移除已失效的本地静默缓冲提示并精简常用沉淀操作
-- ✅ **记忆分页浏览与架构精简**——升级 SQLite v10 分页浏览、模块化拆解前后端结构，并清理旧版侧车与冗余前端依赖
-- ✅ **项目更名为 HiveDock**（`Zafer-Liu/hivedock`）——统一品牌名、全新 Banner、应用窗口/托盘、更新器与内置共享记忆 MCP 名称 `hivedock-memory`（自动清理迁移并完全兼容历史 `Vibe-Assistant-memory` / `agent-manager-memory` 配置与既有本地/云端数据目录）
+- ✅ **品牌全面升级为 HiveDock**（`Zafer-Liu/hivedock`）——全新图标、蜂巢浅色/暗金主题、实时事件驱动的客户端采集与记忆分发拓扑图、动态演示素材，以及内置共享记忆 MCP `hivedock-memory`（自动兼容既有配置与本地/云端数据目录）
+- ✅ **历史明细归档、安全收缩与写入止血（SQLite v11）**——支持将超期 `PostToolUse` 载荷与 MCP 注入详情压缩外置到本地 Zstd 分片并透明回读，提供 SHA-256 校验、还原回库、孤儿清理、2.2 倍磁盘预算保护的手动 `VACUUM` 与默认关闭的前台让出后台定时归档；同时在 Hook 写入侧瘦身 `PostToolUse`，让记忆提取聚焦用户对话与助手回复
+- ✅ **记忆分页浏览、架构精简与文案审校（SQLite v10）**——覆盖索引分页加载、置顶仅刷新已加载排名、2s/10s/120s 轮询分离、模块化拆分前后端大文件、彻底下线遗留 MindMemOS sidecar 与零引用依赖，并清理界面冗余修饰与内部层级代号
+- ✅ **全新官网主页与独立帮助文档中心**（[官网](https://hivedock-mainpage-production.up.railway.app) · [帮助文档](https://hivedock-mainpage-production.up.railway.app/docs)）——15 篇双语记忆与 MCP 帮助指南及交互式演示
+- ✅ **稳定性修复**——修复 Windows 托盘延迟注册与高 DPI 图标适配、交互式语义检索租约瞬时写锁竞争（`BEGIN IMMEDIATE` + 预算内重试）及 MCP 切页状态串态问题
 
-📖 [在线帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [查看完整 CHANGELOG](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
+📖 [在线帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [查看完整更新日志（CHANGELOG.md）](./CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
 
 ---
 

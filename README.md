@@ -7,7 +7,7 @@
 **One shared brain & loadout for all your AI coding agents.**
 Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Kimi, Copilot, Gemini CLI & 10+ clients — locally, in one native desktop app.
 
-[![Version](https://img.shields.io/badge/Version-v1.3.1-blue.svg)](https://github.com/Zafer-Liu/hivedock/releases)
+[![Version](https://img.shields.io/badge/Version-v2.0.0-blue.svg)](./CHANGELOG.md)
 [![Website](https://img.shields.io/badge/Website-HiveDock-F5A623?style=flat-square)](https://hivedock-mainpage-production.up.railway.app)
 [![Help Docs](https://img.shields.io/badge/Help%20Docs-15%20Guides-D97706?style=flat-square)](https://hivedock-mainpage-production.up.railway.app/docs)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
@@ -19,7 +19,7 @@ Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Ki
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![Sponsor 88API](https://img.shields.io/badge/Sponsor-88API-FF6B35?style=flat-square&logo=OpenAI&logoColor=white)](https://88api.ai/sign-up?aff=VNNV)
 
-[🌐 Website](https://hivedock-mainpage-production.up.railway.app) · [📖 Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
+[🌐 Website](https://hivedock-mainpage-production.up.railway.app) · [📖 Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [📝 Changelog](./CHANGELOG.md) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
 
 **[简体中文](./README_ZH.md)** | English
 
@@ -87,6 +87,7 @@ Thanks to **[88API](https://88api.ai/sign-up?aff=VNNV)** for sponsoring this pro
 - [Model configuration](#llm-config)
 - [Data Storage](#data-paths)
 - [Telemetry and hooks](#telemetry)
+- [What's New](#whats-new) ([CHANGELOG.md](./CHANGELOG.md))
 - [FAQ](#faq)
 - [Contributing](#contributing)
 - [License](#license)
@@ -406,16 +407,17 @@ Standard endpoint: `POST http://127.0.0.1:<hook-port>/telemetry/events/{codex|wo
 
 ## 🗺️ What's New
 
-> **Current version `v1.3.1`**
+> **Current version `v2.0.0`** — see the full release history in **[CHANGELOG.md](./CHANGELOG.md)**
 
-**Recent Highlights**
+**v2.0.0 Highlights**
 
-- ✅ **Official Homepage & Dedicated Help Docs** ([Website](https://hivedock-mainpage-production.up.railway.app) · [Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [`Zafer-Liu/HiveDockmainpage`](https://github.com/Zafer-Liu/HiveDockmainpage)) — migrated all 15 bilingual Memory & MCP help guides out of the desktop UI into a dedicated searchable documentation hub with interactive L0–L3, MCP, and Skill walkthroughs
-- ✅ **Real-Time Bee Capture & Distribution Topology** — refactored Memory Center's **Client Capture & Memory Distribution** panel with live event-driven bee animations reflecting real active sessions, capture hooks, and injection/MCP recalls, removing obsolete idle-buffer notices
-- ✅ **Paginated Memory Browse & Architecture Cleanup** — SQLite v10 paginated L1 browsing, modularized Rust/React internals, and removal of legacy sidecar & unused frontend dependencies
-- ✅ **Project renamed to HiveDock** (`Zafer-Liu/hivedock`) — unified brand, new banner, desktop title, tray, updater, and `hivedock-memory` built-in MCP server name (automatic migration and backward compatibility with legacy `Vibe-Assistant-memory` / `agent-manager-memory` configs and existing local/cloud data paths)
+- ✅ **Full Rebrand to HiveDock** (`Zafer-Liu/hivedock`) — new app icons, Hive Light / Hive Dark themes, live event-driven client capture & distribution topology, showcase animations, and `hivedock-memory` built-in MCP server (with backward compatibility for legacy configs and data paths)
+- ✅ **History Detail Archival & Safe Compaction (SQLite v11)** — compress cold `PostToolUse` payloads and MCP injection details into monthly local Zstd shards with transparent reads, SHA-256 verification, full restore, disk-budget-guarded manual `VACUUM`, opt-in foreground-yielding background scheduling, plus ingestion-side `PostToolUse` compaction so memory extraction stays focused on user dialogue and agent replies
+- ✅ **Paginated Memory Browse & Architecture Cleanup (SQLite v10)** — covering-index pagination, pin-only rank refresh, separated 2s/10s/120s polling, modularized Rust/React code, removal of legacy MindMemOS sidecar and unused dependencies, and tightened UI copy without internal layer jargon
+- ✅ **Official Homepage & Dedicated Help Docs** ([Website](https://hivedock-mainpage-production.up.railway.app) · [Help Docs](https://hivedock-mainpage-production.up.railway.app/docs)) — 15 searchable bilingual Memory & MCP guides with interactive walkthroughs
+- ✅ **Reliability Fixes** — improved Windows tray registration & HiDPI handling, `BEGIN IMMEDIATE` retry for transient SQLite lock contention during interactive semantic recall, and MCP tab/filter isolation
 
-📖 [Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [Full changelog](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
+📖 [Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [Full Changelog (CHANGELOG.md)](./CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
 
 ---
 
