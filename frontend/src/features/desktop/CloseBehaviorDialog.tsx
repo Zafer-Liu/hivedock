@@ -13,14 +13,18 @@ export function CloseBehaviorDialog() {
   const language = i18n.resolvedLanguage ?? i18n.language
   useEffect(() => {
     let active = true
-    let unlisten: (() => void) | undefined
+    const disposers: (() => void)[] = []
     void (async () => {
-      const dispose = await listen<DesktopPreferences>('desktop-close-requested', event => { if (active) accept(event.payload) })
-      if (!active) { dispose(); return }
-      unlisten = dispose
+      const stopClose = await listen<DesktopPreferences>('desktop-close-requested', event => { if (active) accept(event.payload) })
+      if (!active) { stopClose(); return }
+      disposers.push(stopClose)
+      // Explorer may accept the tray icon after startup; a late icon enables background mode.
+      const stopTray = await listen<DesktopPreferences>('desktop-tray-changed', event => { if (active) accept(event.payload) })
+      if (!active) { stopTray(); return }
+      disposers.push(stopTray)
       await refresh(language)
     })().catch(error => { if (active) useDesktopStore.setState({ error: String(error) }) })
-    return () => { active = false; unlisten?.() }
+    return () => { active = false; disposers.forEach(dispose => dispose()) }
   }, [accept, refresh, language])
   useEffect(() => {
     if (!pending) return

@@ -8,6 +8,8 @@
 Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Kimi, Copilot, Gemini CLI & 10+ clients — locally, in one native desktop app.
 
 [![Version](https://img.shields.io/badge/Version-v1.3.1-blue.svg)](https://github.com/Zafer-Liu/hivedock/releases)
+[![Website](https://img.shields.io/badge/Website-HiveDock-F5A623?style=flat-square)](https://hivedock-mainpage-production.up.railway.app)
+[![Help Docs](https://img.shields.io/badge/Help%20Docs-15%20Guides-D97706?style=flat-square)](https://hivedock-mainpage-production.up.railway.app/docs)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Zafer-Liu/hivedock?style=flat-square)](https://github.com/Zafer-Liu/hivedock/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/hivedock/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/hivedock/actions)
@@ -17,7 +19,7 @@ Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Ki
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![Sponsor 88API](https://img.shields.io/badge/Sponsor-88API-FF6B35?style=flat-square&logo=OpenAI&logoColor=white)](https://88api.ai/sign-up?aff=VNNV)
 
-[✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
+[🌐 Website](https://hivedock-mainpage-production.up.railway.app) · [📖 Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
 
 **[简体中文](./README_ZH.md)** | English
 
@@ -25,14 +27,23 @@ Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Ki
 
 ---
 
+<a id="demo"></a>
+
+## 🎬 Demo
+
+https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
+
+---
+
 ## ✨ Highlights
 
 **HiveDock** is a local-first **Tauri 2 + React 19 + Rust** desktop dock built for developers running multiple AI coding agents side by side:
 
-- **🧬 Shared Memory (L0 → L3)**: capture conversations across agents, distill retrievable facts, working memory, and a human-gated long-term Profile, and inject context back into every connected client via hooks and the built-in `hivedock-memory` MCP server.
+- **🧬 Shared Memory (L0 → L3) & Live Hive Topology**: capture conversations across 11+ agents, distill retrievable facts, working memory, and a human-gated long-term Profile, visualize live capture & injection events with an event-driven bee hive topology and Memory Hive graph, and inject context back into every connected client via hooks and the built-in `hivedock-memory` MCP server.
 - **📚 Shared Skill Library**: scan, diff, publish, and equip `SKILL.md` skills across agents with content-hash drift detection, one-click rollback, and a curated marketplace.
 - **🔌 Unified MCP Center**: define MCP servers once, fan out native configs to 10+ clients, discover tools, and observe calls and errors locally without prompts ever leaving your machine.
-- **🧰 Developer Utilities**: real token usage analytics, port killer, live network & proxy speed tester, visual Windows environment variable editor, backups, and AES-256-GCM encrypted cloud memory sync. Chinese/English & light/dark Fluent UI.
+- **🧰 Developer Utilities**: real token usage analytics, port killer, live network & proxy speed tester, visual Windows environment variable editor, backups, and AES-256-GCM encrypted cloud memory sync. Chinese/English with HiveDock (`hive-light` / `hive-dark`) and Fluent (`light` / `dark`) themes.
+- **📖 Standalone Website & Help Docs**: interactive architecture demos and all 15 bilingual Memory & MCP help guides live at **[hivedock-mainpage-production.up.railway.app](https://hivedock-mainpage-production.up.railway.app)** ([/docs](https://hivedock-mainpage-production.up.railway.app/docs)).
 
 ---
 
@@ -42,9 +53,9 @@ Three systems, one goal: give every agent the same memory, skills, and tools wit
 
 | System | The problem it solves | Watch it work |
 |--------|----------------------|---------------|
-| **🧬 Memory** | Injecting full history blows up context; injecting nothing loses continuity | [L0→L3 pipeline](#memory-deep-dive) |
-| **🔌 MCP** | Each agent wants its own config format; debugging calls across 10 clients is hell | [Unified management](#mcp-deep-dive) |
+| **🧬 Memory** | Injecting full history blows up context; injecting nothing loses continuity | [Live hive topology](#hive-topology) · [L0→L3 pipeline](#memory-deep-dive) |
 | **📚 Skills** | Copying SKILL.md files between agents; version drift you can't see | [Shared library](#skill-deep-dive) |
+| **🔌 MCP** | Each agent wants its own config format; debugging calls across 10 clients is hell | [Unified management](#mcp-deep-dive) |
 
 ---
 
@@ -64,12 +75,13 @@ Thanks to **[88API](https://88api.ai/sign-up?aff=VNNV)** for sponsoring this pro
 
 - [How It Works](#how-it-works)
 - [Memory Center](#memory)
+  - [Live Client Capture & Distribution Topology](#hive-topology)
   - [Memory deep dive: L0–L3](#memory-deep-dive)
-- [Skill management](#skills)
+- [Skill Management](#skills)
   - [Skill deep dive: scan → publish → equip](#skill-deep-dive)
 - [MCP Server Center](#mcp)
   - [MCP deep dive: one config, ten clients](#mcp-deep-dive)
-- [System Toolkit](#system)
+- [Usage Analytics & System Toolkit](#system)
 - [Install](#install)
 - [Quick Start](#quickstart)
 - [Model configuration](#llm-config)
@@ -81,83 +93,23 @@ Thanks to **[88API](https://88api.ai/sign-up?aff=VNNV)** for sponsoring this pro
 
 ---
 
-<a id="mcp"></a>
-
-## 🔌 MCP Server Center
-
-A single catalog for MCP servers on your machine — manage them once, distribute everywhere.
-
-<a id="mcp-deep-dive"></a>
-
-### 🎬 How MCP flows: one config → ten clients
-
-![How MCP flows: one config to ten clients](Images/animations/mcp-system.gif)
-
-One catalog defines your MCP servers; HiveDock writes each client's native config format (Claude JSON, Codex TOML, dsh YAML, and seven others). A stdio relay sits between agent and server to observe call boundaries (server, tool, success, latency — never arguments or content) and reports to a local telemetry ledger. Config changes hot-reload into running clients without restarts.
-
-**Why it matters**: stop hand-editing ten config files; debug "which tool failed and when" across every agent in one place; your prompts and tool outputs never leave your machine.
-
-![MCP Server Center](Images/mcpcenter.png)
-
-**Local server management**
-
-- **Local scan**: auto-detects npm-global MCP packages
-- **Smart parsing**: paste any text (docs, install instructions) and AI extracts the config
-- **Manual entry**: stdio / SSE configurations
-
-**Catalog & distribution**
-
-- Keep frequently used MCP servers as catalog entries
-- One-click install into Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, and more
-- Import from Agents' existing configs; per-host install status shown live (installed / config drift)
-
----
-
-<a id="system"></a>
-
-## 🧰 System Toolkit
-
-<a id="ports"></a>
-
-### Port Manager
-
-![Port Manager](Images/portcenter.png)
-
-- Every listening port with protocol, PID, and process name
-- Kill the process occupying a port in one click — the fastest way to diagnose "port already in use" startup failures
-
-<a id="network"></a>
-
-### Network Manager
-
-![Network Manager](Images/Internetcenter.png)
-
-- **Live throughput** per network interface, with a rolling download/upload chart
-- **Interface list** with IPv4 / IPv6 addresses, MAC, and MTU
-- **Public IP** for both direct and proxy egress (detects your proxy automatically)
-- **Bandwidth speed test** — latency, download, and upload over both direct and proxy paths
-
-<a id="env"></a>
-
-### Environment Variables
-
-![Environment Variables](Images/environmentvariable.png)
-
-The equivalent of Windows' "Edit environment variables" dialog, without opening the registry editor:
-
-- **User and system** scopes in separate tabs (system changes need an administrator-run app)
-- **PATH-style variables are edited one entry per line** — add, remove, and reorder paths visually instead of fighting a semicolon blob
-- Values containing `%REFERENCES%` are stored as `REG_EXPAND_SZ` with an expanded-value preview
-- Changes are broadcast (`WM_SETTINGCHANGE`) so newly started processes pick them up immediately
-- Critical variables (PATH, PATHEXT, WINDIR, …) are protected from accidental deletion
-
----
-
 <a id="memory"></a>
 
 ## 🧬 Memory Center — One Brain for All Agents
 
 Every coding Agent you use remembers your preferences, decisions, and current work — and every other Agent benefits from it.
+
+<a id="hive-topology"></a>
+
+### 🐝 Live Client Capture & Distribution Topology
+
+![HiveDock Live Client Capture & Distribution Topology](Images/animations/hive-swarm.gif)
+
+Memory Center includes a collapsible **Client Capture & Memory Distribution** hive topology driven by real client configuration and live telemetry:
+
+- **Event-driven bee flights**: amber worker bees fly from client → Hive while sessions are actively running or emitting capture events; emerald worker bees fly from Hive → client on real Hook injections or `hivedock-memory` MCP recalls. When idle, the hive stays still with zero background animation overhead.
+- **Interactive client inspection**: click any client node to inspect its capture (Hook / local scan / bridge) and distribution (Hook injection / `hivedock-memory` MCP) channels, click again to deselect, or use **Preview** for a single test flight.
+- **Streamlined actions**: model readiness status, one-click conversation organization (with cancel support), and folder import live together in a compact bottom bar.
 
 <a id="memory-deep-dive"></a>
 
@@ -168,8 +120,6 @@ Every coding Agent you use remembers your preferences, decisions, and current wo
 Every conversation an agent completes becomes raw events (L0). An LLM extracts 1–3 typed records per session (L1). Every 30 days of L1 evidence consolidates into working memory (L2). A human-reviewed draft of L2 publishes as the long-term profile (L3) that every connected agent receives at session start. The split keeps context budgets small while preserving an audit trail back to the original conversation.
 
 **Why it matters**: durable memory without the "paste 500K tokens of history" cost; a human gate prevents model mistakes from polluting long-term preferences.
-
-![Memory Center](Images/memorycentre.png)
 
 ### The L0–L3 memory model
 
@@ -182,17 +132,16 @@ Every conversation an agent completes becomes raw events (L0). An LLM extracts 1
 
 ### 📥 Automatic capture (Agents → memory)
 
-- Supports **Codex, Claude Code, Qoder, WorkBuddy, MiniMax Code, Kimi, GitHub Copilot, ZCode, and DeepSeek Harness** — via hooks (the first four) or local transcript scanning (all nine; DeepSeek Harness zstd-compressed sessions are decoded in place). DeepSeek Harness also gets hook-equivalent automatic injection through its cordis pre-step plugin
+- Supports **Codex, Claude Code, Qoder, WorkBuddy, MiniMax Code, Kimi, GitHub Copilot, ZCode, DeepSeek Harness, Gemini CLI, and Antigravity** — via hooks (Codex, Claude Code, Qoder, WorkBuddy, Gemini CLI, Antigravity), bridge plugin (DeepSeek Harness), or local transcript scanning (DeepSeek Harness zstd-compressed sessions are decoded in place)
 - Sessions land in a local SQLite ledger first, extraction runs async — nothing is lost when offline or before a model is configured; failed sessions can be re-run manually
 - **Pending Memories** and **Organized Conversations** panels show full conversations, extraction progress, and failure reasons
 - L1 cleaning & dedup ("dreaming"): local BGE semantic candidates + LLM arbitration, with rollback checkpoints
 - **Import from a folder**: point the app at any transcript folder and extract memories from it directly
 
-### 🔎 Search, ranking & the memory engine
+### 🔎 Search, ranking & paginated browse
 
-- **Semantic search** across all L1 memories (hybrid semantic + keyword) right in the Memory Center
+- **Semantic search & paginated browse**: hybrid semantic + keyword retrieval across L1 memories plus SQLite v10 paginated browsing and the **Memory Hive** domain honeycomb graph
 - **Importance ranking**: every memory gets a score with its evidence (supporting sessions, Agents, recall count); pin what matters
-- **Memory engine**: the optional local semantic sidecar (status visible in the Memory Center) can be started / stopped on demand
 - Inline edit / delete of any memory, plus manually added entries
 - Reset-all-for-re-extraction when you want a clean rebuild of L1
 
@@ -212,7 +161,7 @@ The published L2 working memory and L3 Profile no longer depend on clicking butt
 | Hook injection | SessionStart injects L2 once; UserPromptSubmit injects L3 every turn (content-fingerprint gated — unchanged turns cost zero tokens) | Working context at start, durable preferences throughout |
 | Shared-memory MCP (`hivedock-memory`) | Agents call `recall_memory` for semantic search on demand | Task-specific recall without bloating context |
 
-**One-click setup**: install / uninstall the shared-memory MCP into **Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, DeepSeek Harness**, and manage capture/injection hooks for the four hook-capable Agents (Claude Code, Codex, Qoder, WorkBuddy). Per-device data directory overrides are supported. Client bindings use the stable launcher; after a database schema upgrade, HiveDock retires memory sessions that cannot prove support for the new schema so clients reconnect to the published runtime. Same-schema sessions are left running.
+**One-click setup**: install / uninstall the shared-memory MCP into **Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, DeepSeek Harness, Gemini CLI, Antigravity**, and manage capture/injection hooks for all hook-capable Agents. Per-device data directory overrides are supported. Client bindings use the stable launcher; after a database schema upgrade, HiveDock retires memory sessions that cannot prove support for the new schema so clients reconnect to the published runtime. Same-schema sessions are left running. For detailed hook, key storage, and relay rules, see the [online Help Documentation](https://hivedock-mainpage-production.up.railway.app/docs).
 
 ### 🔗 DeepSeek Harness bridge plugin
 
@@ -235,9 +184,20 @@ The published L2 working memory and L3 Profile no longer depend on clicking butt
 
 Hand-written entries under the working-memory or long-term cards — only you can edit or delete them, automatic cleaning never touches them, and they are always injected.
 
+### ☁️ Cloud Memory Vault (optional)
+
+Sync published L2/L3 documents (with their source provenance), custom memories, and usage stats across machines — one brain everywhere. On WebDAV, S3 and Baidu Netdisk targets, **all extracted L1 memories — including session-scoped ones — sync as per-device read-only mirrors**: each machine writes only its own aggregate, deletions and re-organization propagate along, receiver-side retagging and pin/recall decisions merge back across devices, and the original scope labels are preserved.
+
+- **AES-256-GCM end-to-end encryption**: keys derived from your sync password, never stored; the server only ever sees ciphertext
+- CAS conflict detection, incremental pulls, tombstone deletions; local SQLite stays authoritative, offline sync failures never block injection
+- **Baidu Netdisk** is available alongside the self-hosted, WebDAV and S3 targets. In Settings → Cloud Memory Vault, select Baidu Netdisk, authorize it, paste the refresh token and choose **Deploy in one click**. Select a private tools folder for OpenList, then save settings. Authorize the same account on each device and sync them in turn using the same sync password. Existing deployments keep `/VibeAssistant/agent-manager/vault.amv`. Unpaired devices also recognize an existing `/HiveDock/vault.amv` if it is the only vault found; when both files are present, sync stops instead of picking one. Creating new vaults at the HiveDock path and moving existing ones are not enabled until the live gateway cutover is verified.
+- Single-file self-hostable server, open source in [`vault/`](vault/README.md) — Docker / Railway / Orange Pi + Tailscale
+
+---
+
 <a id="skills"></a>
 
-### 📚 Shared Skill library & marketplace
+## 📚 Skill Management — Shared Library & Marketplace
 
 <a id="skill-deep-dive"></a>
 
@@ -249,28 +209,81 @@ Every agent's `SKILL.md` files scan into one shared library, keyed by content ha
 
 **Why it matters**: no more "which agent has the latest version of this skill"; conflicts are explicit choices, not silent overwrites; marketplace skills are audited before they touch disk.
 
-![Skill Library](Images/skillcenter.png)
-
 - **Skill library**: scans each Agent's `SKILL.md` files into a shared library; content-hash previews of adds / updates / conflicts before you confirm a sync; "publish + equip" in one step, with bulk operations, per-Agent version drift detection, one-click rollback of the latest publish, and "adopt local" to take an Agent's local edit as the new shared version
 - **Marketplace**: browse and install curated skills from the official **OpenAI** and **Anthropic** skill repositories — downloads are size-bounded, every relative path validated, and downloaded scripts are never executed
 
+---
+
+<a id="mcp"></a>
+
+## 🔌 MCP Server Center
+
+A single catalog for MCP servers on your machine — manage them once, distribute everywhere.
+
+<a id="mcp-deep-dive"></a>
+
+### 🎬 How MCP flows: one config → ten clients
+
+![How MCP flows: one config to ten clients](Images/animations/mcp-system.gif)
+
+One catalog defines your MCP servers; HiveDock writes each client's native config format (Claude JSON, Codex TOML, dsh YAML, and seven others). A stdio relay sits between agent and server to observe call boundaries (server, tool, success, latency — never arguments or content) and reports to a local telemetry ledger. Config changes hot-reload into running clients without restarts.
+
+**Why it matters**: stop hand-editing ten config files; debug "which tool failed and when" across every agent in one place; your prompts and tool outputs never leave your machine.
+
+**Local server management**
+
+- **Local scan**: auto-detects npm-global MCP packages
+- **Smart parsing**: paste any text (docs, install instructions) and AI extracts the config
+- **Manual entry**: stdio / SSE configurations
+
+**Catalog & distribution**
+
+- Keep frequently used MCP servers as catalog entries
+- One-click install into Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, and more
+- Import from Agents' existing configs; per-host install status shown live (installed / config drift)
+
+---
+
+<a id="system"></a>
+
+## 🧰 Usage Analytics & System Toolkit
+
 ### 📊 Token usage analytics
 
-![Token usage](Images/tokencenter.png)
+![Token usage analytics: local ledger, cache hit & fingerprint gate](Images/animations/usage-system.gif)
 
 Aggregates real input / output / cache usage from local transcripts across Agents — coverage includes Codex, Claude Code, Qoder, WorkBuddy, MiniMax Code, Kimi, GitHub Copilot, Gemini CLI, OpenCode, OpenClaw, and more — aligned with how providers bill:
 
 - Summary dashboard plus per-session usage records and live session activity
 - Injection dashboard: per-source session/prompt injection counts, fingerprint-gate hit rate, and estimated token cost
 
-### ☁️ Cloud Memory Vault (optional)
+<a id="ports"></a>
 
-Sync published L2/L3 documents (with their source provenance), custom memories, and usage stats across machines — one brain everywhere. On WebDAV, S3 and Baidu Netdisk targets, **all extracted L1 memories — including session-scoped ones — sync as per-device read-only mirrors**: each machine writes only its own aggregate, deletions and re-organization propagate along, receiver-side retagging and pin/recall decisions merge back across devices, and the original scope labels are preserved.
+### Port Manager
 
-- **AES-256-GCM end-to-end encryption**: keys derived from your sync password, never stored; the server only ever sees ciphertext
-- CAS conflict detection, incremental pulls, tombstone deletions; local SQLite stays authoritative, offline sync failures never block injection
-- **Baidu Netdisk** is available alongside the self-hosted, WebDAV and S3 targets. In Settings → Cloud Memory Vault, select Baidu Netdisk, authorize it, paste the refresh token and choose **Deploy in one click**. Select a private tools folder for OpenList, then save settings. Authorize the same account on each device and sync them in turn using the same sync password. Existing deployments keep `/VibeAssistant/agent-manager/vault.amv`. Unpaired devices also recognize an existing `/HiveDock/vault.amv` if it is the only vault found; when both files are present, sync stops instead of picking one. Creating new vaults at the HiveDock path and moving existing ones are not enabled until the live gateway cutover is verified.
-- Single-file self-hostable server, open source in [`vault/`](vault/README.md) — Docker / Railway / Orange Pi + Tailscale
+- Every listening port with protocol, PID, and process name
+- Kill the process occupying a port in one click — the fastest way to diagnose "port already in use" startup failures
+
+<a id="network"></a>
+
+### Network Manager
+
+- **Live throughput** per network interface, with a rolling download/upload chart
+- **Interface list** with IPv4 / IPv6 addresses, MAC, and MTU
+- **Public IP** for both direct and proxy egress (detects your proxy automatically)
+- **Bandwidth speed test** — latency, download, and upload over both direct and proxy paths
+
+<a id="env"></a>
+
+### Environment Variables
+
+The equivalent of Windows' "Edit environment variables" dialog, without opening the registry editor:
+
+- **User and system** scopes in separate tabs (system changes need an administrator-run app)
+- **PATH-style variables are edited one entry per line** — add, remove, and reorder paths visually instead of fighting a semicolon blob
+- Values containing `%REFERENCES%` are stored as `REG_EXPAND_SZ` with an expanded-value preview
+- Changes are broadcast (`WM_SETTINGCHANGE`) so newly started processes pick them up immediately
+- Critical variables (PATH, PATHEXT, WINDIR, …) are protected from accidental deletion
 
 ---
 
@@ -395,11 +408,14 @@ Standard endpoint: `POST http://127.0.0.1:<hook-port>/telemetry/events/{codex|wo
 
 > **Current version `v1.3.1`**
 
-**Rebrand to HiveDock**
+**Recent Highlights**
 
+- ✅ **Official Homepage & Dedicated Help Docs** ([Website](https://hivedock-mainpage-production.up.railway.app) · [Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [`Zafer-Liu/HiveDockmainpage`](https://github.com/Zafer-Liu/HiveDockmainpage)) — migrated all 15 bilingual Memory & MCP help guides out of the desktop UI into a dedicated searchable documentation hub with interactive L0–L3, MCP, and Skill walkthroughs
+- ✅ **Real-Time Bee Capture & Distribution Topology** — refactored Memory Center's **Client Capture & Memory Distribution** panel with live event-driven bee animations reflecting real active sessions, capture hooks, and injection/MCP recalls, removing obsolete idle-buffer notices
+- ✅ **Paginated Memory Browse & Architecture Cleanup** — SQLite v10 paginated L1 browsing, modularized Rust/React internals, and removal of legacy sidecar & unused frontend dependencies
 - ✅ **Project renamed to HiveDock** (`Zafer-Liu/hivedock`) — unified brand, new banner, desktop title, tray, updater, and `hivedock-memory` built-in MCP server name (automatic migration and backward compatibility with legacy `Vibe-Assistant-memory` / `agent-manager-memory` configs and existing local/cloud data paths)
 
-📖 [Full changelog](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
+📖 [Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [Full changelog](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
 
 ---
 

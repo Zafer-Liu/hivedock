@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { useTelemetryFields } from '../store/telemetryStore'
 import { useVisiblePolling } from '../hooks/useVisiblePolling'
-import { useTheme } from '../theme'
+import { useTheme, type Theme } from '../theme'
 import { ErrorRecovery } from '../components/ErrorRecovery'
 import type { TelemetryUsageAnalytics, TelemetryUsageBucket, TelemetryUsageCostGroup, TelemetryUsageHeatCell, TelemetryUsageRecord } from '../types/telemetry'
 import { intlLocale, getLanguage } from '../i18n'
@@ -16,17 +16,62 @@ import { loadUsagePricing, saveUsageRate, type PricingRule } from '../lib/usageP
 type RangeKey = 'today' | '7d' | '30d' | 'all'
 type TabKey = 'trend' | 'records'
 
-// ── 用量色阶 ────────────────────────────────────────────
-// 活跃时段与 Token 活动共用同一套 1–4 级绿色和同一套分级规则：
-// 两幅图对「多少算多」必须给出同一个答案。
-const USAGE_HEAT_GREEN: Record<'light' | 'dark', string[]> = {
-  light: ['#9be9a8', '#40c463', '#30a14e', '#216e39'],
-  dark: ['#0e4429', '#006d32', '#26a641', '#39d353'],
+// ── 用量色阶与图表配色 ──────────────────────────────────
+// 经典明暗主题沿用 GitHub 绿色色阶与蓝/紫/绿趋势线；
+// 蜜蜂主题（hive-light / hive-dark）切换为暖蜂蜜色阶与植物蜜源配色。
+interface UsagePalette {
+  heatLevels: readonly [string, string, string, string]
+  calendarEmpty: string
+  heatmapEmpty: string
+  input: string
+  output: string
+  cache: string
+  crosshair: string
+  verifiedText: string
 }
-// 0 级（无用量）：日历沿用 GitHub 的浅灰，热力图直接用白底 —— 168 个空格子
-// 铺一层淡绿会显得发脏，白色才读得出「这里真的没有用量」。
-const USAGE_HEAT_EMPTY: Record<'light' | 'dark', string> = { light: '#ebedf0', dark: '#161b22' }
-const USAGE_HEATMAP_EMPTY: Record<'light' | 'dark', string> = { light: '#ffffff', dark: '#161b22' }
+
+const USAGE_PALETTES: Record<Theme, UsagePalette> = {
+  light: {
+    heatLevels: ['#9be9a8', '#40c463', '#30a14e', '#216e39'],
+    calendarEmpty: '#ebedf0',
+    heatmapEmpty: '#ffffff',
+    input: '#3b82f6',
+    output: '#8b5cf6',
+    cache: '#10b981',
+    crosshair: '#94a3b8',
+    verifiedText: '#059669',
+  },
+  dark: {
+    heatLevels: ['#0e4429', '#006d32', '#26a641', '#39d353'],
+    calendarEmpty: '#161b22',
+    heatmapEmpty: '#161b22',
+    input: '#3b82f6',
+    output: '#8b5cf6',
+    cache: '#10b981',
+    crosshair: '#94a3b8',
+    verifiedText: '#34d399',
+  },
+  'hive-light': {
+    heatLevels: ['#fde68a', '#f5b83d', '#d97706', '#92400e'],
+    calendarEmpty: '#efe7d8',
+    heatmapEmpty: '#fffdf9',
+    input: '#d97706',
+    output: '#84599c',
+    cache: '#458569',
+    crosshair: '#a59279',
+    verifiedText: '#3c7a5f',
+  },
+  'hive-dark': {
+    heatLevels: ['#4a3210', '#85520e', '#d98a16', '#fbbf24'],
+    calendarEmpty: '#2a2115',
+    heatmapEmpty: '#161009',
+    input: '#f59e0b',
+    output: '#c095db',
+    cache: '#63b891',
+    crosshair: '#7f6d56',
+    verifiedText: '#6bc29a',
+  },
+}
 
 /** 非零值的四分位作为 1–4 级门槛：个别极端值不会把其余日子压成最浅色。 */
 function heatThresholds(values: number[]): readonly [number, number, number] | null {
@@ -106,6 +151,8 @@ function bucketLabel(bucket: TelemetryUsageBucket, range: RangeKey) {
 
 function UsageTrend({ buckets, range }: { buckets: TelemetryUsageBucket[]; range: RangeKey }) {
   const { t } = useTranslation()
+  const { theme } = useTheme()
+  const colors = USAGE_PALETTES[theme]
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const points = buckets
   const primaryMax = Math.max(1, ...points.flatMap(point => [point.input_tokens, point.cached_tokens]))
@@ -143,26 +190,26 @@ function UsageTrend({ buckets, range }: { buckets: TelemetryUsageBucket[]; range
           event.preventDefault()
           setActiveIndex(current => Math.max(0, Math.min(points.length - 1, (current ?? 0) + (event.key === 'ArrowRight' ? 1 : -1))))
         }}>
-          <defs><linearGradient id="usage-input-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#3b82f6" stopOpacity="0.24" /><stop offset="100%" stopColor="#3b82f6" stopOpacity="0" /></linearGradient></defs>
+          <defs><linearGradient id="usage-input-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor={colors.input} stopOpacity="0.24" /><stop offset="100%" stopColor={colors.input} stopOpacity="0" /></linearGradient></defs>
           <polygon points={fill} fill="url(#usage-input-fill)" />
-          <polyline points={coordinates('input_tokens')} fill="none" stroke="#3b82f6" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-          <polyline points={coordinates('output_tokens')} fill="none" stroke="#8b5cf6" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-          <polyline points={coordinates('cached_tokens')} fill="none" stroke="#10b981" strokeWidth="1.25" vectorEffect="non-scaling-stroke" />
+          <polyline points={coordinates('input_tokens')} fill="none" stroke={colors.input} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+          <polyline points={coordinates('output_tokens')} fill="none" stroke={colors.output} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+          <polyline points={coordinates('cached_tokens')} fill="none" stroke={colors.cache} strokeWidth="1.25" vectorEffect="non-scaling-stroke" />
           {activePoint && activeIndex !== null && <>
-            <line x1={pointX(activeIndex)} x2={pointX(activeIndex)} y1="4" y2="92" stroke="#94a3b8" strokeDasharray="2 3" strokeWidth="0.7" vectorEffect="non-scaling-stroke" />
+            <line x1={pointX(activeIndex)} x2={pointX(activeIndex)} y1="4" y2="92" stroke={colors.crosshair} strokeDasharray="2 3" strokeWidth="0.7" vectorEffect="non-scaling-stroke" />
           </>}
           <rect x="0" y="0" width="100" height="100" fill="transparent" />
         </svg>
         {activePoint && activeIndex !== null && <div className="pointer-events-none absolute inset-x-2 top-2 z-20 h-[calc(100%-1.25rem)]" aria-hidden="true">
-          <TrendMarker x={pointX(activeIndex)} y={pointY(activePoint.input_tokens)} tone="bg-blue-500" />
-          <TrendMarker x={pointX(activeIndex)} y={pointY(activePoint.output_tokens, outputMax)} tone="bg-violet-500" />
-          <TrendMarker x={pointX(activeIndex)} y={pointY(activePoint.cached_tokens)} tone="bg-emerald-500" />
+          <TrendMarker x={pointX(activeIndex)} y={pointY(activePoint.input_tokens)} color={colors.input} />
+          <TrendMarker x={pointX(activeIndex)} y={pointY(activePoint.output_tokens, outputMax)} color={colors.output} />
+          <TrendMarker x={pointX(activeIndex)} y={pointY(activePoint.cached_tokens)} color={colors.cache} />
         </div>}
         {activePoint && activeIndex !== null && <div className={`pointer-events-none absolute top-3 z-20 w-48 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-2.5 shadow-lg shadow-slate-900/10 backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 ${pointX(activeIndex) > 72 ? '-translate-x-full -ml-2' : 'ml-2'}`} style={{ left: `${pointX(activeIndex)}%` }} role="status" aria-live="polite">
           <p className="mb-2 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">{range === 'today' ? activePoint.label : activePoint.label.replaceAll('-', '/')}</p>
-          <TooltipMetric label={t('memory.usage.tooltipInput')} value={activePoint.input_tokens} tone="bg-blue-500" />
-          <TooltipMetric label={t('memory.usage.tooltipOutput')} value={activePoint.output_tokens} tone="bg-violet-500" />
-          <TooltipMetric label={t('memory.usage.tooltipCache')} value={activePoint.cached_tokens} tone="bg-emerald-500" />
+          <TooltipMetric label={t('memory.usage.tooltipInput')} value={activePoint.input_tokens} color={colors.input} />
+          <TooltipMetric label={t('memory.usage.tooltipOutput')} value={activePoint.output_tokens} color={colors.output} />
+          <TooltipMetric label={t('memory.usage.tooltipCache')} value={activePoint.cached_tokens} color={colors.cache} />
         </div>}
         <div className="absolute inset-x-3 bottom-1.5 flex justify-between font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400" aria-label={t('memory.usage.xAxisAria')}>
           {labelIndexes.map(index => <span key={`${points[index].label}-${index}`}>{bucketLabel(points[index], range)}</span>)}
@@ -177,7 +224,7 @@ function UsageTrend({ buckets, range }: { buckets: TelemetryUsageBucket[]; range
 
 function UsageHeatmap({ cells, loading, range, asOf }: { cells: TelemetryUsageHeatCell[]; loading: boolean; range: RangeKey; asOf: Date }) {
   const { t } = useTranslation()
-  const { isDark } = useTheme()
+  const { theme } = useTheme()
   const currentDay = (asOf.getDay() + 6) % 7
   const isFuture = (weekday: number, hour: number) => range === '7d' && (
     (weekday + 6) % 7 > currentDay || (weekday === asOf.getDay() && hour > asOf.getHours())
@@ -187,9 +234,9 @@ function UsageHeatmap({ cells, loading, range, asOf }: { cells: TelemetryUsageHe
   const maxTokens = Math.max(0, ...visibleCells.map(cell => cell.input_tokens + cell.output_tokens))
   // 与 Token 活动日历同一套四分位分级，色阶才对得上。
   const thresholds = heatThresholds(visibleCells.map(cell => cell.input_tokens + cell.output_tokens))
-  const scale = isDark ? 'dark' : 'light'
-  const emptyColor = USAGE_HEATMAP_EMPTY[scale]
-  const legend = [emptyColor, ...USAGE_HEAT_GREEN[scale]]
+  const usagePalette = USAGE_PALETTES[theme]
+  const emptyColor = usagePalette.heatmapEmpty
+  const legend = [emptyColor, ...usagePalette.heatLevels]
   const dayOrder = [1, 2, 3, 4, 5, 6, 0]
   const dayLabel = (weekday: number) => new Intl.DateTimeFormat(intlLocale(), { weekday: 'short' })
     .format(new Date(2024, 0, 7 + weekday))
@@ -220,7 +267,7 @@ function UsageHeatmap({ cells, loading, range, asOf }: { cells: TelemetryUsageHe
                   const tokens = (cell?.input_tokens ?? 0) + (cell?.output_tokens ?? 0)
                   const level = heatLevel(tokens, thresholds)
                   const title = t('memory.usage.heatmapCell', { day: label, hour, tokens: amount(tokens), records: cell?.record_count ?? 0 })
-                  return <span key={`${weekday}-${hour}`} title={title} aria-label={title} className="aspect-square min-h-5 rounded-[4px] border border-slate-900/10 transition-[background-color] duration-150 hover:ring-1 hover:ring-slate-500/70 dark:border-white/10 dark:hover:ring-slate-300/70" style={{ backgroundColor: level === 0 ? emptyColor : USAGE_HEAT_GREEN[scale][level - 1] }} />
+                  return <span key={`${weekday}-${hour}`} title={title} aria-label={title} className="aspect-square min-h-5 rounded-[4px] border border-slate-900/10 transition-[background-color] duration-150 hover:ring-1 hover:ring-slate-500/70 dark:border-white/10 dark:hover:ring-slate-300/70" style={{ backgroundColor: level === 0 ? emptyColor : usagePalette.heatLevels[level - 1] }} />
                 }),
               ]
             })}
@@ -276,13 +323,12 @@ interface CalendarWeek {
 // 颜色分级用非零值的四分位数，避免个别极端日把其余日子压成最浅色。
 function UsageCalendar({ view }: { view: CalendarView | null }) {
   const { t } = useTranslation()
-  const { isDark } = useTheme()
+  const { theme } = useTheme()
   const [mode, setMode] = useState<CalendarMode>('daily')
   const locale = intlLocale()
   const repeatedMonth = view && view.start.getMonth() === view.end.getMonth() ? view.start.getMonth() : null
-  const palette = isDark
-    ? [USAGE_HEAT_EMPTY.dark, ...USAGE_HEAT_GREEN.dark]
-    : [USAGE_HEAT_EMPTY.light, ...USAGE_HEAT_GREEN.light]
+  const usagePalette = USAGE_PALETTES[theme]
+  const palette = [usagePalette.calendarEmpty, ...usagePalette.heatLevels]
 
   const { weeks, totalTokens, activeDays, cumulativeByDay } = useMemo(() => {
     const weeks: CalendarWeek[] = []
@@ -537,6 +583,8 @@ function PricingEstimator({
 
 export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { active?: boolean }) {
   const { t } = useTranslation()
+  const { theme } = useTheme()
+  const usagePalette = USAGE_PALETTES[theme]
   const { loadUsageAnalytics, loadUsageCalendar, checkTelemetry } = useTelemetryFields('loadUsageAnalytics', 'loadUsageCalendar', 'checkTelemetry')
   const [tab, setTab] = useState<TabKey>('trend')
   const [range, setRange] = useState<RangeKey>('today')
@@ -688,7 +736,7 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
 
       <section className="mt-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900 sm:p-7" aria-label={t('memory.usage.overviewLabel')}>
         <div className="flex flex-wrap items-start justify-between gap-5"><div className="flex items-center gap-4"><span className="grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-blue-500 dark:bg-blue-500/15 dark:text-blue-300"><Zap size={25} /></span><div><p className="text-sm font-medium text-slate-500 dark:text-slate-400">{t('memory.usage.totalLabel')}</p><p className="mt-0.5 font-mono text-3xl font-semibold tracking-[-0.04em] tabular-nums sm:text-4xl">{loading ? '—' : amount(currentTotal)}</p><p className="mt-1 text-xs text-slate-500">{loading ? t('memory.usage.totalLoading') : `${t('memory.usage.totalSubtext', { value: compactAmount(currentTotal) })}${estimatedTokens > 0 ? ` · ${t('memory.usage.totalSubtextEstimated', { pct: estimatedShare >= 1 ? estimatedShare.toFixed(0) : '<1' })}` : ''}`}</p></div></div><div className="grid min-w-[14rem] grid-cols-2 divide-x divide-slate-100 rounded-xl border border-slate-100 dark:divide-slate-800 dark:border-slate-800"><div className="px-4 py-3"><p className="text-xs font-medium text-slate-500">{t('memory.usage.ledgerLabel')}</p><p className="mt-1 font-mono text-xl font-semibold tabular-nums">{loading ? '—' : amount(analytics?.record_count ?? 0)}</p></div><div className="px-4 py-3"><p className="text-xs font-medium text-slate-500">{t('memory.usage.detailLabel')}</p><p className="mt-1 text-sm font-semibold text-slate-600 dark:text-slate-300">{loading ? '—' : analytics?.truncated_records ? t('memory.usage.detailLatest') : t('memory.usage.detailAll')}</p></div></div></div>
-        <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric icon={<BarChart3 size={16} />} label={t('memory.usage.inputLabel')} value={amount(totals.input)} tone="blue" /><Metric icon={<Sparkles size={16} />} label={t('memory.usage.outputLabel')} value={amount(totals.output)} tone="violet" /><Metric icon={<Database size={16} />} label={t('memory.usage.cacheLabel')} value={amount(totals.cache)} tone="emerald" /><div className="rounded-xl border border-slate-100 px-4 py-3 dark:border-slate-800"><div className="flex items-center justify-between text-sm text-slate-500"><span>{t('memory.usage.cacheHitLabel')}</span>{analytics && analytics.cache_capable === false ? <span className="font-semibold text-slate-500 dark:text-slate-400">—</span> : <span className="font-semibold text-emerald-600 dark:text-emerald-400">{Math.min(100, cacheRatio).toFixed(1)}%</span>}</div>{analytics && analytics.cache_capable === false ? <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">{t('memory.usage.cacheUnavailable')}</p> : <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-emerald-500 transition-[width] duration-200 motion-reduce:transition-none" style={{ width: `${Math.min(100, cacheRatio)}%` }} /></div>}</div></div>
+        <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric icon={<BarChart3 size={16} />} label={t('memory.usage.inputLabel')} value={amount(totals.input)} color={usagePalette.input} /><Metric icon={<Sparkles size={16} />} label={t('memory.usage.outputLabel')} value={amount(totals.output)} color={usagePalette.output} /><Metric icon={<Database size={16} />} label={t('memory.usage.cacheLabel')} value={amount(totals.cache)} color={usagePalette.cache} /><div className="rounded-xl border border-slate-100 px-4 py-3 dark:border-slate-800"><div className="flex items-center justify-between text-sm text-slate-500"><span>{t('memory.usage.cacheHitLabel')}</span>{analytics && analytics.cache_capable === false ? <span className="font-semibold text-slate-500 dark:text-slate-400">—</span> : <span className="font-semibold text-emerald-600 dark:text-emerald-400">{Math.min(100, cacheRatio).toFixed(1)}%</span>}</div>{analytics && analytics.cache_capable === false ? <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">{t('memory.usage.cacheUnavailable')}</p> : <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-emerald-500 transition-[width] duration-200 motion-reduce:transition-none" style={{ width: `${Math.min(100, cacheRatio)}%` }} /></div>}</div></div>
         <div className="mt-3 grid gap-3 md:grid-cols-2">
           <OutputSpeed label={t('memory.usage.endToEndSpeedLabel')} loading={loading}
             rate={analytics?.end_to_end_tokens_per_second}
@@ -706,7 +754,7 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
       <UsageCalendar view={calendarView} />
 
       <section className="mt-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900 sm:p-7"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800" role="tablist" aria-label={t('memory.usage.tablistLabel')}><Tab active={tab === 'trend'} icon={<Gauge size={15} />} onClick={() => setTab('trend')}>{t('memory.usage.tabTrend')}</Tab><Tab active={tab === 'records'} icon={<FileClock size={15} />} onClick={() => setTab('records')}>{t('memory.usage.tabRecords')}</Tab></div><p className="text-sm text-slate-500 dark:text-slate-400">{t(RANGE_LABEL_KEYS[range])} · {source === 'all' ? t('memory.usage.allSources') : sourceLabel(source)}{model && ` · ${model}`}</p></div>
-        {tab === 'trend' ? <><div className="mt-6 flex items-center justify-between"><h2 className="text-lg font-semibold tracking-[-0.015em]">{t('memory.usage.trendTitle')}</h2><div className="hidden items-center gap-3 text-xs text-slate-500 sm:flex"><Legend color="bg-blue-500" label={t('memory.usage.legendInput')} /><Legend color="bg-violet-500" label={t('memory.usage.legendOutput')} /><Legend color="bg-emerald-500" label={t('memory.usage.legendCache')} /></div></div>{loading ? <div className="mt-5 h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : <UsageTrend buckets={analytics?.buckets ?? []} range={range} />}</> : loading ? <div className="mt-5 h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : <UsageRecords events={analytics?.records ?? []} truncated={Boolean(analytics?.truncated_records)} />}
+        {tab === 'trend' ? <><div className="mt-6 flex items-center justify-between"><h2 className="text-lg font-semibold tracking-[-0.015em]">{t('memory.usage.trendTitle')}</h2><div className="hidden items-center gap-3 text-xs text-slate-500 sm:flex"><Legend color={usagePalette.input} label={t('memory.usage.legendInput')} /><Legend color={usagePalette.output} label={t('memory.usage.legendOutput')} /><Legend color={usagePalette.cache} label={t('memory.usage.legendCache')} /></div></div>{loading ? <div className="mt-5 h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : <UsageTrend buckets={analytics?.buckets ?? []} range={range} />}</> : loading ? <div className="mt-5 h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : <UsageRecords events={analytics?.records ?? []} truncated={Boolean(analytics?.truncated_records)} />}
       </section>
 
       {(analytics?.daily_only_tokens ?? 0) > 0 && <p role="status" className="mt-5 text-sm text-amber-700 dark:text-amber-300">{t('memory.usage.dailyOnlyHint', { tokens: amount(analytics?.daily_only_tokens ?? 0) })}</p>}
@@ -726,11 +774,11 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
   </div>
 })
 
-function Metric({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: string; tone: 'blue' | 'violet' | 'emerald' }) { const tones = { blue: 'text-blue-500', violet: 'text-violet-500', emerald: 'text-emerald-500' }; return <div className="rounded-xl border border-slate-100 px-4 py-3 dark:border-slate-800"><div className="flex items-center gap-2 text-sm text-slate-500"><span className={tones[tone]}>{icon}</span>{label}</div><p className="mt-2 font-mono text-xl font-semibold tracking-[-0.02em] tabular-nums">{value}</p></div> }
+function Metric({ icon, label, value, color }: { icon: React.ReactNode; label: string; value: string; color: string }) { return <div className="rounded-xl border border-slate-100 px-4 py-3 dark:border-slate-800"><div className="flex items-center gap-2 text-sm text-slate-500"><span style={{ color }}>{icon}</span>{label}</div><p className="mt-2 font-mono text-xl font-semibold tracking-[-0.02em] tabular-nums">{value}</p></div> }
 function Tab({ active, icon, children, onClick }: { active: boolean; icon: React.ReactNode; children: React.ReactNode; onClick: () => void }) { return <button type="button" role="tab" aria-selected={active} onClick={onClick} className={`inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${active ? 'bg-white text-emerald-700 shadow-sm dark:bg-slate-700 dark:text-emerald-300' : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100'}`}>{icon}{children}</button> }
-function Legend({ color, label }: { color: string; label: string }) { return <span className="inline-flex items-center gap-1.5"><i className={`h-2 w-2 rounded-full ${color}`} />{label}</span> }
-function TooltipMetric({ label, value, tone }: { label: string; value: number; tone: string }) { return <p className="flex items-center justify-between gap-3 font-mono text-xs leading-6 tabular-nums text-slate-600 dark:text-slate-300"><span className="inline-flex items-center gap-1.5"><i className={`h-2 w-2 rounded-full ${tone}`} />{label}</span><span>{amount(value)}</span></p> }
-function TrendMarker({ x, y, tone }: { x: number; y: number; tone: string }) { return <i className={`absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-sm dark:border-slate-900 ${tone}`} style={{ left: `${x}%`, top: `${y}%` }} /> }
+function Legend({ color, label }: { color: string; label: string }) { return <span className="inline-flex items-center gap-1.5"><i className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />{label}</span> }
+function TooltipMetric({ label, value, color }: { label: string; value: number; color: string }) { return <p className="flex items-center justify-between gap-3 font-mono text-xs leading-6 tabular-nums text-slate-600 dark:text-slate-300"><span className="inline-flex items-center gap-1.5"><i className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />{label}</span><span>{amount(value)}</span></p> }
+function TrendMarker({ x, y, color }: { x: number; y: number; color: string }) { return <i className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-sm dark:border-slate-900" style={{ left: `${x}%`, top: `${y}%`, backgroundColor: color }} /> }
 
 function OutputSpeed({ label, rate, detail, loading }: { label: string; rate?: number | null; detail: string; loading: boolean }) {
   const { t } = useTranslation()
@@ -745,6 +793,8 @@ function OutputSpeed({ label, rate, detail, loading }: { label: string; rate?: n
 
 function UsageRecords({ events, truncated }: { events: TelemetryUsageRecord[]; truncated: boolean }) {
   const { t } = useTranslation()
+  const { theme } = useTheme()
+  const colors = USAGE_PALETTES[theme]
   if (!events.length) return <div className="flex min-h-64 flex-col items-center justify-center text-center"><span className="grid h-11 w-11 place-items-center rounded-xl bg-slate-100 text-slate-500 dark:bg-slate-800"><FileClock size={20} /></span><h2 className="mt-3 font-medium">{t('memory.usage.recordsEmptyTitle')}</h2><p className="mt-1 max-w-md text-sm text-slate-500">{t('memory.usage.recordsEmptyDesc')}</p></div>
-  return <><div className="mt-4 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400"><span>{t('memory.usage.tableInfoOrder')}</span>{truncated && <span>{t('memory.usage.tableInfoTruncated')}</span>}</div><div className="mt-2 overflow-x-auto rounded-xl border border-slate-100 dark:border-slate-800"><table className="min-w-[850px] w-full text-left text-sm"><thead className="border-b border-slate-100 bg-slate-50/80 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/40"><tr><th className="px-5 py-3.5">{t('memory.usage.thTime')}</th><th className="px-5 py-3.5">{t('memory.usage.thSource')}</th><th className="px-5 py-3.5">{t('memory.usage.thModel')}</th><th className="px-5 py-3.5 text-right">{t('memory.usage.thInput')}</th><th className="px-5 py-3.5 text-right">{t('memory.usage.thOutput')}</th><th className="px-5 py-3.5 text-right">{t('memory.usage.thCache')}</th><th className="px-5 py-3.5 text-right">{t('memory.usage.thTotal')}</th><th className="px-5 py-3.5">{t('memory.usage.thOrigin')}</th></tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-800">{events.map(event => <tr key={event.record_id} className="transition hover:bg-slate-50/70 dark:hover:bg-slate-800/40"><td className="whitespace-nowrap px-5 py-4 font-mono text-xs text-slate-500">{displayTime(event.occurred_at)}</td><td className="px-5 py-4 font-medium">{sourceLabel(event.source)}</td><td className="px-5 py-4 text-slate-600 dark:text-slate-300"><span className="rounded bg-slate-100 px-2 py-1 text-xs dark:bg-slate-800">{event.model ?? (event.record_kind === 'session_total' ? t('memory.usage.modelSessionTotal') : t('memory.usage.modelUnset'))}</span></td><td className="px-5 py-4 text-right font-mono tabular-nums">{amount(event.input_tokens)}</td><td className="px-5 py-4 text-right font-mono tabular-nums">{amount(event.output_tokens)}</td><td className="px-5 py-4 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">{amount(event.cached_tokens)}</td><td className="px-5 py-4 text-right font-mono font-semibold tabular-nums">{amount(tokenTotal(event))}</td><td className="px-5 py-4"><span className={event.origin.startsWith('native') || event.origin.startsWith('adapter') ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>{event.origin.startsWith('native') ? t('memory.usage.originLog') : event.origin.startsWith('adapter') ? t('memory.usage.originReported') : t('memory.usage.originEstimated')}</span></td></tr>)}</tbody></table></div></>
+  return <><div className="mt-4 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400"><span>{t('memory.usage.tableInfoOrder')}</span>{truncated && <span>{t('memory.usage.tableInfoTruncated')}</span>}</div><div className="mt-2 overflow-x-auto rounded-xl border border-slate-100 dark:border-slate-800"><table className="min-w-[850px] w-full text-left text-sm"><thead className="border-b border-slate-100 bg-slate-50/80 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/40"><tr><th className="px-5 py-3.5">{t('memory.usage.thTime')}</th><th className="px-5 py-3.5">{t('memory.usage.thSource')}</th><th className="px-5 py-3.5">{t('memory.usage.thModel')}</th><th className="px-5 py-3.5 text-right">{t('memory.usage.thInput')}</th><th className="px-5 py-3.5 text-right">{t('memory.usage.thOutput')}</th><th className="px-5 py-3.5 text-right">{t('memory.usage.thCache')}</th><th className="px-5 py-3.5 text-right">{t('memory.usage.thTotal')}</th><th className="px-5 py-3.5">{t('memory.usage.thOrigin')}</th></tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-800">{events.map(event => <tr key={event.record_id} className="transition hover:bg-slate-50/70 dark:hover:bg-slate-800/40"><td className="whitespace-nowrap px-5 py-4 font-mono text-xs text-slate-500">{displayTime(event.occurred_at)}</td><td className="px-5 py-4 font-medium">{sourceLabel(event.source)}</td><td className="px-5 py-4 text-slate-600 dark:text-slate-300"><span className="rounded bg-slate-100 px-2 py-1 text-xs dark:bg-slate-800">{event.model ?? (event.record_kind === 'session_total' ? t('memory.usage.modelSessionTotal') : t('memory.usage.modelUnset'))}</span></td><td className="px-5 py-4 text-right font-mono tabular-nums">{amount(event.input_tokens)}</td><td className="px-5 py-4 text-right font-mono tabular-nums">{amount(event.output_tokens)}</td><td className="px-5 py-4 text-right font-mono tabular-nums" style={{ color: colors.verifiedText }}>{amount(event.cached_tokens)}</td><td className="px-5 py-4 text-right font-mono font-semibold tabular-nums">{amount(tokenTotal(event))}</td><td className="px-5 py-4">{event.origin.startsWith('native') || event.origin.startsWith('adapter') ? <span style={{ color: colors.verifiedText }}>{event.origin.startsWith('native') ? t('memory.usage.originLog') : t('memory.usage.originReported')}</span> : <span className="text-amber-600 dark:text-amber-400">{t('memory.usage.originEstimated')}</span>}</td></tr>)}</tbody></table></div></>
 }

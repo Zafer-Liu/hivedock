@@ -7,6 +7,8 @@
 **终结多 Agent 失忆与重复配置：用一个本地桌面应用，让 Claude Code、Codex、DeepSeek、Kimi、Copilot 等 10+ 客户端共享同一份记忆、Skills 与 MCP。**
 
 [![版本](https://img.shields.io/badge/版本-v1.3.1-blue.svg)](https://github.com/Zafer-Liu/hivedock/releases)
+[![官网主页](https://img.shields.io/badge/官网主页-HiveDock-F5A623?style=flat-square)](https://hivedock-mainpage-production.up.railway.app)
+[![帮助文档](https://img.shields.io/badge/帮助文档-15%20篇指南-D97706?style=flat-square)](https://hivedock-mainpage-production.up.railway.app/docs)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Zafer-Liu/hivedock?style=flat-square)](https://github.com/Zafer-Liu/hivedock/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/hivedock/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/hivedock/actions)
@@ -16,11 +18,19 @@
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![赞助商 88API](https://img.shields.io/badge/赞助商-88API-FF6B35?style=flat-square&logo=OpenAI&logoColor=white)](https://88api.ai/sign-up?aff=VNNV)
 
-[✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
+[🌐 官网主页](https://hivedock-mainpage-production.up.railway.app) · [📖 帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
 
 [English](./README.md) | **简体中文**
 
 </div>
+
+---
+
+<a id="演示视频"></a>
+
+## 🎬 演示视频
+
+https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 
 ---
 
@@ -30,10 +40,11 @@
 
 **HiveDock** 是基于 **Tauri 2 + React 19 + Rust** 构建的本地优先桌面扩展坞，专为同时使用多个 AI 编程 Agent 的开发者打造：
 
-- **🧬 共享记忆（L0 → L3）**：跨客户端采集与检索会话记忆，沉淀可检索事实、近 30 天工作记忆与人工把关的长期 Profile，并通过 Hook 与内置 `hivedock-memory` MCP 注入到所有已接入 Agent。
+- **🧬 共享记忆（L0 → L3）与实时蜂巢拓扑**：跨 11+ 客户端采集与检索会话记忆，沉淀可检索事实、近 30 天工作记忆与人工把关的长期 Profile，内置由真实采集/注入事件驱动的「蜜蜂采集分发蜂巢拓扑」与「记忆蜂巢」领域视图，并通过 Hook 与内置 `hivedock-memory` MCP 注入到所有已接入 Agent。
 - **📚 共享 Skill 装备库**：集中扫描、对比、发布与装备 `SKILL.md` 技能，支持内容哈希漂移检测、一键回滚与精选技能市场。
 - **🔌 统一 MCP 中枢**：一处维护服务配置，一键分发至 10+ 客户端原生格式，支持工具发现与本机调用观测（Prompt 与工具内容绝不离机）。
-- **🧰 开发者工具箱**：真实 Token 用量统计、端口占用清理、实时网络与代理测速、可视化环境变量编辑、配置备份与 AES-256-GCM 端到端加密云同步；支持中英文与明暗 Fluent 界面。
+- **🧰 开发者工具箱**：真实 Token 用量统计、端口占用清理、实时网络与代理测速、可视化环境变量编辑、配置备份与 AES-256-GCM 端到端加密云同步；支持中英文、HiveDock 招牌主题（`hive-light` / `hive-dark`）与 Fluent 明暗界面。
+- **📖 独立官网与帮助文档中心**：交互式原理演示与原应用内全部 15 篇中英双语帮助说明已整合上线至 **[hivedock-mainpage-production.up.railway.app](https://hivedock-mainpage-production.up.railway.app)**（[帮助文档直达](https://hivedock-mainpage-production.up.railway.app/docs)）。
 
 ---
 
@@ -43,9 +54,9 @@
 
 | 系统 | 解决的痛点 | 看原理 |
 |------|-----------|--------|
-| **🧬 记忆** | 全量注入撑爆上下文；不注入丢失连续性 | [L0→L3 流转](#记忆原理深入) |
-| **🔌 MCP** | 每个 Agent 要自己的配置格式；跨 10 个客户端排查调用如噩梦 | [统一管理](#mcp原理深入) |
+| **🧬 记忆** | 全量注入撑爆上下文；不注入丢失连续性 | [蜂巢拓扑](#蜂巢拓扑) · [L0→L3 流转](#记忆原理深入) |
 | **📚 Skill** | 在 Agent 之间复制 SKILL.md；看不见版本漂移 | [共享库](#skill原理深入) |
+| **🔌 MCP** | 每个 Agent 要自己的配置格式；跨 10 个客户端排查调用如噩梦 | [统一管理](#mcp原理深入) |
 
 ---
 
@@ -65,12 +76,13 @@
 
 - [核心原理](#核心原理)
 - [记忆中心](#记忆中心)
+  - [实时蜂巢采集与分发拓扑](#蜂巢拓扑)
   - [记忆原理深入：L0–L3](#记忆原理深入)
 - [Skill 管理](#skills)
   - [Skill 原理深入：扫描 → 发布 → 装备](#skill原理深入)
 - [MCP 连接中心](#mcp-服务器中心)
   - [MCP 原理深入：一份配置，十个客户端](#mcp原理深入)
-- [系统工具箱](#系统工具箱)
+- [用量统计与系统工具箱](#系统工具箱)
 - [安装方式](#安装)
 - [快速上手](#快速上手)
 - [模型配置](#llm-配置)
@@ -82,83 +94,23 @@
 
 ---
 
-<a id="mcp-服务器中心"></a>
-
-## 🔌 MCP 服务器中心
-
-本机 MCP 服务器的统一目录——管理一次，处处分发。
-
-<a id="mcp原理深入"></a>
-
-### 🎬 MCP 如何流转：一份配置 → 十个客户端
-
-![How MCP flows: one config to ten clients](Images/animations/mcp-system.gif)
-
-统一目录定义你的 MCP 服务器；HiveDock 写出每个客户端的原生配置格式（Claude JSON、Codex TOML、dsh YAML 等十种）。stdio 中继位于 Agent 与服务器之间，观测调用边界（服务器、工具、成功、耗时——绝不记录参数与返回内容），并上报本地遥测账本。配置变更热重载到运行中的客户端，无需重启。
-
-**为什么重要**：不再手改十个配置文件；在一个地方排查「哪个工具何时失败」；你的 prompt 与工具输出绝不离开本机。
-
-![MCP 服务器中心](Images/mcpcenter.png)
-
-**本地服务器管理：**
-
-- **本地扫描**：自动检测 npm 全局安装的 MCP 包
-- **智能解析**：粘贴任意文本（官方文档、安装说明），AI 自动提取配置
-- **手动添加**：stdio / SSE 配置
-
-**目录与分发：**
-
-- 常用 MCP 服务器集中保存为目录条目
-- 一键安装到 Claude Code、Claude Desktop、Codex CLI、Codex Desktop、Qoder、WorkBuddy、MiniMax Code、Kimi、ZCode 等宿主
-- 从各 Agent 现有配置一键导入，安装状态实时可视（已安装 / 配置漂移）
-
----
-
-<a id="系统工具箱"></a>
-
-## 🧰 系统工具箱
-
-<a id="端口管理"></a>
-
-### Port Manager 端口管理
-
-![Port Manager](Images/portcenter.png)
-
-- 查看当前机器上所有正在监听的端口：端口号、协议、PID、进程名
-- 一键终止占用指定端口的进程——排查「端口被占用导致启动失败」的最快路径
-
-<a id="网络管理"></a>
-
-### 网络管理
-
-![网络管理](Images/Internetcenter.png)
-
-- **实时流量**：按网卡逐口的下载 / 上传速率，带滚动曲线图
-- **网卡列表**：IPv4 / IPv6 地址、MAC、MTU
-- **公网 IP**：直连与代理出口分别探测（自动识别代理）
-- **带宽测速**：延迟 / 下行 / 上行，直连与代理两条链路各测一遍
-
-<a id="环境变量"></a>
-
-### 环境变量
-
-![环境变量](Images/environmentvariable.png)
-
-等价于 Windows「编辑系统环境变量」对话框，但不用碰注册表编辑器：
-
-- **用户 / 系统**两级作用域分标签管理（系统级修改需要以管理员身份运行应用）
-- **PATH 类变量逐条分行编辑**——新增、删除、调整顺序都在可视化列表里完成，不再跟一串分号搏斗
-- 含 `%引用%` 的值按 `REG_EXPAND_SZ` 存储，并附展开后的效果预览
-- 修改后广播 `WM_SETTINGCHANGE`，新启动的进程立即拿到新值
-- 关键变量（PATH、PATHEXT、WINDIR 等）受删除保护，防止误删断送命令行
-
----
-
 <a id="记忆中心"></a>
 
 ## 🧬 记忆中心 —— 所有 Agent 共享一个大脑
 
 让每个编码 Agent 记住你的偏好、决策与当前进展，并让其他所有 Agent 从中受益。
+
+<a id="蜂巢拓扑"></a>
+
+### 🐝 实时蜂巢采集与分发拓扑
+
+![HiveDock 实时蜂巢采集与分发拓扑](Images/animations/hive-swarm.gif)
+
+记忆中心内置可折叠的「**客户端采集与记忆分发**」实时蜂巢拓扑，直接由各客户端的真实配置与实时事件驱动：
+
+- **事件驱动工蜂飞行**：当客户端存在实时运行会话或新采集事件到达时，琥珀金工蜂由客户端飞入中央 HiveDock 蜂巢；当发生真实 Hook 注入或 `hivedock-memory` MCP 召回时，翠绿工蜂从蜂巢飞向对应客户端。无实时事件时保持安静待命、零后台空转。
+- **客户端状态直查**：点击任意客户端节点即可查看其采集通道（Hook / 本地扫描 / 桥接插件）与分发通道（Hook 注入 / 记忆 MCP）详情，再次点击取消选中；亦支持点击「试飞」单次预览动效。
+- **精简操作条**：提取模型就绪状态、一键整理对话记忆（支持运行中中断）与文件夹导入收敛在底部单行工具栏。
 
 <a id="记忆原理深入"></a>
 
@@ -169,8 +121,6 @@
 每次 agent 完成的会话成为原始事件（L0）；LLM 从每次会话提取 1–3 条带类型的记录（L1）；每 30 天的 L1 证据整编为工作记忆（L2）；L2 的草稿经人工确认后发布为长期 Profile（L3），在每个会话开局注入到所有连接的 agent。分层让上下文预算保持小巧，同时保留回到原始会话的审计链。
 
 **为什么重要**：不用「粘贴 50 万 token 历史」的代价获得持久记忆；人工发布门防止模型错误污染长期偏好。
-
-![记忆中心](Images/memorycentre.png)
 
 ### 🧬 四层记忆模型（L0–L3）
 
@@ -183,17 +133,16 @@
 
 ### 📥 自动沉淀（Agent → 记忆）
 
-- 支持 **Codex、Claude Code、Qoder、WorkBuddy、MiniMax Code、Kimi、GitHub Copilot、ZCode、DeepSeek Harness** 九个来源——Codex/Claude/Qoder/WorkBuddy 装 Hook 采集，九个都支持本地转录扫描（DeepSeek Harness 的 zstd 压缩会话直接解压解析），DeepSeek Harness 另有 pre-step 注入插件实现等价的自动注入
+- 支持 **Codex、Claude Code、Qoder、WorkBuddy、MiniMax Code、Kimi、GitHub Copilot、ZCode、DeepSeek Harness、Gemini CLI、Antigravity** 十一个来源——Codex / Claude Code / Qoder / WorkBuddy / Gemini CLI / Antigravity 支持 Hook 采集与注入，DeepSeek Harness 支持桥接插件等价注入与 zstd 压缩会话解析，全部支持本地转录扫描
 - 会话先落盘本地 SQLite 账本再异步提取——离线、模型未配置都不丢采集记录，排队中的提取可取消，失败会话可手动重跑
 - 「待提取记忆」「已整理对话」面板随时回看完整对话、提取进度与失败原因（失败原因附带模型原始输出，便于诊断）
 - L1 清洗与去重（「记忆清洗」）：本地 BGE 语义候选 + LLM 裁决，带可回滚检查点
 - **从文件夹导入**：指定任意转录文件夹，直接提取其中的记忆
 
-### 🔎 搜索、重要度与记忆引擎
+### 🔎 搜索、重要度与分页浏览
 
-- **语义搜索**：记忆中心内直接对所有 L1 记忆做语义 + 关键词混合检索
+- **语义搜索与分页浏览**：记忆中心内直接对 L1 记忆做语义 + 关键词混合检索，支持 SQLite v10 分页浏览与「记忆蜂巢」领域拓扑探索
 - **重要度评分**：每条记忆有分数与证据（支撑会话数 / 来源 Agent 数 / 召回次数），可置顶钉住
-- **记忆引擎**：可选的本地语义服务，记忆中心可查看状态并按需启停
 - 任意记忆可就地编辑 / 删除，也可手动新增条目
 - 支持一键重置 L1 重新提取（需要干净重建时）
 
@@ -213,7 +162,7 @@
 | Hook 自动注入 | SessionStart 注入一次 L2；UserPromptSubmit 每轮注入 L3（内容指纹门控，未变化轮次零注入成本） | 开局获得工作背景，全程遵循长期偏好 |
 | 共享记忆 MCP（`hivedock-memory`） | Agent 按需调用 `recall_memory` 语义检索 | 只取任务相关记忆，控制上下文体积 |
 
-**一键接入：** 为 **Claude Code、Claude Desktop、Codex CLI、Codex Desktop、Qoder、WorkBuddy、MiniMax Code、Kimi、ZCode、DeepSeek Harness** 十个宿主一键安装 / 卸载共享记忆 MCP，并为 Claude Code、Codex、Qoder、WorkBuddy 四个支持 Hook 的 Agent 管理采集与注入 Hook；数据目录支持按设备自定义。客户端通过稳定启动器连接；数据库结构升级后，HiveDock 会结束无法证明支持新结构的记忆服务会话，让客户端重连到已发布的运行副本；结构版本相同的会话保持运行。
+**一键接入：** 为 **Claude Code、Claude Desktop、Codex CLI、Codex Desktop、Qoder、WorkBuddy、MiniMax Code、Kimi、ZCode、DeepSeek Harness、Gemini CLI、Antigravity** 一键安装 / 卸载共享记忆 MCP，并为所有支持 Hook 的 Agent 管理采集与注入 Hook；数据目录支持按设备自定义。客户端通过稳定启动器连接；数据库结构升级后，HiveDock 会结束无法证明支持新结构的记忆服务会话，让客户端重连到已发布的运行副本；结构版本相同的会话保持运行。完整的 Hook、密钥隔离与观测规则详见 [在线帮助文档](https://hivedock-mainpage-production.up.railway.app/docs)。
 
 ### 🔗 DeepSeek Harness 桥接插件
 
@@ -236,34 +185,6 @@
 
 在「近 30 天工作记忆」或「长期 Profile」卡片下手写补充记忆：只有用户能删改，自动清洗不会碰它们，且始终注入。
 
-<a id="skills"></a>
-
-### 📚 共享 Skill 库与技能市场
-
-<a id="skill原理深入"></a>
-
-### 🎬 Skill 如何流转：扫描 → 发布 → 装备
-
-![How skills flow: scan, publish, equip](Images/animations/skill-system.gif)
-
-每个 agent 的 `SKILL.md` 文件扫描进共享库，按内容哈希识别。任何同步前预览确切的新增（绿）、更新（黄）、冲突（红）。「发布 + 装备」一步把批准的技能写回每个 agent 的目录。版本漂移按 agent 可见；一键回滚最近一次发布，或把本地修改采纳为共享新版。技能市场从 OpenAI 与 Anthropic 官方仓库安装精选技能，下载受限且路径校验。
-
-**为什么重要**：不再问「哪个 agent 有这个技能的最新版」；冲突是显式选择而非静默覆盖；市场技能在落盘前经审计。
-
-![Skill 库](Images/skillcenter.png)
-
-- **Skill 库**：扫描各 Agent 的 `SKILL.md` 汇入共享库，按内容哈希预览新增 / 更新 / 冲突后确认同步；「发布 + 装备」一步完成，支持批量操作、各 Agent 版本漂移检测、最近一次发布一键回滚，以及「采纳本地」把某个 Agent 的本地修改升为共享新版
-- **技能市场**：浏览并安装来自 **OpenAI / Anthropic 官方仓库**的精选技能——下载体量受限、每个相对路径都经过校验、下载的脚本绝不执行
-
-### 📊 Token 用量统计
-
-![Token 用量统计](Images/tokencenter.png)
-
-聚合各 Agent 本机转录的真实输入 / 输出 / 缓存用量，口径与供应商计费对齐——覆盖 Codex、Claude Code、Qoder、WorkBuddy、MiniMax Code、Kimi、GitHub Copilot、DeepSeek Harness、Gemini CLI、OpenCode、OpenClaw 等：
-
-- 汇总看板 + 逐会话用量明细 + 实时会话动态
-- 注入看板：按来源统计会话 / 每轮注入次数、指纹门控命中率与估算 token 成本
-
 ### ☁️ 云保险库 —— 跨设备同步（可选）
 
 多台设备共享同一份大脑：
@@ -280,6 +201,98 @@
 - 同步目标可选自建服务端、WebDAV 网盘、S3 对象存储或**百度网盘**。在「设置 → 云端记忆库 → 百度网盘」获取百度授权，粘贴刷新令牌，点「一键部署」并选择个人工具目录。应用安装本机 OpenList 并挂载网盘，保存设置后即可同步。
 - 百度网盘的已有部署继续使用 `/VibeAssistant/agent-manager/vault.amv`。未绑定的设备也能识别唯一存在的 `/HiveDock/vault.amv`；发现两份时会暂停同步，不自动挑选。新路径的首次创建及旧库迁移须等真实网关的切换验收通过后再启用。每台设备仍需授权同一账号并使用相同的同步密码。
 - 单文件自部署服务端，开源在 [`vault/`](vault/README.md)：支持 Docker / Railway / 香橙派 + Tailscale
+
+---
+
+<a id="skills"></a>
+
+## 📚 Skill 管理 —— 共享技能库与技能市场
+
+<a id="skill原理深入"></a>
+
+### 🎬 Skill 如何流转：扫描 → 发布 → 装备
+
+![How skills flow: scan, publish, equip](Images/animations/skill-system.gif)
+
+每个 agent 的 `SKILL.md` 文件扫描进共享库，按内容哈希识别。任何同步前预览确切的新增（绿）、更新（黄）、冲突（红）。「发布 + 装备」一步把批准的技能写回每个 agent 的目录。版本漂移按 agent 可见；一键回滚最近一次发布，或把本地修改采纳为共享新版。技能市场从 OpenAI 与 Anthropic 官方仓库安装精选技能，下载受限且路径校验。
+
+**为什么重要**：不再问「哪个 agent 有这个技能的最新版」；冲突是显式选择而非静默覆盖；市场技能在落盘前经审计。
+
+- **Skill 库**：扫描各 Agent 的 `SKILL.md` 汇入共享库，按内容哈希预览新增 / 更新 / 冲突后确认同步；「发布 + 装备」一步完成，支持批量操作、各 Agent 版本漂移检测、最近一次发布一键回滚，以及「采纳本地」把某个 Agent 的本地修改升为共享新版
+- **技能市场**：浏览并安装来自 **OpenAI / Anthropic 官方仓库**的精选技能——下载体量受限、每个相对路径都经过校验、下载的脚本绝不执行
+
+---
+
+<a id="mcp-服务器中心"></a>
+
+## 🔌 MCP 服务器中心
+
+本机 MCP 服务器的统一目录——管理一次，处处分发。
+
+<a id="mcp原理深入"></a>
+
+### 🎬 MCP 如何流转：一份配置 → 十个客户端
+
+![How MCP flows: one config to ten clients](Images/animations/mcp-system.gif)
+
+统一目录定义你的 MCP 服务器；HiveDock 写出每个客户端的原生配置格式（Claude JSON、Codex TOML、dsh YAML 等十种）。stdio 中继位于 Agent 与服务器之间，观测调用边界（服务器、工具、成功、耗时——绝不记录参数与返回内容），并上报本地遥测账本。配置变更热重载到运行中的客户端，无需重启。
+
+**为什么重要**：不再手改十个配置文件；在一个地方排查「哪个工具何时失败」；你的 prompt 与工具输出绝不离开本机。
+
+**本地服务器管理：**
+
+- **本地扫描**：自动检测 npm 全局安装的 MCP 包
+- **智能解析**：粘贴任意文本（官方文档、安装说明），AI 自动提取配置
+- **手动添加**：stdio / SSE 配置
+
+**目录与分发：**
+
+- 常用 MCP 服务器集中保存为目录条目
+- 一键安装到 Claude Code、Claude Desktop、Codex CLI、Codex Desktop、Qoder、WorkBuddy、MiniMax Code、Kimi、ZCode 等宿主
+- 从各 Agent 现有配置一键导入，安装状态实时可视（已安装 / 配置漂移）
+
+---
+
+<a id="系统工具箱"></a>
+
+## 🧰 用量统计与系统工具箱
+
+### 📊 Token 用量统计
+
+![Token usage analytics: local ledger, cache hit & fingerprint gate](Images/animations/usage-system.gif)
+
+聚合各 Agent 本机转录的真实输入 / 输出 / 缓存用量，口径与供应商计费对齐——覆盖 Codex、Claude Code、Qoder、WorkBuddy、MiniMax Code、Kimi、GitHub Copilot、DeepSeek Harness、Gemini CLI、OpenCode、OpenClaw 等：
+
+- 汇总看板 + 逐会话用量明细 + 实时会话动态
+- 注入看板：按来源统计会话 / 每轮注入次数、指纹门控命中率与估算 token 成本
+
+<a id="端口管理"></a>
+
+### Port Manager 端口管理
+
+- 查看当前机器上所有正在监听的端口：端口号、协议、PID、进程名
+- 一键终止占用指定端口的进程——排查「端口被占用导致启动失败」的最快路径
+
+<a id="网络管理"></a>
+
+### 网络管理
+
+- **实时流量**：按网卡逐口的下载 / 上传速率，带滚动曲线图
+- **网卡列表**：IPv4 / IPv6 地址、MAC、MTU
+- **公网 IP**：直连与代理出口分别探测（自动识别代理）
+- **带宽测速**：延迟 / 下行 / 上行，直连与代理两条链路各测一遍
+
+<a id="环境变量"></a>
+
+### 环境变量
+
+等价于 Windows「编辑系统环境变量」对话框，但不用碰注册表编辑器：
+
+- **用户 / 系统**两级作用域分标签管理（系统级修改需要以管理员身份运行应用）
+- **PATH 类变量逐条分行编辑**——新增、删除、调整顺序都在可视化列表里完成，不再跟一串分号搏斗
+- 含 `%引用%` 的值按 `REG_EXPAND_SZ` 存储，并附展开后的效果预览
+- 修改后广播 `WM_SETTINGCHANGE`，新启动的进程立即拿到新值
+- 关键变量（PATH、PATHEXT、WINDIR 等）受删除保护，防止误删断送命令行
 
 ---
 
@@ -404,11 +417,14 @@ Windows 的 `npm run dev` 会将 Cargo 构建目录设为 Medium 完整性，避
 
 > **当前版本 `v1.3.1`**
 
-**品牌升级为 HiveDock**
+**近期重点更新**
 
+- ✅ **全新官网主页与独立帮助文档中心**（[官网](https://hivedock-mainpage-production.up.railway.app) · [帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [`Zafer-Liu/HiveDockmainpage`](https://github.com/Zafer-Liu/HiveDockmainpage)）——将原应用内全部 15 篇记忆中心与 MCP 帮助说明迁移至独立双语文档站，提供交互式原理演示与全文检索，桌面工作区更专注轻量
+- ✅ **记忆中心实时蜜蜂采集分发拓扑**——重构「客户端采集与记忆分发」可折叠面板，由真实活跃会话、采集事件与注入/召回日志实时驱动工蜂双向飞行，移除已失效的本地静默缓冲提示并精简常用沉淀操作
+- ✅ **记忆分页浏览与架构精简**——升级 SQLite v10 分页浏览、模块化拆解前后端结构，并清理旧版侧车与冗余前端依赖
 - ✅ **项目更名为 HiveDock**（`Zafer-Liu/hivedock`）——统一品牌名、全新 Banner、应用窗口/托盘、更新器与内置共享记忆 MCP 名称 `hivedock-memory`（自动清理迁移并完全兼容历史 `Vibe-Assistant-memory` / `agent-manager-memory` 配置与既有本地/云端数据目录）
 
-📖 [查看完整 CHANGELOG](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
+📖 [在线帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [查看完整 CHANGELOG](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
 
 ---
 

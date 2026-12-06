@@ -2,11 +2,18 @@
 use crate::telemetry_store::TelemetryStore;
 use serde::{Deserialize, Serialize};
 use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering}, Mutex};
-use tauri::{menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}, AppHandle, Emitter, Manager, Window};
+use std::time::Duration;
+use tauri::{menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent}, AppHandle, Emitter, Manager, Window};
 
 const SETTING: &str = "desktop.close_behavior";
 const TRAY_ID: &str = "workspace-tray";
+const TRAY_TOOLTIP: &str = "HiveDock";
 const CLOSE_EVENT: &str = "desktop-close-requested";
+const TRAY_EVENT: &str = "desktop-tray-changed";
+// Explorer can refuse an icon while the app is still starting.
+const TRAY_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(8)];
+// set_visible only posts the re-registration message.
+const TRAY_SETTLE: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +37,7 @@ pub struct DesktopLifecycle {
     behavior: AtomicU8,
     pending: AtomicBool,
     tray_available: AtomicBool,
+    tray_retrying: AtomicBool,
     write_lock: Mutex<()>,
 }
 // Keep native menu ownership separate from the pure close-policy state. In
@@ -80,16 +88,77 @@ fn update_language(app: &AppHandle, language: &str) {
 pub fn setup(app: &AppHandle) {
     let state = app.state::<DesktopLifecycle>();
     state.behavior.store(read_behavior(&app.state::<TelemetryStore>()).code(), Ordering::SeqCst);
+    #[cfg(windows)]
+    if let Some(window) = app.get_webview_window("main") {
+        if let Ok(hwnd) = window.hwnd() {
+            apply_native_window_icons(hwnd.0);
+        }
+    }
     // A failed tray never leaves the user with an unreachable hidden window.
     if let Err(error) = setup_tray(app) { eprintln!("[desktop] tray unavailable: {error}"); }
+}
+
+/// Bind DPI-matched ICON_BIG (taskbar / Alt+Tab) and ICON_SMALL (titlebar) directly
+/// from the executable's embedded multi-resolution icon resource (ID 32512).
+/// Tauri's tao backend only sets ICON_SMALL from a single decoded bitmap and leaves
+/// ICON_BIG unset, which causes Windows to upscale a mismatched size on high-DPI displays.
+#[cfg(windows)]
+fn apply_native_window_icons(hwnd_raw: *mut std::ffi::c_void) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, SM_CXICON,
+        SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
+    };
+
+    const TAURI_APP_ICON_RESOURCE_ID: usize = 32512;
+    const BASE_DPI: u32 = 96;
+
+    let hwnd: HWND = hwnd_raw;
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        if module.is_null() {
+            return;
+        }
+        let dpi = match GetDpiForWindow(hwnd) {
+            0 => BASE_DPI,
+            value => value,
+        };
+        let metric_or = |index, base: i32| {
+            let value = GetSystemMetricsForDpi(index, dpi);
+            if value > 0 {
+                value
+            } else {
+                ((base as u32) * dpi + BASE_DPI / 2) as i32 / BASE_DPI as i32
+            }
+        };
+        let big_w = metric_or(SM_CXICON, 32);
+        let big_h = metric_or(SM_CYICON, 32);
+        let small_w = metric_or(SM_CXSMICON, 16);
+        let small_h = metric_or(SM_CYSMICON, 16);
+        let resource = TAURI_APP_ICON_RESOURCE_ID as *const u16;
+
+        let big_icon = LoadImageW(module, resource, IMAGE_ICON, big_w, big_h, LR_SHARED);
+        if !big_icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big_icon as isize);
+        }
+        let small_icon = LoadImageW(module, resource, IMAGE_ICON, small_w, small_h, LR_SHARED);
+        if !small_icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small_icon as isize);
+        }
+    }
 }
 fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "workspace-open", "打开 HiveDock", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "workspace-exit", "退出 HiveDock", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let icon = app.default_window_icon().ok_or("Application tray icon missing")?.clone();
-    TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon).tooltip("HiveDock").menu(&menu).show_menu_on_left_click(false)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon).tooltip(TRAY_TOOLTIP).menu(&menu).show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "workspace-open" => open_window(app),
             // Explicit tray Quit always exits, even if window-close means Background.
@@ -103,10 +172,43 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 open_window(tray.app_handle());
             }
         }).build(app)?;
-    let state = app.state::<DesktopLifecycle>();
     app.manage(TrayMenu { open, quit });
-    state.tray_available.store(true, Ordering::SeqCst);
+    // tray-icon reports a built icon even when Explorer refused to show it.
+    if registered(&tray) { mark_tray_ready(app); } else { schedule_tray_retry(app); }
     Ok(())
+}
+/// The shell, not the builder, decides whether the icon exists: NIM_MODIFY
+/// fails while Explorer does not know this icon yet.
+#[cfg(windows)]
+fn registered(tray: &TrayIcon<tauri::Wry>) -> bool { tray.set_tooltip(Some(TRAY_TOOLTIP)).is_ok() }
+#[cfg(not(windows))]
+fn registered(_tray: &TrayIcon<tauri::Wry>) -> bool { true }
+fn tray_ready(app: &AppHandle) -> bool {
+    app.tray_by_id(TRAY_ID).is_some_and(|tray| registered(&tray))
+}
+fn mark_tray_ready(app: &AppHandle) {
+    app.state::<DesktopLifecycle>().tray_available.store(true, Ordering::SeqCst);
+    let _ = app.emit(TRAY_EVENT, snapshot(app));
+}
+fn mark_tray_missing(app: &AppHandle) {
+    app.state::<DesktopLifecycle>().tray_available.store(false, Ordering::SeqCst);
+    schedule_tray_retry(app);
+}
+/// At most one retry loop runs at a time. A late icon enables background
+/// mode without restarting the app.
+fn schedule_tray_retry(app: &AppHandle) {
+    if app.state::<DesktopLifecycle>().tray_retrying.swap(true, Ordering::SeqCst) { return; }
+    let app = app.clone();
+    let _ = std::thread::spawn(move || {
+        for delay in TRAY_RETRY_DELAYS {
+            std::thread::sleep(delay);
+            let Some(tray) = app.tray_by_id(TRAY_ID) else { break };
+            if tray.set_visible(true).is_err() { continue; }
+            std::thread::sleep(TRAY_SETTLE);
+            if registered(&tray) { mark_tray_ready(&app); break; }
+        }
+        app.state::<DesktopLifecycle>().tray_retrying.store(false, Ordering::SeqCst);
+    });
 }
 fn request_choice(window: &Window) {
     let state = window.app_handle().state::<DesktopLifecycle>();
@@ -121,15 +223,29 @@ fn request_choice(window: &Window) {
 }
 pub fn on_window_event(window: &Window, event: &tauri::WindowEvent) {
     if window.label() != "main" { return; }
-    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-        api.prevent_close();
-        let state = window.app_handle().state::<DesktopLifecycle>();
-        let action = decide(CloseBehavior::from_code(state.behavior.load(Ordering::SeqCst)), state.tray_available.load(Ordering::SeqCst));
-        match action {
-            CloseDecision::Prompt => request_choice(window),
-            CloseDecision::Hide => { if window.hide().is_err() { request_choice(window); } },
-            CloseDecision::Exit => window.app_handle().exit(0),
+    match event {
+        #[cfg(windows)]
+        tauri::WindowEvent::ScaleFactorChanged { .. } => {
+            if let Ok(hwnd) = window.hwnd() {
+                apply_native_window_icons(hwnd.0);
+            }
         }
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let app = window.app_handle();
+            let (behavior, tray_available) = {
+                let state = app.state::<DesktopLifecycle>();
+                (CloseBehavior::from_code(state.behavior.load(Ordering::SeqCst)), state.tray_available.load(Ordering::SeqCst))
+            };
+            match decide(behavior, tray_available) {
+                CloseDecision::Prompt => request_choice(window),
+                // Explorer can restart or drop the icon: never hide into a missing tray.
+                CloseDecision::Hide if tray_ready(app) => { if window.hide().is_err() { request_choice(window); } },
+                CloseDecision::Hide => { mark_tray_missing(app); request_choice(window); },
+                CloseDecision::Exit => app.exit(0),
+            }
+        }
+        _ => {}
     }
 }
 
@@ -153,12 +269,13 @@ pub fn desktop_close_cancel(app: AppHandle) {
 }
 #[tauri::command]
 pub fn desktop_close_resolve(app: AppHandle, action: CloseBehavior) -> Result<DesktopPreferences, String> {
-    let state = app.state::<DesktopLifecycle>();
-    if !state.pending.load(Ordering::SeqCst) { return Err("No window close is pending".into()); }
+    if !app.state::<DesktopLifecycle>().pending.load(Ordering::SeqCst) { return Err("No window close is pending".into()); }
     if action == CloseBehavior::Ask { return Err("Choose Background or Quit".into()); }
-    if action == CloseBehavior::Background && !state.tray_available.load(Ordering::SeqCst) {
+    if action == CloseBehavior::Background && !tray_ready(&app) {
+        mark_tray_missing(&app);
         return Err("System tray is unavailable; the window has been kept open".into());
     }
+    let state = app.state::<DesktopLifecycle>();
     save_behavior(&state, &app.state::<TelemetryStore>(), action)?;
     if action == CloseBehavior::Background {
         let window = app.get_webview_window("main").ok_or("Main window is unavailable")?;
