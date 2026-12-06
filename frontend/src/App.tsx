@@ -6,7 +6,7 @@ import { MemoryCenter } from './pages/MemoryCenter'
 import {
   PortManager, NetworkManager, EnvManager, Settings, SkillLibrary, PublishedSkills,
   SkillMarketplace, McpLibrary, UsageAnalytics, PendingMemories, OrganizedConversations,
-  MemoryInjection, MemoryCapture, MemoryHelp, MemoryBrainGraph, PageLoadBoundary,
+  MemoryInjection, MemoryCapture, MemoryBrainGraph, PageLoadBoundary,
   useLikelyPagePreload,
 } from './lib/pageLoaders'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -14,29 +14,29 @@ import { RecoveryNavigationContext, type RecoveryTarget } from './components/Err
 import { useDocumentVisible } from './hooks/useVisiblePolling'
 import { UpdateChecker } from './components/UpdateChecker'
 import { Onboarding, needsOnboarding } from './components/Onboarding'
-import { useTheme } from './theme'
+import { ThemeSwitcher } from './components/ThemeSwitcher'
 import { NavigationSearch, type NavigationDestination } from './components/NavigationSearch'
 import { usePageMotion } from './hooks/usePageMotion'
 import { setLanguage } from './i18n'
 import { useResizable } from './hooks/useResizable'
-import { Sun, Moon, Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Search, PanelLeftClose, PanelLeftOpen, Home } from 'lucide-react'
-import logoUrl from '/logo.png'
+import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Search, PanelLeftClose, PanelLeftOpen, Home } from 'lucide-react'
+import logoUrl from './assets/logo.png'
 import { CloseBehaviorDialog } from './features/desktop/CloseBehaviorDialog'
 import { afterNextPaint, recordStartupPhase } from './lib/startupPerformance'
+import { migrateUsagePricingOnStartup } from './lib/usagePricing'
 
-type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'skill-marketplace' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'mcp-help' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-capture' | 'memory-injection' | 'memory-help'
+type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'skill-marketplace' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-capture' | 'memory-injection'
 
-const MEMORY_PAGES = ['memory', 'memory-graph', 'memory-capture', 'memory-injection', 'memory-help', 'pending-memories', 'organized-conversations'] as const
+const MEMORY_PAGES = ['memory', 'memory-graph', 'memory-capture', 'memory-injection', 'pending-memories', 'organized-conversations'] as const
 // Skill 库两页同样「访问过即保持挂载」：重进保留筛选/勾选状态，也免去整树重挂载。
 const SKILL_PAGES = ['skills', 'published-skills', 'skill-marketplace'] as const
-const MCP_PAGES = ['mcp-library', 'mcp-tools', 'mcp-calls', 'mcp-errors', 'mcp-help'] as const
+const MCP_PAGES = ['mcp-library', 'mcp-tools', 'mcp-calls', 'mcp-errors'] as const
 const TOOL_PAGES = ['ports', 'network', 'env-vars'] as const
 const SETTINGS_PAGES = ['settings-general', 'settings-llm', 'settings-memory', 'settings-cloud'] as const
 const KEPT_PAGES: readonly string[] = [...MEMORY_PAGES, ...SKILL_PAGES, 'usage']
 let frontendReadyReported = false
 
 export default function App() {
-  const { theme, toggle: toggleTheme } = useTheme()
   const { t } = useTranslation()
 
   useEffect(() => afterNextPaint(() => {
@@ -45,6 +45,7 @@ export default function App() {
     const frontendElapsedMs = performance.now()
     recordStartupPhase('app_shell_painted', frontendElapsedMs)
     void invoke('startup_frontend_ready', { frontendElapsedMs }).catch(() => {})
+    migrateUsagePricingOnStartup()
   }), [])
 
   const [page, setPage] = useState<NavPage>('memory')
@@ -116,7 +117,6 @@ export default function App() {
   const openOrganizedConversations = useCallback(() => setPage('organized-conversations'), [])
   const openMemoryInjection = useCallback(() => setPage('memory-injection'), [])
   const openMemoryCapture = useCallback(() => setPage('memory-capture'), [])
-  const openMemoryHelp = useCallback(() => setPage('memory-help'), [])
   const openSkills = useCallback(() => setPage('skills'), [])
   const openPublishedSkills = useCallback(() => setPage('published-skills'), [])
   const openSkillMarketplace = useCallback(() => setPage('skill-marketplace'), [])
@@ -138,8 +138,8 @@ export default function App() {
   const goSkillSync = useCallback(() => { setSkillsAutoSync(true); setPage('skills') }, [])
   // 稳定引用：McpLibrary 家族保持挂载时，任何 App 状态变化都不应因内联箭头
   // 函数击穿 memo 触发其整树重渲染。
-  const openMcpSection = useCallback((section: 'services' | 'tools' | 'calls' | 'errors' | 'help') => {
-    setPage({ services: 'mcp-library', tools: 'mcp-tools', calls: 'mcp-calls', errors: 'mcp-errors', help: 'mcp-help' }[section] as NavPage)
+  const openMcpSection = useCallback((section: 'services' | 'tools' | 'calls' | 'errors') => {
+    setPage({ services: 'mcp-library', tools: 'mcp-tools', calls: 'mcp-calls', errors: 'mcp-errors' }[section] as NavPage)
   }, [])
 
   const { width: sidebarWidth, onColMouseDown } = useResizable({
@@ -163,9 +163,9 @@ export default function App() {
   useEffect(() => { if (page === 'settings') setPage('settings-general') }, [page])
 
   const navigationFamilies: Array<{ group: string; icon: ReactNode; pages: Array<[NavPage, string]> }> = [
-    { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized'], ['memory-help', 'nav.memoryHelp']] },
+    { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized']] },
     { group: t('nav.skills'), icon: <BookOpenText size={17} />, pages: [['skills', 'nav.skillsLocal'], ['published-skills', 'nav.skillsPublished'], ['skill-marketplace', 'nav.skillsMarketplace']] },
-    { group: t('nav.mcpLibrary'), icon: <Plug size={17} />, pages: [['mcp-library', 'nav.mcpServices'], ['mcp-tools', 'nav.mcpTools'], ['mcp-calls', 'nav.mcpCalls'], ['mcp-errors', 'nav.mcpErrors'], ['mcp-help', 'nav.mcpHelp']] },
+    { group: t('nav.mcpLibrary'), icon: <Plug size={17} />, pages: [['mcp-library', 'nav.mcpServices'], ['mcp-tools', 'nav.mcpTools'], ['mcp-calls', 'nav.mcpCalls'], ['mcp-errors', 'nav.mcpErrors']] },
     { group: t('nav.usage'), icon: <BarChart3 size={17} />, pages: [['usage', 'nav.usage']] },
     { group: t('nav.toolbox'), icon: <Wrench size={17} />, pages: [['ports', 'nav.ports'], ['network', 'nav.network'], ['env-vars', 'nav.envVars']] },
     { group: t('nav.settings'), icon: <Settings2 size={17} />, pages: [['settings-general', 'nav.settingsGeneral'], ['settings-llm', 'nav.settingsLlm'], ['settings-memory', 'nav.settingsMemory'], ['settings-cloud', 'nav.settingsCloud']] },
@@ -191,7 +191,7 @@ export default function App() {
       >
         <div className="app-brand">
           <img src={logoUrl} alt={t('app.title')} className="app-brand-logo" />
-          <div className="app-brand-copy"><p className="app-brand-name">Vibe Assistant</p><p className="app-brand-caption">{t('shell.workspace')}</p></div>
+          <div className="app-brand-copy"><p className="app-brand-name">HiveDock</p><p className="app-brand-caption">{t('shell.workspace')}</p></div>
           <button type="button" onClick={() => setCompactNavigation(value => !value)} className="app-icon-button" title={t(compactNavigation ? 'shell.expandNavigation' : 'shell.collapseNavigation')} aria-label={t(compactNavigation ? 'shell.expandNavigation' : 'shell.collapseNavigation')} aria-expanded={!compactNavigation}>
             {compactNavigation ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
           </button>
@@ -212,7 +212,6 @@ export default function App() {
               { id: 'memory-injection' as NavPage, label: t('nav.memoryInjection'), onClick: openMemoryInjection },
               { id: 'pending-memories' as NavPage, label: t('nav.memoryPending'), onClick: openPendingMemories },
               { id: 'organized-conversations' as NavPage, label: t('nav.memoryOrganized'), onClick: openOrganizedConversations },
-              { id: 'memory-help' as NavPage, label: t('nav.memoryHelp'), onClick: openMemoryHelp },
             ]).map(sub => (
               <SidebarNavItem
                 key={sub.id}
@@ -258,7 +257,6 @@ export default function App() {
               { id: 'mcp-tools' as NavPage, label: t('nav.mcpTools') },
               { id: 'mcp-calls' as NavPage, label: t('nav.mcpCalls') },
               { id: 'mcp-errors' as NavPage, label: t('nav.mcpErrors') },
-              { id: 'mcp-help' as NavPage, label: t('nav.mcpHelp') },
             ]).map(sub => <SidebarNavItem key={sub.id} label={sub.label} active={page === sub.id} onClick={() => setPage(sub.id)} indent />)}
           </SidebarNavGroup>
 
@@ -306,7 +304,7 @@ export default function App() {
 
         <div className="app-sidebar-footer">
           <div className="app-sidebar-footer-meta"><span>v1.3.1</span><a href="https://www.zaferliu.me" target="_blank" rel="noreferrer">@ZaferLiu</a>
-            <div className="app-sidebar-footer-controls"><LanguageSwitcher /><button type="button" onClick={toggleTheme} className="app-icon-button" title={theme === 'dark' ? t('app.switchToLight') : t('app.switchToDark')} aria-label={theme === 'dark' ? t('app.switchToLight') : t('app.switchToDark')}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button></div>
+            <div className="app-sidebar-footer-controls"><LanguageSwitcher /><ThemeSwitcher /></div>
           </div>
           <div className="app-sidebar-footer-update"><UpdateChecker sidebar autoCheck /></div>
         </div>
@@ -372,13 +370,6 @@ export default function App() {
             </PageLoadBoundary>
           </div>
         )}
-        {keptNow.has('memory-help') && (
-          <div className={`flex flex-1 flex-col overflow-hidden ${page === 'memory-help' ? '' : 'hidden'}`}>
-            <PageLoadBoundary>
-              <MemoryHelp onBack={openMemory} />
-            </PageLoadBoundary>
-          </div>
-        )}
         {keptNow.has('skills') && (
           <div className={`flex flex-1 flex-col overflow-hidden ${page === 'skills' ? '' : 'hidden'}`}>
             <PageLoadBoundary>
@@ -410,7 +401,7 @@ export default function App() {
             <PageLoadBoundary>
               <McpLibrary
                 active={MCP_PAGES.includes(page as typeof MCP_PAGES[number]) && documentVisible}
-                section={page === 'mcp-tools' ? 'tools' : page === 'mcp-calls' ? 'calls' : page === 'mcp-errors' ? 'errors' : page === 'mcp-help' ? 'help' : 'services'}
+                section={page === 'mcp-tools' ? 'tools' : page === 'mcp-calls' ? 'calls' : page === 'mcp-errors' ? 'errors' : 'services'}
                 onSectionChange={openMcpSection}
               />
             </PageLoadBoundary>

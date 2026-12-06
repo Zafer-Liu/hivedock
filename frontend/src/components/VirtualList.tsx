@@ -12,6 +12,7 @@ interface VirtualListProps<T> {
   contentClassName?: string
   active?: boolean
   resetKey?: string | number
+  onNearEnd?: () => void
   minimumColumnWidth?: number
   columnGap?: number
   'aria-label'?: string
@@ -50,7 +51,7 @@ const MeasuredRow = memo(function MeasuredRow({ row, columns, width, columnGap, 
 /** Window variable-height cards while keeping selection/state in the caller. */
 export function VirtualList<T>({
   items, getKey, renderItem, estimateHeight = 100, gap = 6, overscan = 4,
-  className = '', contentClassName = '', active = true, resetKey,
+  className = '', contentClassName = '', active = true, resetKey, onNearEnd,
   minimumColumnWidth, columnGap = 12, 'aria-label': ariaLabel,
 }: VirtualListProps<T>) {
   const viewport = useRef<HTMLDivElement>(null)
@@ -214,6 +215,7 @@ export function VirtualList<T>({
       const row = layout.rows[rowIndex]
       anchor.current = row ? { key: keys[row.first], offset: top - row.top } : null
       setView((current) => ({ ...current, top: node.scrollTop }))
+      if (node.scrollTop > 0 && node.scrollHeight - node.clientHeight - node.scrollTop < estimateHeight * 3) onNearEnd?.()
     })
   }
 

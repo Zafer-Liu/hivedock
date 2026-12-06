@@ -2,7 +2,7 @@ import { mcpApi } from '../api/mcp'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 
-import type { McpAgentStatus, McpCallRefresh, McpCallStats, McpCatalogEntry, McpImportScan, McpObservationStatus, DshBridgeStatus, DshBridgeFeatures, McpProfile, MemoryMcpRuntimeStatus, MemoryMcpStatus, MemoryMcpTarget } from '../types/mcp'
+import type { McpAgentStatus, McpCallRefresh, McpCallStats, McpCatalogEntry, McpImportScan, McpObservationStatus, DshBridgeStatus, DshBridgeFeatures, MemoryMcpRuntimeStatus, MemoryMcpStatus, MemoryMcpTarget } from '../types/mcp'
 
 import { jsonEqual } from '../lib/stateEquality'
 
@@ -38,19 +38,12 @@ interface McpStore {
   dshBridgeError: string
   mcpStatusError: string
   mcpStatusState: 'idle' | 'loading' | 'ready' | 'error'
-  mcpStatusCheckedAt: string | null
-  mcpProfiles: McpProfile[]
-  mcpProfilesError: string
   loadMcpCatalog: () => Promise<McpCatalogEntry[]>
-  loadMcpProfiles: () => Promise<McpProfile[]>
-  saveMcpProfile: (profile: McpProfile) => Promise<McpProfile>
-  deleteMcpProfile: (name: string) => Promise<void>
   upsertMcpEntry: (entry: McpCatalogEntry) => Promise<McpCatalogEntry>
   importMcpEntry: (name: string, agent: string) => Promise<McpCatalogEntry>
   deleteMcpEntry: (name: string) => Promise<void>
   equipMcp: (name: string, agent: string) => Promise<McpCatalogEntry>
   unequipMcp: (name: string, agent: string) => Promise<McpCatalogEntry>
-  syncMcpAgent: (agent: string) => Promise<void>
   checkMcpStatuses: () => Promise<void>
   loadMcpObservationStatuses: () => Promise<McpObservationStatus[]>
   setMcpObservation: (name: string, agent: string, enabled: boolean) => Promise<McpObservationStatus>
@@ -89,12 +82,6 @@ export const useMcpStore = create<McpStore>((set, get) => ({
   mcpStatusError: '',
 
   mcpStatusState: 'idle',
-
-  mcpStatusCheckedAt: null,
-
-  mcpProfiles: [],
-
-  mcpProfilesError: '',
 
   async checkMemoryMcp() {
     const targets: MemoryMcpTarget[] = ['codex_cli', 'claude_cli', 'codex_desktop', 'claude_desktop', 'qoder', 'workbuddy', 'minimax', 'kimi', 'zcode', 'dsh', 'gemini', 'antigravity']
@@ -175,35 +162,6 @@ export const useMcpStore = create<McpStore>((set, get) => ({
     return catalog
   },
 
-  async loadMcpProfiles() {
-    try {
-      const profiles = await mcpApi.mcpProfileList()
-      set((state) => (jsonEqual(state.mcpProfiles, profiles)
-        ? { mcpProfilesError: '' }
-        : { mcpProfiles: profiles, mcpProfilesError: '' }))
-      return profiles
-    } catch (error) {
-      set({ mcpProfilesError: String(error) })
-      throw error
-    }
-  },
-
-  async saveMcpProfile(profile) {
-    const saved = await mcpApi.mcpProfileSave({ profile })
-    set((state) => ({
-      mcpProfiles: state.mcpProfiles.some(item => item.name === saved.name)
-        ? state.mcpProfiles.map(item => item.name === saved.name ? saved : item)
-        : [...state.mcpProfiles, saved],
-      mcpProfilesError: '',
-    }))
-    return saved
-  },
-
-  async deleteMcpProfile(name) {
-    await mcpApi.mcpProfileDelete({ name })
-    set((state) => ({ mcpProfiles: state.mcpProfiles.filter(profile => profile.name !== name) }))
-  },
-
   async upsertMcpEntry(entry) {
     const saved = await mcpApi.mcpCatalogUpsert({ entry })
     set((state) => {
@@ -255,11 +213,6 @@ export const useMcpStore = create<McpStore>((set, get) => ({
     return saved
   },
 
-  async syncMcpAgent(agent) {
-    await mcpApi.mcpSyncAgent({ agent })
-    await get().checkMcpStatuses().catch(() => {})
-  },
-
   async checkMcpStatuses() {
     set({ mcpStatusState: 'loading' })
     try {
@@ -268,7 +221,6 @@ export const useMcpStore = create<McpStore>((set, get) => ({
         ...(jsonEqual(state.mcpStatuses, statuses) && !state.mcpStatusError ? {} : { mcpStatuses: statuses }),
         mcpStatusError: '',
         mcpStatusState: 'ready',
-        mcpStatusCheckedAt: new Date().toISOString(),
       }))
     } catch (error) {
       set({ mcpStatusError: String(error), mcpStatusState: 'error' })

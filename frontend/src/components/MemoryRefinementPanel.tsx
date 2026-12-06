@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, Loader2, RefreshCw, Trash2, Undo2 } from 'lucide-react'
 import { sourceLabel } from './ConversationDialog'
-import { intlLocale } from '../i18n'
+import { formatLocalDateMinute as formatTime } from '../lib/dateTime'
 import { useConfirmDialog } from './ConfirmDialog'
 import { RefinementHistoryMenu } from './RefinementHistoryMenu'
 import type { MemoryDomainItem, RefinementAction, RefinementDeleteSelection, RefinementHistorySnapshot, RefinementMemory, RefinementRun, RefinementSelection } from '../types/memory'
@@ -47,14 +47,6 @@ function readableError(error: unknown): string {
     try { return JSON.stringify(error) } catch { /* Use the representation below. */ }
   }
   return String(error)
-}
-
-function formatTime(value: string): string {
-  const normalized = value.trim().replace(/(\.\d{3})\d+(?=(Z|[+-]\d{2}:\d{2})$)/, '$1')
-  const date = new Date(normalized)
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(intlLocale(), {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).format(date)
 }
 
 function isRunning(run: RefinementRun | null): boolean {

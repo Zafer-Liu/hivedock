@@ -1,19 +1,15 @@
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { invoke } from '@tauri-apps/api/core'
-import { createBgeConsolidationCandidateBatches } from '../lib/bgeSemanticSearch'
-import type { AddEventItem, AddResult, ConsolidationResult, EngineStatus, HookStatus, IngestStatus, L1ResetResult, LocalMemoryStats, MemoryConversationDetail, MemoryDomainItem, MemoryImportance, MemoryImportanceSummary, MemoryImportResult, MemoryItem, MemoryLayerDocument, MemoryLayerRunResult, OrganizeConversationsResult, PendingMemorySession } from '../types/memory'
+import type { HookStatus, IngestStatus, L1ResetResult, MemoryConversationDetail, MemoryDomainItem, MemoryImportance, MemoryImportanceSummary, MemoryImportResult, MemoryItem, MemoryLayerDocument, MemoryLayerRunResult, OrganizeConversationsResult, PendingMemorySession } from '../types/memory'
 import type { MemoryRetrievalDiagnostics, MemoryRetrievalResponse, MemoryRetrievalRouting } from '../types/memory'
 import type { EvidenceAccess } from '../types/memoryEvidence'
 import type { AgentSourceInfo } from '../types/agentSources'
 import type { MemoryInjectionLog, MemoryInjectionStats } from '../types/memoryInjection'
 
 import { jsonEqual } from '../lib/stateEquality'
-import { requestMemory as request } from '../api/memory'
 import { useTelemetryStore } from './telemetryStore'
 import { timeStartupPhase } from '../lib/startupPerformance'
-
-export const GLOBAL_USER_ID = 'agent-manager'
 
 export type MemoryLoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -113,14 +109,6 @@ function retrievalMemories(response: MemoryRetrievalResponse, memoryDomains: Mem
 }
 
 interface MemoryStore {
-  /** 内置记忆引擎在线状态 */
-  engineOnline: boolean | null
-  /** Diagnostic details for the optional semantic sidecar. */
-  engineStatus: EngineStatus | null
-  /** 选中的 Agent（仅用于界面筛选；记忆在所有 Agent 间共享） */
-  activeAgentId: string | null
-  /** One stable, local-user memory space shared by every adapter. */
-  memoryScope: string
   /** Claude Code hook 安装状态（自动沉淀） */
   hookStatus: HookStatus | null
   /** Qoder Hook 安装状态（自动沉淀） */
@@ -142,14 +130,16 @@ interface MemoryStore {
   agentSources: AgentSourceInfo[]
   l2Documents: MemoryLayerDocument[]
   l3Documents: MemoryLayerDocument[]
-  localMemoryStats: LocalMemoryStats | null
+  inventoryRevision: number
+  importanceRevision: number
+  invalidateMemoryViews: () => Promise<void>
+  retainFullInventory: (revalidate?: boolean) => () => void
   /** Every SQLite page is loaded; optional enrichment may still be pending. */
   memoryCacheReady: boolean
   memoryLoadState: MemoryLoadState
   memories: MemoryItem[]
   memoryDomains: MemoryDomainItem[]
   selectedMemoryDomainId: string
-  lastAddEvents: AddEventItem[]
   lastSearchResults: MemoryItem[]
   lastSearchQuery: string
   lastSearchRetrieval: (MemoryRetrievalDiagnostics & { routing?: MemoryRetrievalRouting }) | null
@@ -157,19 +147,14 @@ interface MemoryStore {
   lastSearchEvidenceAccess: EvidenceAccess | null
   importance: Record<string, MemoryImportance>
   loading: boolean
-  setActiveAgent: (id: string | null) => Promise<void>
-  checkEngine: () => Promise<boolean>
-  startEngine: () => Promise<boolean>
-  stopEngine: () => Promise<void>
-  checkIngest: () => Promise<void>
+  checkIngest: (options?: { hooks?: boolean }) => Promise<void>
+  checkHookStatuses: () => Promise<void>
   installHook: (agentType?: 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'dsh' | 'gemini' | 'antigravity') => Promise<void>
   uninstallHook: (agentType?: 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'dsh' | 'gemini' | 'antigravity') => Promise<void>
   setIngestEnabled: (on: boolean) => Promise<void>
-  flushIngestQueue: () => Promise<number>
   organizeConversations: () => Promise<OrganizeConversationsResult>
   cancelOrganize: () => Promise<boolean>
   loadPendingSessions: (limit?: number) => Promise<PendingMemorySession[]>
-  loadOrganizedSessions: (limit?: number) => Promise<PendingMemorySession[]>
   loadConversationDetail: (eventKey: string) => Promise<MemoryConversationDetail>
   organizeSession: (eventKey: string) => Promise<OrganizeConversationsResult>
   importMemoryFolder: (folder: string) => Promise<MemoryImportResult>
@@ -185,7 +170,6 @@ interface MemoryStore {
   /** 手动编辑已发布的层级记忆文档（L2 工作记忆 / L3 Profile）：保存即覆盖当前发布版并立刻生效。 */
   updatePublishedMemoryDocument: (documentId: string, content: string) => Promise<MemoryLayerDocument>
   deleteLongTermProfileDraft: (documentId: string) => Promise<void>
-  addMemory: (messages: { role: string; content: string }[]) => Promise<AddEventItem[]>
   /** 用户手动添加自定义长期记忆：只有用户能删改；scope 指定归属 L2/L3，两层相互独立。 */
   addUserMemory: (content: string, memoryType: string, scope: 'l2' | 'l3') => Promise<MemoryItem>
   search: (query: string, topK: number) => Promise<MemoryItem[]>
@@ -196,29 +180,25 @@ interface MemoryStore {
   resetL1ForReextraction: () => Promise<L1ResetResult>
   updateMemory: (id: string, content: string) => Promise<void>
   deleteMemory: (id: string) => Promise<void>
-  dreaming: (onProgress?: (processed: number, total: number) => void) => Promise<ConsolidationResult>
-  restoreConsolidation: (snapshotId: string) => Promise<ConsolidationResult>
   refreshImportance: () => Promise<MemoryImportanceSummary>
-  setMemoryPinned: (memoryId: string, pinned: boolean) => Promise<void>
+  setMemoryPinned: (memoryId: string, pinned: boolean) => Promise<MemoryImportanceSummary>
 }
 
 export const useMemoryStore = create<MemoryStore>((set, get) => {
-  let domainLinks: Record<string, string[]> = {}
+  let fullReaders = 0
+  let hookRequest = 0
+  let ingestRequest = 0
+  let sourceRequest = 0
   const setLoadState = (patch: Partial<MemoryLoadState>) => set((state) => ({
     memoryLoadState: { ...state.memoryLoadState, ...patch },
   }))
   const domainsRequest = createMemoryRequest(async (isCurrent) => {
     setLoadState({ domains: 'loading' })
     try {
-      const [domains, links] = await timeStartupPhase('memory_domains', () => Promise.all([
-        invoke<MemoryDomainItem[]>('memory_domain_list'),
-        invoke<Record<string, string[]>>('memory_domain_links_map'),
-      ]))
+      const domains = await timeStartupPhase('memory_domains', () => invoke<MemoryDomainItem[]>('memory_domain_list'))
       if (isCurrent()) {
-        domainLinks = links
         set((state) => ({
           memoryDomains: jsonEqual(state.memoryDomains, domains) ? state.memoryDomains : domains,
-          memories: withMemoryDomains(state.memories, domains, links),
           memoryLoadState: { ...state.memoryLoadState, domains: 'ready' },
         }))
       }
@@ -291,33 +271,76 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
       }
     }
   }
-  const inventoryRequest = createMemoryRequest(async (isCurrent) => {
-    // Revalidation keeps the previous complete list visible (stale-while-
-    // revalidate): stats, search, and virtualized scroll must not blink to a
-    // loading state on every mutation or page re-entry. First load (or a
-    // deliberate reset) still publishes pages progressively.
-    const hadCompleteCache = get().memoryCacheReady && get().memories.length > 0
-    if (!hadCompleteCache) {
-      set((state) => ({
-        memoryCacheReady: false,
-        memoryLoadState: { ...state.memoryLoadState, inventory: 'loading', importance: 'loading' },
-      }))
-    } else {
-      setLoadState({ inventory: 'loading', importance: 'loading' })
+  const fullImportanceRequest = createMemoryRequest(async (isCurrent) => {
+    const memories = get().memories
+    const current = () => isCurrent() && fullReaders > 0 && get().memoryCacheReady && get().memories === memories
+    if (!current()) return
+    setLoadState({ importance: 'loading' })
+    try {
+      await timeStartupPhase('memory_importance', async () => {
+        const importance: Record<string, MemoryImportance> = {}
+        for (let offset = 0; offset < memories.length; offset += IMPORTANCE_BATCH_LIMIT) {
+          if (!current()) return
+          const records = await invoke<MemoryImportance[]>('memory_importance_list', {
+            memoryIds: memories.slice(offset, offset + IMPORTANCE_BATCH_LIMIT).map((memory) => memory.id),
+          })
+          for (const record of records) importance[record.memory_id] = record
+        }
+        if (current()) set((state) => ({ importance,
+          memoryLoadState: { ...state.memoryLoadState, importance: 'ready' } }))
+      })
+    } catch (error) {
+      if (current()) setLoadState({ importance: 'error' })
+      throw error
     }
-    // Publish each bounded SQLite page, but only the last page makes this a
-    // complete library for search/graph consumers. The sidecar is retrieval only.
+  })
+  const invalidateRanks = async () => {
+    invalidateSearch()
+    const revision = searchRevision
+    set((state) => ({ importanceRevision: state.importanceRevision + 1 }))
+    if (fullReaders) await fullImportanceRequest.run(true)
+    if (revision === searchRevision && get().lastSearchQuery.trim()) {
+      await runSearch(get().lastSearchQuery, lastSearchLimit).catch(() => [])
+    }
+  }
+  // A slow score calculation on one page must not finish after a newer pin
+  // from another page and publish its old score. A rejected write releases the queue.
+  let rankingWrites = Promise.resolve()
+  const queueRanking = (task: () => Promise<MemoryImportanceSummary>) => {
+    const result = rankingWrites.then(task)
+    rankingWrites = result.then(() => {}, () => {})
+    return result
+  }
+  const recalculateImportance = async () => {
+    let summary: MemoryImportanceSummary
+    try {
+      summary = await invoke<MemoryImportanceSummary>('memory_importance_refresh')
+    } catch (error) {
+      // A pin may already be committed; don't hide the original scoring error.
+      await invalidateRanks().catch(() => {})
+      throw error
+    }
+    await invalidateRanks()
+    return summary
+  }
+  const inventoryRequest = createMemoryRequest(async (isCurrent) => {
+    // Only the graph and organized list lease a full snapshot. A hidden page
+    // finishes at most the current IPC; it cannot initiate the next page.
+    let abandoned = false
+    const current = () => fullReaders > 0 && isCurrent() && !abandoned
+    if (!current()) return
+    setLoadState({ inventory: 'loading', importance: 'loading' })
     const inventory = timeStartupPhase('memory_l1', async () => {
       const items = new Map<string, MemoryItem>()
       let cursor: MemoryPageCursor | null = null
       let restarts = 0
       for (;;) {
-        if (!isCurrent()) return []
+        if (!current()) return []
         let page: MemoryPage
         try {
           page = await invoke<MemoryPage>('local_memory_page', { cursor, limit: MEMORY_PAGE_LIMIT })
         } catch (error) {
-          if (!isCurrent()) return []
+          if (!current()) return []
           const message = error instanceof Error ? error.message : String(error)
           if (!message.startsWith(MEMORY_INVENTORY_CHANGED_PREFIX) || restarts >= MEMORY_INVENTORY_RESTART_LIMIT) throw error
           // Count retries on the shared traversal, so coalesced public callers
@@ -325,84 +348,33 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
           restarts += 1
           cursor = null
           items.clear()
-          if (!hadCompleteCache) set({ memories: [], memoryCacheReady: false })
           continue
         }
-        if (!isCurrent()) return []
+        if (!current()) return []
         for (const item of page.items) items.set(item.id, {
           ...item, retrieval_source: 'local', retrieval_method: 'local',
         })
-        const complete = page.next_cursor === null
-        let published: MemoryItem[] | undefined
-        if (complete || !hadCompleteCache) {
-          published = withMemoryDomains([...items.values()], get().memoryDomains, domainLinks)
-          set((state) => ({
-            memories: published,
-            memoryCacheReady: complete,
-            memoryLoadState: { ...state.memoryLoadState, inventory: complete ? 'ready' : 'loading' },
-          }))
-        }
-        if (complete) return published ?? withMemoryDomains([...items.values()], get().memoryDomains, domainLinks)
+        if (!page.next_cursor) return [...items.values()]
         cursor = page.next_cursor
       }
-    }).catch((error) => {
-      if (isCurrent()) set((state) => ({
-        // Keep any previous complete list usable; the section status surfaces
-        // the failure and offers retry instead of an eternal spinner.
-        memoryCacheReady: state.memoryCacheReady && state.memories.length > 0,
-        memoryLoadState: { ...state.memoryLoadState, inventory: 'error' },
-      }))
+    })
+    try {
+      const [items, domains, links] = await Promise.all([
+        inventory, domainsRequest.run(), invoke<Record<string, string[]>>('memory_domain_links_map'),
+      ])
+      if (!current()) return
+      const memories = withMemoryDomains(items, domains, links)
+      set((state) => ({ memories, memoryCacheReady: true,
+        memoryLoadState: { ...state.memoryLoadState, inventory: 'ready' } }))
+    } catch (error) {
+      if (current()) setLoadState({ inventory: 'error', importance: 'error' })
+      abandoned = true // A failed parallel lookup must stop the next SQLite page.
       throw error
-    })
-    const stats = timeStartupPhase('memory_stats', () => invoke<LocalMemoryStats>('local_memory_stats'))
-      .then((localMemoryStats) => { if (isCurrent()) set({ localMemoryStats }) })
-    const domains = domainsRequest.run(true)
-    const importance = inventory.then(async (memories) => {
-      if (!isCurrent()) return
-      await timeStartupPhase('memory_importance', async () => {
-        let importance: Record<string, MemoryImportance> = {}
-        for (let offset = 0; offset < memories.length; offset += IMPORTANCE_BATCH_LIMIT) {
-          if (!isCurrent()) return
-          const records = await invoke<MemoryImportance[]>('memory_importance_list', {
-            memoryIds: memories.slice(offset, offset + IMPORTANCE_BATCH_LIMIT).map((memory) => memory.id),
-          })
-          if (!isCurrent()) return
-          importance = { ...importance, ...Object.fromEntries(records.map((record) => [record.memory_id, record])) }
-          set({ importance })
-        }
-        if (isCurrent()) set((state) => ({
-          importance,
-          memoryLoadState: { ...state.memoryLoadState, importance: 'ready' },
-        }))
-      })
-    }).catch((error) => {
-      if (isCurrent()) setLoadState({ importance: 'error' })
-      throw error
-    })
-    const completion = Promise.allSettled([inventory, importance, domains, stats]).then(async (results) => {
-      if (!isCurrent()) return
-      // Preserve the existing search reconciliation after inventory/tag refresh.
-      if (results[0].status === 'fulfilled' && get().lastSearchQuery.trim()) {
-        await runSearch(get().lastSearchQuery, lastSearchLimit, isCurrent).catch(() => [])
-      }
-      if (!isCurrent()) return
-      return results.slice(0, 2).find((result) => result.status === 'rejected')
-    })
-    // Coalesce the base read only: a post-mutation snapshot must not queue
-    // behind a previous snapshot's slower optional enrichment.
-    await inventory
-    return { completion }
+    }
+    await fullImportanceRequest.run(true)
   })
 
   return {
-  engineOnline: null,
-
-  engineStatus: null,
-
-  activeAgentId: null,
-
-  memoryScope: GLOBAL_USER_ID,
-
   hookStatus: null,
 
   qoderHookStatus: null,
@@ -427,7 +399,8 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
 
   l3Documents: [],
 
-  localMemoryStats: null,
+  inventoryRevision: 0,
+  importanceRevision: 0,
 
   memoryCacheReady: false,
 
@@ -436,8 +409,6 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
   memories: [],
   memoryDomains: [],
   selectedMemoryDomainId: 'all',
-
-  lastAddEvents: [],
 
   lastSearchResults: [],
 
@@ -451,13 +422,20 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
 
   loading: false,
 
-  async setActiveAgent(id) {
-    set({ activeAgentId: id, memoryScope: GLOBAL_USER_ID })
+  async checkIngest({ hooks = true } = {}) {
+    const revision = ++ingestRequest
+    await Promise.all([
+      invoke<IngestStatus>('memory_ingest_status').then((ingest) => {
+        if (revision === ingestRequest) set((state) => jsonEqual(state.ingestStatus, ingest) ? state : { ingestStatus: ingest })
+      }).catch(() => {}),
+      hooks ? get().checkHookStatuses() : undefined,
+    ])
   },
 
-  async checkIngest() {
+  async checkHookStatuses() {
+    const revision = ++hookRequest
     try {
-      const [hook, qoderHook, codexHook, workbuddyHook, dshHook, geminiHook, antigravityHook, ingest] = await Promise.all([
+      const [hook, qoderHook, codexHook, workbuddyHook, dshHook, geminiHook, antigravityHook] = await Promise.all([
         invoke<HookStatus>('memory_hook_status', { agentType: 'claude' }),
         invoke<HookStatus>('memory_hook_status', { agentType: 'qoder' }),
         invoke<HookStatus>('memory_hook_status', { agentType: 'codex' }),
@@ -465,14 +443,12 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
         invoke<HookStatus>('memory_hook_status', { agentType: 'dsh' }),
         invoke<HookStatus>('memory_hook_status', { agentType: 'gemini' }),
         invoke<HookStatus>('memory_hook_status', { agentType: 'antigravity' }),
-        invoke<IngestStatus>('memory_ingest_status'),
       ])
-      // 数据未变化时返回同一 state 引用，zustand 不通知订阅者 →
-      // 空闲轮询零重渲染。
+      if (revision !== hookRequest) return
       set((state) => (
-        jsonEqual(state.hookStatus, hook) && jsonEqual(state.qoderHookStatus, qoderHook) && jsonEqual(state.codexHookStatus, codexHook) && jsonEqual(state.workbuddyHookStatus, workbuddyHook) && jsonEqual(state.dshHookStatus, dshHook) && jsonEqual(state.geminiHookStatus, geminiHook) && jsonEqual(state.antigravityHookStatus, antigravityHook) && jsonEqual(state.ingestStatus, ingest)
+        jsonEqual(state.hookStatus, hook) && jsonEqual(state.qoderHookStatus, qoderHook) && jsonEqual(state.codexHookStatus, codexHook) && jsonEqual(state.workbuddyHookStatus, workbuddyHook) && jsonEqual(state.dshHookStatus, dshHook) && jsonEqual(state.geminiHookStatus, geminiHook) && jsonEqual(state.antigravityHookStatus, antigravityHook)
           ? state
-          : { hookStatus: hook, qoderHookStatus: qoderHook, codexHookStatus: codexHook, workbuddyHookStatus: workbuddyHook, dshHookStatus: dshHook, geminiHookStatus: geminiHook, antigravityHookStatus: antigravityHook, ingestStatus: ingest }
+          : { hookStatus: hook, qoderHookStatus: qoderHook, codexHookStatus: codexHook, workbuddyHookStatus: workbuddyHook, dshHookStatus: dshHook, geminiHookStatus: geminiHook, antigravityHookStatus: antigravityHook }
       ))
     } catch {
       /* 浏览器预览下无 Tauri 后端，忽略 */
@@ -491,13 +467,7 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
 
   async setIngestEnabled(on) {
     await invoke('memory_ingest_set_enabled', { enabled: on })
-    await get().checkIngest()
-  },
-
-  async flushIngestQueue() {
-    const count = await invoke<number>('memory_ingest_flush_pending')
-    await get().checkIngest()
-    return count
+    await get().checkIngest({ hooks: false })
   },
 
   async organizeConversations() {
@@ -505,22 +475,18 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
       return await invoke<OrganizeConversationsResult>('memory_ingest_organize_conversations')
     } finally {
       // Partial results are kept when extraction is interrupted.
-      await Promise.all([useTelemetryStore.getState().checkTelemetry(), get().listMemories(true), get().checkIngest()])
+      await Promise.all([useTelemetryStore.getState().checkTelemetry(), get().invalidateMemoryViews(), get().checkIngest({ hooks: false })])
     }
   },
 
   async cancelOrganize() {
     const requested = await invoke<boolean>('memory_ingest_cancel_organize')
-    await get().checkIngest()
+    await get().checkIngest({ hooks: false })
     return requested
   },
 
   async loadPendingSessions(limit?: number) {
     return invoke<PendingMemorySession[]>('memory_pending_l1_sessions', { limit: limit ?? 200 })
-  },
-
-  async loadOrganizedSessions(limit?: number) {
-    return invoke<PendingMemorySession[]>('memory_organized_l1_sessions', { limit: limit ?? 200 })
   },
 
   async loadConversationDetail(eventKey) {
@@ -531,13 +497,13 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
     try {
       return await invoke<OrganizeConversationsResult>('memory_ingest_organize_session', { eventKey })
     } finally {
-      await Promise.all([useTelemetryStore.getState().checkTelemetry(), get().listMemories(true), get().checkIngest()])
+      await Promise.all([useTelemetryStore.getState().checkTelemetry(), get().invalidateMemoryViews(), get().checkIngest({ hooks: false })])
     }
   },
 
   async importMemoryFolder(folder) {
     const result = await invoke<MemoryImportResult>('memory_import_folder', { folder })
-    await Promise.all([get().listMemories(true), useTelemetryStore.getState().checkTelemetry(), get().checkIngest()])
+    await Promise.all([get().invalidateMemoryViews(), useTelemetryStore.getState().checkTelemetry(), get().checkIngest({ hooks: false })])
     return result
   },
 
@@ -560,8 +526,10 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
   },
 
   async loadAgentSources() {
+    const revision = ++sourceRequest
     try {
-      set({ agentSources: await invoke<AgentSourceInfo[]>('agent_sources_list') })
+      const agentSources = await invoke<AgentSourceInfo[]>('agent_sources_list')
+      if (revision === sourceRequest) set((state) => jsonEqual(state.agentSources, agentSources) ? state : { agentSources })
     } catch {
       /* 浏览器预览下无 Tauri 后端，忽略 */
     }
@@ -593,13 +561,13 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
     const result = await invoke<MemoryLayerRunResult>('memory_short_term_consolidate', { days: 30 })
     // Layer regeneration does not own user-defined L1 rows. Refresh both views
     // so older custom memories remain visible even after a large L1 rebuild.
-    await Promise.all([get().loadMemoryLayers(true), get().listMemories(true)])
+    await Promise.all([get().loadMemoryLayers(true), get().invalidateMemoryViews()])
     return result
   },
 
   async draftLongTermProfile() {
     const result = await invoke<MemoryLayerRunResult>('memory_long_term_profile_draft')
-    await Promise.all([get().loadMemoryLayers(true), get().listMemories(true)])
+    await Promise.all([get().loadMemoryLayers(true), get().invalidateMemoryViews()])
     return result
   },
 
@@ -620,63 +588,12 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
     await get().loadMemoryLayers(true)
   },
 
-  async checkEngine() {
-    // 通过 Tauri 后端探测；浏览器预览中没有内置引擎。
-    try {
-      const status = await invoke<EngineStatus>('memory_backend_status')
-      set({ engineOnline: status.online, engineStatus: status })
-      return status.online
-    } catch {
-      set({ engineOnline: false, engineStatus: null })
-      return false
-    }
-  },
-
-  async startEngine() {
-    try {
-      const status = await invoke<EngineStatus>('memory_backend_start')
-      set({ engineOnline: status.online, engineStatus: status })
-      return status.online
-    } catch {
-      return get().checkEngine()
-    }
-  },
-
-  async stopEngine() {
-    try {
-      await invoke('memory_backend_stop')
-    } catch {
-      /* 浏览器预览下无可调用后端，忽略 */
-    }
-    set({ engineOnline: false, engineStatus: null })
-  },
-
-  async addMemory(messages) {
-    const { memoryScope } = get()
-    mutationLoads += 1
-    syncLoading()
-    try {
-      const data = await request<{ data?: AddResult }>('/v1/memory/add', {
-        user_id: memoryScope,
-        agent_id: memoryScope,
-        messages,
-        mode: 'sync',
-      })
-      const events = data.data?.memories ?? []
-      set({ lastAddEvents: events })
-      return events
-    } finally {
-      mutationLoads -= 1
-      syncLoading()
-    }
-  },
-
   async addUserMemory(content, memoryType, scope) {
     mutationLoads += 1
     syncLoading()
     try {
       const item = await invoke<MemoryItem>('local_memory_add_user', { content, memoryType, scope })
-      await get().listMemories(true)
+      await get().invalidateMemoryViews()
       return item
     } finally {
       mutationLoads -= 1
@@ -707,19 +624,37 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
     })
   },
 
+  retainFullInventory(revalidate = false) {
+    fullReaders += 1
+    void get().listMemories(revalidate).catch(() => {})
+    return () => {
+      fullReaders -= 1
+      if (!fullReaders) {
+        inventoryRequest.invalidate()
+        fullImportanceRequest.invalidate()
+      }
+    }
+  },
+
   async listMemories(force = false) {
-    // Normal reentry uses the base cache; active reads share one promise. A
-    // forced refresh must still invalidate an older snapshot after a mutation.
-    if (!force && get().memoryCacheReady && get().memoryLoadState.inventory !== 'loading') return
-    if (force) invalidateSearch()
-    let snapshot = await inventoryRequest.run(force)
-    for (;;) {
-      const failure = await snapshot.completion
-      if (failure?.status === 'rejected') throw failure.reason
-      if (get().memoryCacheReady) return
-      // A newer force refresh may have started during optional enrichment.
-      // Full-inventory callers join its base read before they resolve.
-      snapshot = await inventoryRequest.run()
+    if (!fullReaders || (!force && get().memoryCacheReady && get().memoryLoadState.importance === 'ready')) return
+    await inventoryRequest.run(force)
+  },
+
+  async invalidateMemoryViews() {
+    invalidateSearch()
+    const revision = searchRevision
+    set((state) => ({ inventoryRevision: state.inventoryRevision + 1, memoryCacheReady: false }))
+    if (fullReaders) {
+      domainsRequest.invalidate()
+      await get().listMemories(true)
+    }
+    else {
+      inventoryRequest.invalidate()
+      await domainsRequest.run(true)
+    }
+    if (revision === searchRevision && get().lastSearchQuery.trim()) {
+      await runSearch(get().lastSearchQuery, lastSearchLimit).catch(() => [])
     }
   },
 
@@ -738,56 +673,30 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
   async resetL1ForReextraction() {
     const result = await invoke<L1ResetResult>('local_memory_reset_for_reextraction')
     invalidateSearch()
-    set({ lastSearchResults: [], lastSearchRetrieval: null })
-    inventoryRequest.invalidate()
-    domainsRequest.invalidate()
-    l2Request.invalidate()
-    l3Request.invalidate()
-    domainLinks = {}
-    set((state) => ({
-      memories: [], importance: {},
-      localMemoryStats: { total: 0, facts: 0, preferences: 0, session_only: 0, short_term: 0, long_term: 0 },
-      l2Documents: [], l3Documents: [], memoryCacheReady: true,
-      memoryLoadState: { ...state.memoryLoadState, inventory: 'ready', importance: 'ready', l2: 'ready', l3: 'ready' },
-    }))
-    await useTelemetryStore.getState().checkTelemetry()
+    // The native reset preserves user-authored L1 entries. Do not publish an
+    // empty library as a complete snapshot, or revive a pre-reset search.
+    set({ lastSearchQuery: '', lastSearchResults: [], lastSearchRetrieval: null,
+      memories: [], importance: {}, memoryCacheReady: false, l2Documents: [], l3Documents: [] })
+    await Promise.all([get().invalidateMemoryViews(), get().loadMemoryLayers(true), useTelemetryStore.getState().checkTelemetry()])
     return result
   },
 
   async updateMemory(id, content) {
-    if (id.startsWith('local-')) await invoke('local_memory_update', { id, content })
-    else await request('/v1/memory/update', { memory_id: id, content })
-    await get().listMemories(true)
+    await invoke('local_memory_update', { id, content })
+    await get().invalidateMemoryViews()
   },
 
   async deleteMemory(id) {
-    if (id.startsWith('local-')) await invoke('local_memory_delete', { id })
-    else await request('/v1/memory/delete', { memory_id: id })
-    await get().listMemories(true)
+    await invoke('local_memory_delete', { id })
+    await get().invalidateMemoryViews()
   },
 
-  async dreaming(onProgress) {
-    // 全库候选（含所有设备的镜像行）：列表页的有上限数据只服务 UI，
-    // 清洗的语义筛查必须覆盖全部可检索记忆。
-    const all = await invoke<MemoryItem[]>('local_memory_list_all')
-    const candidateBatches = await createBgeConsolidationCandidateBatches(all, onProgress)
-    return invoke<ConsolidationResult>('memory_consolidate', { candidateBatches })
-  },
+  refreshImportance: () => queueRanking(recalculateImportance),
 
-  async restoreConsolidation(snapshotId) {
-    return invoke<ConsolidationResult>('memory_consolidation_restore', { snapshotId })
-  },
-
-  async refreshImportance() {
-    const summary = await invoke<MemoryImportanceSummary>('memory_importance_refresh')
-    await get().listMemories(true)
-    return summary
-  },
-
-  async setMemoryPinned(memoryId, pinned) {
+  setMemoryPinned: (memoryId, pinned) => queueRanking(async () => {
     await invoke('memory_importance_set_pinned', { memoryId, pinned })
-    await get().listMemories(true)
-  }
+    return recalculateImportance()
+  }),
   }
 })
 

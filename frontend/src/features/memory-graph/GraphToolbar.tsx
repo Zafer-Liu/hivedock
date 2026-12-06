@@ -5,7 +5,9 @@ import {
   Network, RefreshCw, X,
 } from 'lucide-react'
 import type { EffectiveLobe } from './types'
-import { getDomainSurface } from './domainSurface'
+import { resolveDomainCellColors } from './domainSurface'
+import { HexSwatch, HoneycombIcon } from './HoneycombIcon'
+import { useTheme } from '../../theme'
 
 interface GraphToolbarProps {
   onBack?: () => void
@@ -51,6 +53,8 @@ export const GraphToolbar = memo(function GraphToolbar({
   onSelectLobeFilter,
 }: GraphToolbarProps) {
   const { t } = useTranslation()
+  const { theme, isDark } = useTheme()
+  const isHiveTheme = theme === 'hive-light' || theme === 'hive-dark'
 
   return (
     <>
@@ -67,14 +71,14 @@ export const GraphToolbar = memo(function GraphToolbar({
           </button>
         )}
         <div className="rounded-md bg-blue-500/10 p-2 text-blue-700 dark:text-sky-300">
-          <Network size={20} />
+          <HoneycombIcon size={20} />
         </div>
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h1 className="font-semibold text-gray-800 dark:text-gray-100">
               {t('memory.brainGraph.title')}
             </h1>
-            <span className="text-xs text-gray-600 dark:text-gray-300">
+            <span className="text-xs tabular-nums text-gray-600 dark:text-gray-300">
               {t('memory.brainGraph.statsSummary', {
                 shown: cloudCount,
                 total: totalCloudCount,
@@ -187,7 +191,7 @@ export const GraphToolbar = memo(function GraphToolbar({
           <span className="opacity-80">({neuronCount})</span>
         </button>
 
-        {effectiveLobes.map(({ item }) => {
+        {effectiveLobes.map(({ item, slotIndex }) => {
           const isSelected = activeLobeId === item.id
           return (
             <button
@@ -202,12 +206,13 @@ export const GraphToolbar = memo(function GraphToolbar({
               }`}
               title={item.description || item.name}
             >
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: getDomainSurface(item.id).marker }}
+              <HexSwatch
+                fill={resolveDomainCellColors(item.id, isDark, isHiveTheme, slotIndex).marker}
+                size={10}
+                className="shrink-0"
               />
               <span>{item.name}</span>
-              <span className="opacity-75">({item.memory_count})</span>
+              <span className="tabular-nums opacity-75">({item.memory_count})</span>
             </button>
           )
         })}

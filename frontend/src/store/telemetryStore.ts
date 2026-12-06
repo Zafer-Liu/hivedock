@@ -11,9 +11,9 @@ interface TelemetryStore {
   telemetryEvents: TelemetryEvent[]
   telemetryUsageRecords: TelemetryUsageRecord[]
   /** 常规刷新只读取账本；仅在用户主动刷新时回扫本机转录。 */
-  checkTelemetry: (options?: { backfill?: boolean; refreshUsage?: boolean; limit?: number; events?: boolean; details?: boolean }) => Promise<TelemetryUsageRefresh | null>
-  loadUsageAnalytics: (filters: { startAt?: string; endAt?: string; source?: string; bucket: 'hour' | 'day' }) => Promise<TelemetryUsageAnalytics>
-  loadUsageCalendar: (filters: { startAt?: string; endAt?: string; source?: string }) => Promise<TelemetryUsageBucket[]>
+  checkTelemetry: (options?: { backfill?: boolean; refreshUsage?: boolean; limit?: number; events?: boolean; details?: boolean; summary?: boolean }) => Promise<TelemetryUsageRefresh | null>
+  loadUsageAnalytics: (filters: { startAt?: string; endAt?: string; source?: string; model?: string; bucket: 'hour' | 'day' }) => Promise<TelemetryUsageAnalytics>
+  loadUsageCalendar: (filters: { startAt?: string; endAt?: string; source?: string; model?: string }) => Promise<TelemetryUsageBucket[]>
 }
 
 const summaryRequests = new Map<string, Promise<TelemetrySummary>>()
@@ -63,14 +63,14 @@ export const useTelemetryStore = create<TelemetryStore>((set) => ({
       // details. Capture/detail pages explicitly opt in when they need them.
       const limit = options.limit ?? 20
       const [summaryResult, eventsResult, usageRecordsResult, liveResult] = await Promise.allSettled([
-        coalescedRequest(summaryRequests, 'summary', () => telemetryApi.telemetrySummary()),
+        options.summary !== false ? coalescedRequest(summaryRequests, 'summary', () => telemetryApi.telemetrySummary()) : Promise.resolve(null),
         options.events ? coalescedRequest(eventRequests, String(limit), () => telemetryApi.telemetryRecentEvents({ limit })) : Promise.resolve(null),
         options.details ? coalescedRequest(recordRequests, String(limit), () => telemetryApi.telemetryUsageRecords({ limit: Math.max(limit, 200) })) : Promise.resolve(null),
         coalescedRequest(liveRequests, 'live', () => telemetryApi.telemetryLiveStatus()),
       ])
       set((state) => {
         const next = {
-          telemetrySummary: summaryResult.status === 'fulfilled' ? summaryResult.value : state.telemetrySummary,
+          telemetrySummary: summaryResult.status === 'fulfilled' && summaryResult.value !== null ? summaryResult.value : state.telemetrySummary,
           telemetryEvents: eventsResult.status === 'fulfilled' && eventsResult.value !== null ? eventsResult.value : state.telemetryEvents,
           telemetryUsageRecords: usageRecordsResult.status === 'fulfilled' && usageRecordsResult.value !== null ? usageRecordsResult.value : state.telemetryUsageRecords,
           telemetryLiveStatus: liveResult.status === 'fulfilled' ? liveResult.value : state.telemetryLiveStatus,
@@ -91,6 +91,7 @@ export const useTelemetryStore = create<TelemetryStore>((set) => ({
       startAt: filters.startAt ?? null,
       endAt: filters.endAt ?? null,
       source: filters.source && filters.source !== 'all' ? filters.source : null,
+      model: filters.model || null,
       bucket: filters.bucket,
       recordLimit: 500,
     }
@@ -102,6 +103,7 @@ export const useTelemetryStore = create<TelemetryStore>((set) => ({
       startAt: filters.startAt ?? null,
       endAt: filters.endAt ?? null,
       source: filters.source && filters.source !== 'all' ? filters.source : null,
+      model: filters.model || null,
     }
     return coalescedRequest(calendarRequests, JSON.stringify(args), () => telemetryApi.telemetryUsageCalendar(args))
   }

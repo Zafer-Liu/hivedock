@@ -10,7 +10,7 @@ export interface SkillItem {
   /** Skill 目录内打包发布的全部文件（相对路径，含 SKILL.md） */
   files?: string[]
   /** 技能性质：builtin（厂商内置）/ plugin（插件市场安装）/ local（本地
-   *  自建或 Vibe Assistant 部署）/ marketplace（技能市场导入）。旧数据缺省
+   *  自建或 HiveDock 部署）/ marketplace（技能市场导入）。旧数据缺省
    *  时按 local 处理。 */
   origin?: 'builtin' | 'plugin' | 'local' | 'marketplace'
 }

@@ -1,71 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowLeft, Brain, Loader2, Pencil, RefreshCw, Star, Tags, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Brain, Loader2, RefreshCw, Tags, Trash2, X } from 'lucide-react'
 import { useMemoryFields } from '../store/memoryStore'
-import type { MemoryImportance, MemoryItem } from '../types/memory'
+import type { MemoryItem } from '../types/memory'
 import { MemoryBreadcrumb } from '../components/MemoryBreadcrumb'
-import { MemoryMarkdown } from '../components/MemoryMarkdown'
+import { MemoryItemCard } from '../components/MemoryItemCard'
 import { VirtualList } from '../components/VirtualList'
 import { Modal } from '../components/Modal'
-import { intlLocale } from '../i18n'
 
 const memoryKey = (memory: MemoryItem) => memory.id
-
-function localTime(value: string) {
-  const normalized = value.trim().replace(/(\.\d{3})\d+(?=(Z|[+-]\d{2}:\d{2})$)/, '$1')
-  const date = new Date(normalized)
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(intlLocale(), {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-  }).format(date)
-}
-
-const MemoryRow = memo(function MemoryRow({
-  memory: m,
-  ranking,
-  pinDisabled,
-  onPin,
-  onEdit,
-  onDelete,
-}: {
-  memory: MemoryItem
-  ranking?: MemoryImportance
-  pinDisabled: boolean
-  onPin: (memoryId: string, pinned: boolean) => void
-  onEdit: (item: MemoryItem) => void
-  onDelete: (item: MemoryItem) => void
-}) {
-  const { t } = useTranslation()
-  const level = ranking?.score == null ? null : ranking.score >= 70 ? 'high' : ranking.score >= 40 ? 'medium' : 'low'
-  const pinLabel = ranking?.pinned ? t('memory.importanceUnpin') : t('memory.importancePin')
-  return (
-    <div className="rounded-md bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 px-3 py-2 [content-visibility:auto] [contain-intrinsic-size:auto_64px]">
-      <div className="flex items-start gap-2">
-        <MemoryMarkdown content={m.memory} className="flex-1 break-words" />
-        <div className="flex shrink-0 gap-1">
-          <button type="button" disabled={pinDisabled} onClick={() => { void onPin(m.id, !ranking?.pinned) }} className={`inline-flex h-7 w-7 items-center justify-center rounded hover:bg-amber-100 hover:text-amber-800 disabled:opacity-50 dark:hover:bg-amber-900/40 dark:hover:text-amber-200 ${ranking?.pinned ? 'text-amber-500' : 'text-gray-500 dark:text-gray-400'}`} title={pinLabel} aria-label={pinLabel}>
-            <Star size={13} className={ranking?.pinned ? 'fill-current' : ''} />
-          </button>
-          <button type="button" onClick={() => onEdit(m)} className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-500 dark:text-gray-400" title={t('common.edit')} aria-label={t('common.edit')}>
-            <Pencil size={13} />
-          </button>
-          <button type="button" onClick={() => onDelete(m)} className="ml-2 inline-flex h-7 w-7 items-center justify-center rounded hover:bg-red-100 dark:hover:bg-red-900/40 text-gray-500 dark:text-gray-400 hover:text-red-800 dark:hover:text-red-200" title={t('common.delete')} aria-label={t('common.delete')}>
-            <Trash2 size={13} />
-          </button>
-        </div>
-      </div>
-      <div className="mt-0.5 flex flex-wrap items-center gap-2">
-        {m.user_defined && <span className="text-xs px-1.5 rounded bg-violet-600/15 font-medium text-violet-700 dark:text-violet-300" title={t('memory.userDefinedPlaceholder')}>{t('memory.userDefinedBadge')}</span>}
-        {m.memory_type && <span className="text-xs px-1.5 rounded bg-violet-500/10 text-violet-600 dark:text-violet-400">{t(`memory.type.${m.memory_type}`, { defaultValue: m.memory_type })}</span>}
-        {m.durability && <span className={`text-xs px-1.5 rounded ${m.durability === 'long_term' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : m.durability === 'short_term' ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300' : 'bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-200'}`}>{t(`memory.durability${m.durability === 'long_term' ? 'LongTerm' : m.durability === 'short_term' ? 'ShortTerm' : 'Session'}`)}</span>}
-        {(m.domains ?? []).map((domain) => <span key={domain.id} className="text-xs px-1.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" title={domain.description || domain.name}>{domain.name}</span>)}
-        {level && ranking && <span className={`text-xs px-1.5 rounded ${level === 'high' ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300' : level === 'medium' ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300' : 'bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-200'}`}>{t(`memory.importance${level[0].toUpperCase()}${level.slice(1)}`, { score: ranking.score })}</span>}
-        {ranking && <span className="text-xs text-gray-500">{t('memory.importanceEvidence', { sessions: ranking.supporting_sessions, agents: ranking.supporting_agents, recalls: ranking.recall_count })}</span>}
-        {(m.event_time || m.last_update_at) && <span className="text-xs text-gray-500" title={m.event_time ? t('memory.eventTimeTitle') : t('memory.memoryOrganizeTime')}>{localTime(m.event_time || m.last_update_at || '')}</span>}
-      </div>
-    </div>
-  )
-})
 
 interface ClassificationStatus {
   total: number
@@ -75,7 +19,7 @@ interface ClassificationStatus {
 
 export const OrganizedConversations = memo(function OrganizedConversations({ onBack, active = true }: { onBack: () => void; active?: boolean }) {
   const { t } = useTranslation()
-  const { memories, memoryDomains, importance, memoryCacheReady, listMemories, loadMemoryDomains, updateMemory, deleteMemory, setMemoryPinned, refreshImportance } = useMemoryFields('memories', 'memoryDomains', 'importance', 'memoryCacheReady', 'listMemories', 'loadMemoryDomains', 'updateMemory', 'deleteMemory', 'setMemoryPinned', 'refreshImportance')
+  const { memories, memoryDomains, importance, memoryCacheReady, listMemories, updateMemory, deleteMemory, setMemoryPinned } = useMemoryFields('memories', 'memoryDomains', 'importance', 'memoryCacheReady', 'listMemories', 'updateMemory', 'deleteMemory', 'setMemoryPinned')
   const { memoryLoadState } = useMemoryFields('memoryLoadState')
   const [domainFilter, setDomainFilter] = useState<string>('all')
   const [refreshing, setRefreshing] = useState(false)
@@ -88,13 +32,10 @@ export const OrganizedConversations = memo(function OrganizedConversations({ onB
   const [deleteDontAsk, setDeleteDontAsk] = useState(false)
   const confirmDeleteRef = useRef<((item: MemoryItem) => Promise<void>) | null>(null)
 
+  const { retainFullInventory, invalidateMemoryViews } = useMemoryFields('retainFullInventory', 'invalidateMemoryViews')
   useEffect(() => {
-    if (!active) return
-    // Revalidation keeps the previous list visible; a rejection only surfaces
-    // through memoryLoadState, never as an unhandled promise.
-    void listMemories(true).catch(() => {})
-    void loadMemoryDomains().catch(() => {})
-  }, [listMemories, loadMemoryDomains, active])
+    if (active) return retainFullInventory(true)
+  }, [retainFullInventory, active])
 
   const domainCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -128,7 +69,7 @@ export const OrganizedConversations = memo(function OrganizedConversations({ onB
     if (refreshing) return
     setRefreshing(true)
     try {
-      await Promise.all([listMemories(true), loadMemoryDomains(), loadClassificationStatus()])
+      await Promise.all([invalidateMemoryViews(), loadClassificationStatus()])
     } finally {
       setRefreshing(false)
     }
@@ -178,19 +119,17 @@ export const OrganizedConversations = memo(function OrganizedConversations({ onB
       })
     } finally {
       setClassifying(false)
-      await listMemories(true).catch(() => undefined)
+      await invalidateMemoryViews().catch(() => undefined)
     }
   }
 
   const handlePinMemory = useCallback(async (memoryId: string, pinned: boolean) => {
     try {
       await setMemoryPinned(memoryId, pinned)
-      await refreshImportance()
-      await listMemories(true)
     } catch (error) {
       setClassifyNotice({ kind: 'err', text: `${t('common.failed')}: ${String(error)}` })
     }
-  }, [setMemoryPinned, refreshImportance, listMemories, t])
+  }, [setMemoryPinned, t])
 
   const openEdit = useCallback((item: MemoryItem) => {
     setEditing(item)
@@ -202,7 +141,6 @@ export const OrganizedConversations = memo(function OrganizedConversations({ onB
     try {
       await updateMemory(editing.id, editContent.trim())
       setEditing(null)
-      await listMemories(true)
     } catch (error) {
       setClassifyNotice({ kind: 'err', text: `${t('common.failed')}: ${String(error)}` })
     }
@@ -212,25 +150,24 @@ export const OrganizedConversations = memo(function OrganizedConversations({ onB
     const target = targetOverride ?? deleteTarget
     if (!target) return
     if (!targetOverride && deleteDontAsk) {
-      localStorage.setItem('memory.deleteSkipConfirm', '1')
+      localStorage.setItem('memory.deleteWithSourceSkipConfirm', '1')
     }
     try {
       await deleteMemory(target.id)
       setDeleteTarget(null)
       setDeleteDontAsk(false)
-      await listMemories(true)
     } catch (error) {
       setDeleteTarget(null)
       setClassifyNotice({ kind: 'err', text: `${t('common.failed')}: ${String(error)}` })
     }
-  }, [deleteTarget, deleteDontAsk, deleteMemory, listMemories, t])
+  }, [deleteTarget, deleteDontAsk, deleteMemory, t])
 
   useEffect(() => {
     confirmDeleteRef.current = confirmDelete
   }, [confirmDelete])
 
   const handleDelete = useCallback((item: MemoryItem) => {
-    if (localStorage.getItem('memory.deleteSkipConfirm') === '1') {
+    if (localStorage.getItem('memory.deleteWithSourceSkipConfirm') === '1') {
       setDeleteTarget(item)
       void confirmDeleteRef.current?.(item)
       return
@@ -308,7 +245,7 @@ export const OrganizedConversations = memo(function OrganizedConversations({ onB
           <VirtualList items={visible} getKey={memoryKey} active={active}
             className="min-h-0 flex-1 overscroll-contain pr-1" estimateHeight={120} gap={6}
             resetKey={domainFilter} aria-label={t('memory.organized.listLabel')}
-            renderItem={(m) => <MemoryRow memory={m} ranking={importance[m.id]} pinDisabled={memoryLoadState.importance !== 'ready'} onPin={handlePinMemory} onEdit={openEdit} onDelete={handleDelete} />} />
+            renderItem={(m) => <MemoryItemCard memory={m} ranking={importance[m.id]} pinDisabled={memoryLoadState.importance !== 'ready'} onPin={handlePinMemory} onEdit={openEdit} onDelete={handleDelete} />} />
         )}
       </section>
 

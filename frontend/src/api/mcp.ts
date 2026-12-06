@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { McpAgentStatus, McpCallRefresh, McpCallStats, McpDashboardStats, McpCatalogEntry, McpObservationStatus, DshBridgeStatus, DshBridgeFeatures, McpProfile, MemoryMcpRuntimeStatus, MemoryMcpStatus, MemoryMcpTarget } from '../types/mcp'
+import type { McpAgentStatus, McpCallRefresh, McpCallStats, McpDashboardStats, McpCatalogEntry, McpObservationStatus, DshBridgeStatus, DshBridgeFeatures, MemoryMcpRuntimeStatus, MemoryMcpStatus, MemoryMcpTarget } from '../types/mcp'
 import type { McpScanResult, ClaudeDesktopMcpConfig, McpFailedCallPage, McpToolDiscovery, McpImportScan, McpConfigurationComparison, McpArbitrationResult } from '../types/mcp'
 
 export const mcpApi = {
@@ -11,15 +11,11 @@ export const mcpApi = {
   telemetryMcpDashboard: () => invoke<McpDashboardStats>('telemetry_mcp_dashboard'),
   telemetryRefreshMcpCalls: () => invoke<McpCallRefresh>('telemetry_refresh_mcp_calls'),
   mcpCatalogList: () => invoke<McpCatalogEntry[]>('mcp_catalog_list'),
-  mcpProfileList: () => invoke<McpProfile[]>('mcp_profile_list'),
-  mcpProfileSave: (args: { profile: McpProfile }) => invoke<McpProfile>('mcp_profile_save', args),
-  mcpProfileDelete: (args: { name: string }) => invoke<void>('mcp_profile_delete', args),
   mcpCatalogUpsert: (args: { entry: McpCatalogEntry }) => invoke<McpCatalogEntry>('mcp_catalog_upsert', args),
   mcpCatalogImport: (args: { name: string; agent: string }) => invoke<McpCatalogEntry>('mcp_catalog_import', args),
   mcpCatalogDelete: (args: { name: string }) => invoke<void>('mcp_catalog_delete', args),
   mcpEquip: (args: { name: string; agent: string }) => invoke<McpCatalogEntry>('mcp_equip', args),
   mcpUnequip: (args: { name: string; agent: string }) => invoke<McpCatalogEntry>('mcp_unequip', args),
-  mcpSyncAgent: (args: { agent: string }) => invoke<void>('mcp_sync_agent', args),
   mcpStatusAll: () => invoke<McpAgentStatus[]>('mcp_status_all'),
   mcpObservationStatusAll: () => invoke<McpObservationStatus[]>('mcp_observation_status_all'),
   mcpObservationSet: (args: { name: string; agent: string; enabled: boolean }) => invoke<McpObservationStatus>('mcp_observation_set', args),

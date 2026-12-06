@@ -17,6 +17,7 @@ type StateFilter = 'all' | 'pending' | 'retrying' | 'failed'
 export const PendingMemories = memo(function PendingMemories({ onBack, active = true }: { onBack: () => void; active?: boolean }) {
   const { t } = useTranslation()
   const { loadPendingSessions, loadConversationDetail, organizeSession, organizeConversations, cancelOrganize, ingestStatus, checkIngest } = useMemoryFields('loadPendingSessions', 'loadConversationDetail', 'organizeSession', 'organizeConversations', 'cancelOrganize', 'ingestStatus', 'checkIngest')
+  const { invalidateMemoryViews } = useMemoryFields('invalidateMemoryViews')
   const { checkTelemetry, telemetryLiveStatus } = useTelemetryFields('checkTelemetry', 'telemetryLiveStatus')
   const [sessions, setSessions] = useState<PendingMemorySession[] | null>(null)
   const [filter, setFilter] = useState<StateFilter>('all')
@@ -37,14 +38,13 @@ export const PendingMemories = memo(function PendingMemories({ onBack, active = 
     }
   }, [loadPendingSessions])
 
+  const refreshIngestStatus = useCallback(() => checkIngest({ hooks: false }), [checkIngest])
+  const refreshCounts = useCallback(() => checkTelemetry({ summary: false }), [checkTelemetry])
   useEffect(() => {
-    if (!active) return
-    void reload()
-    void checkIngest()
-    void checkTelemetry({ limit: 20 })
-  }, [reload, checkIngest, checkTelemetry, active])
-  useVisiblePolling(checkIngest, 2_000, active)
-  useVisiblePolling(checkTelemetry, 10_000, active)
+    if (active) void reload()
+  }, [reload, active])
+  useVisiblePolling(refreshIngestStatus, 2_000, active)
+  useVisiblePolling(refreshCounts, 10_000, active)
 
   // 数量卡片与记忆总览同源（telemetryLiveStatus），列表本身有 200 条截断，不能用来计数。
   const counts = useMemo(() => {
@@ -68,8 +68,7 @@ export const PendingMemories = memo(function PendingMemories({ onBack, active = 
     if (refreshing) return
     setRefreshing(true)
     try {
-      await Promise.all([checkIngest(), checkTelemetry({ limit: 20 })])
-      await reload()
+      await Promise.all([reload(), refreshIngestStatus(), refreshCounts()])
     } finally {
       setRefreshing(false)
     }
@@ -115,6 +114,9 @@ export const PendingMemories = memo(function PendingMemories({ onBack, active = 
             error: String(error),
           }) })
           return
+        } finally {
+          // A failed classification batch may still have persisted some links.
+          await invalidateMemoryViews()
         }
       }
       setNotice({ kind: 'ok', text: t('memory.pending.organizeAllDone', {

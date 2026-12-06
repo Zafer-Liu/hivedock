@@ -62,6 +62,11 @@ export interface TelemetryUsageAnalytics {
   heatmap?: TelemetryUsageHeatCell[]
   cost_groups?: TelemetryUsageCostGroup[]
   sources: string[]
+  models: string[]
+  output_tokens_per_second: number | null
+  speed_samples: number
+  end_to_end_tokens_per_second?: number | null
+  end_to_end_speed_samples?: number
 }
 
 /** Live local-ledger state, refreshed by the Memory Center polling loop. */
@@ -91,7 +96,7 @@ export interface TelemetryEvent {
   input_tokens: number
   output_tokens: number
   cached_tokens: number
-  conversation_state: 'full' | 'partial' | 'covered' | 'unavailable'
+  conversation_state: 'full' | 'partial' | 'covered' | 'purged' | 'unavailable'
   conversation_message_count: number
   conversation_text: string | null
   l1_state: 'unavailable' | 'pending' | 'stored' | 'retrying'

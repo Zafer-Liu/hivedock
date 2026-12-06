@@ -1,5 +1,3 @@
-import type { MemoryInjectionLog } from './memoryInjection'
-
 /** User-level shared-memory MCP installation status for an external Agent. */
 export interface MemoryMcpStatus {
   agent_type: MemoryMcpTarget
@@ -20,24 +18,9 @@ export interface MemoryMcpRuntimeStatus {
 
 export type MemoryMcpTarget = 'codex_cli' | 'claude_cli' | 'codex_desktop' | 'claude_desktop' | 'qoder' | 'workbuddy' | 'minimax' | 'kimi' | 'zcode' | 'dsh' | 'gemini' | 'antigravity'
 
-/** Shared event shape used by the MCP connection center's passive activity rows. */
-export type McpAccessLog = MemoryInjectionLog
-
 // ── MCP 库 ───────────────────────────────────────────────────────────────────
 
 /** MCP 库的一个条目：跨 Agent 复用的 MCP 服务器定义（name 即服务器 id）。 */
-/** Runtime projection of the central MCP catalog. */
-export interface McpServer {
-  name: string
-  command: string
-  args: string[]
-  env: Record<string, string>
-  transport?: string
-  url?: string
-  headers?: Record<string, string>
-  description?: string
-}
-
 export interface McpCatalogEntry {
   name: string
   description: string
@@ -84,9 +67,10 @@ export interface DshBridgeFeatures {
   tools: boolean
 }
 
-/** 统一桥接插件（dsh-vibe-assistant-bridge）的安装状态；对全部 MCP 服务生效。 */
+/** 共享 DSH 桥接插件的安装状态；对全部 MCP 服务生效。 */
 export interface DshBridgeStatus {
   installed: boolean
+  rename_available: boolean
   version: string | null
   detail: string
   features: DshBridgeFeatures
@@ -139,15 +123,6 @@ export interface McpArbitrationResult {
   catalog_updated: boolean
   applied_agents: string[]
   errors: McpImportIssue[]
-}
-
-/** MCP 配置档案：已命名的一组启用服务器名（引用中央目录条目）。 */
-export interface McpProfile {
-  name: string
-  description: string
-  servers: string[]
-  created_at: string
-  updated_at: string
 }
 
 /** A sanitized transcript-observed MCP tool call. */
@@ -278,7 +253,7 @@ export interface McpScanResult {
   confidence: number
 }
 
-// ── Claude Desktop 配置路径（仅保存 Vibe Assistant 内部偏好） ──────────────────
+// ── Claude Desktop 配置路径（仅保存 HiveDock 内部偏好） ──────────────────
 
 export interface ClaudeDesktopMcpConfig {
   candidates: { path: string; exists: boolean }[]

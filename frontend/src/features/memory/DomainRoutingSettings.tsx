@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Brain, CheckCircle2, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useConfirmDialog } from '../../components/ConfirmDialog'
 import { Combobox } from '../../components/Combobox'
+import { useMemoryStore } from '../../store/memoryStore'
 
 type DecisionProvider = 'jev' | 'ollama'
 
@@ -159,6 +160,7 @@ export function DomainRoutingSettings() {
           enabled: domainDraft.enabled,
         },
       })
+      await useMemoryStore.getState().invalidateMemoryViews()
       setDomains(await invoke<Domain[]>('memory_domain_list'))
       setDomainDraft(null)
       setNotice(t('memory.domainTopicSaved'))
@@ -186,6 +188,7 @@ export function DomainRoutingSettings() {
     setNotice(null)
     try {
       await invoke('memory_domain_delete', { id: domain.id })
+      await useMemoryStore.getState().invalidateMemoryViews()
       setDomains(await invoke<Domain[]>('memory_domain_list'))
       if (domainDraft?.id === domain.id) setDomainDraft(null)
       setNotice(t('memory.domainTopicDeleted', { name: domain.name }))

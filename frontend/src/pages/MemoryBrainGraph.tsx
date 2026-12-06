@@ -1,6 +1,7 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMemoryFields } from '../store/memoryStore'
+import { useConfirmDialog } from '../components/ConfirmDialog'
 import { useTheme } from '../theme'
 import { buildGraphTopology } from '../features/memory-graph/buildGraphTopology'
 import { useKeywordCorpus } from '../features/memory-graph/useKeywordCorpus'
@@ -17,13 +18,14 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
   active?: boolean
 }) {
   const { t } = useTranslation()
-  const { theme } = useTheme()
+  const { confirm, confirmDialog } = useConfirmDialog()
+  const { theme, isDark } = useTheme()
   const {
     memories, memoryDomains, importance, memoryCacheReady,
-    listMemories, loadMemoryDomains, updateMemory, deleteMemory, setMemoryPinned, refreshImportance,
+    invalidateMemoryViews, updateMemory, deleteMemory, setMemoryPinned,
   } = useMemoryFields(
     'memories', 'memoryDomains', 'importance', 'memoryCacheReady',
-    'listMemories', 'loadMemoryDomains', 'updateMemory', 'deleteMemory', 'setMemoryPinned', 'refreshImportance',
+    'invalidateMemoryViews', 'updateMemory', 'deleteMemory', 'setMemoryPinned',
   )
   const [searchQuery, setSearchQuery] = useState('')
   const deferredSearch = useDeferredValue(searchQuery)
@@ -34,22 +36,21 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
   const [keywordRevision, setKeywordRevision] = useState(0)
   const viewportControllerRef = useRef<GraphViewportController | null>(null)
 
+  const { retainFullInventory } = useMemoryFields('retainFullInventory')
   useEffect(() => {
-    if (!active) return
-    if (!memoryCacheReady) void listMemories().catch(() => {})
-    void loadMemoryDomains()
-  }, [active, memoryCacheReady, listMemories, loadMemoryDomains])
+    if (active) return retainFullInventory()
+  }, [active, retainFullInventory])
 
   const handleRefresh = useCallback(async () => {
     if (refreshing) return
     setRefreshing(true)
     try {
-      await Promise.allSettled([loadMemoryDomains(), listMemories(true)])
+      await invalidateMemoryViews().catch(() => {})
     } finally {
       setRefreshing(false)
       setKeywordRevision((value) => value + 1)
     }
-  }, [refreshing, loadMemoryDomains, listMemories])
+  }, [refreshing, invalidateMemoryViews])
 
   const { corpus, loading: keywordLoading, failed: keywordFailed } = useKeywordCorpus(memories, active && memoryCacheReady, keywordRevision)
   const effectiveLobes = useMemo<EffectiveLobe[]>(() => {
@@ -114,16 +115,21 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
     await updateMemory(id, content)
   }, [updateMemory])
   const handleDeleteMemory = useCallback(async (id: string) => {
-    await deleteMemory(id)
-  }, [deleteMemory])
+    if (await confirm({
+      title: t('memory.deleteConfirm'),
+      message: t('memory.deleteGlobalHint'),
+      confirmLabel: t('common.delete'),
+      tone: 'danger',
+    })) await deleteMemory(id)
+  }, [confirm, deleteMemory, t])
   const handleTogglePin = useCallback(async (id: string, pinned: boolean) => {
     await setMemoryPinned(id, pinned)
-    await refreshImportance()
-  }, [setMemoryPinned, refreshImportance])
+  }, [setMemoryPinned])
   const selectedNode = selectedNodeId ? topology.nodeById.get(selectedNodeId) ?? null : null
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
+      {confirmDialog}
       <GraphToolbar
         onBack={onBack}
         effectiveLobes={effectiveLobes}
@@ -151,10 +157,11 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
           <button type="button" onClick={() => setKeywordRevision((value) => value + 1)} className="ml-2 underline underline-offset-2">{t('common.refresh')}</button>
         </p>
       )}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-neutral-800" aria-busy={!memoryCacheReady || keywordLoading || deferredSearch !== searchQuery}>
+      <div className="relative flex min-h-0 flex-1 overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900" aria-busy={!memoryCacheReady || keywordLoading || deferredSearch !== searchQuery}>
         <GraphCanvasViewport
           active={active && memoryCacheReady}
-          isDark={theme === 'dark'}
+          isDark={isDark}
+          themeKey={theme}
           topology={topology}
           selectedNodeId={selectedNodeId}
           adjacencyMap={adjacencyMap}

@@ -4,6 +4,9 @@ import { Star, Pencil, Trash2, X } from 'lucide-react'
 import { MemoryMarkdown } from '../../components/MemoryMarkdown'
 import type { MemoryImportance, MemoryItem } from '../../types/memory'
 import type { GraphNode, GraphTopology } from './types'
+import { resolveDomainCellColors } from './domainSurface'
+import { HexSwatch } from './HoneycombIcon'
+import { useTheme } from '../../theme'
 
 interface MemoryActions {
   onTogglePin: (memoryId: string, pinned: boolean) => Promise<void>
@@ -59,7 +62,7 @@ function SourceMemory({ memory, importance, onTogglePin, onUpdateMemory, onDelet
                 aria-label={t('memory.brainGraph.editSource')}
                 rows={6}
                 disabled={busy}
-                className="w-full rounded-md border border-gray-300 bg-white p-2 text-xs text-gray-800 focus:outline-blue-500 dark:border-gray-600 dark:bg-neutral-900 dark:text-gray-100"
+                className="w-full rounded-md border border-gray-300 bg-white p-2 text-xs text-gray-800 focus:outline-blue-500 dark:border-gray-600 dark:bg-gray-950 dark:text-gray-100"
               />
               <div className="flex justify-end gap-2">
                 <button type="button" disabled={busy} className={buttonClass} onClick={() => setEditing(false)}>{t('common.cancel')}</button>
@@ -102,6 +105,8 @@ export const GraphInspectorDrawer = memo(function GraphInspectorDrawer({
   ...actions
 }: GraphInspectorDrawerProps) {
   const { t } = useTranslation()
+  const { theme, isDark } = useTheme()
+  const isHiveTheme = theme === 'hive-light' || theme === 'hive-dark'
   const [memoryPage, setMemoryPage] = useState(0)
   const sources = useMemo(() => selectedNode.memoryIds
     .map((id) => memoryById.get(id))
@@ -116,18 +121,28 @@ export const GraphInspectorDrawer = memo(function GraphInspectorDrawer({
   const page = Math.min(memoryPage, pageCount - 1)
   const visibleSources = sources.slice(page * pageSize, (page + 1) * pageSize)
 
+  const domainColors = resolveDomainCellColors(selectedNode.domainId, isDark, isHiveTheme, selectedNode.colorIndex)
+
   return (
-    <aside className="flex h-full w-80 max-w-[45%] shrink-0 flex-col border-l border-gray-200 bg-white dark:border-gray-700 dark:bg-neutral-800">
+    <aside className="flex h-full w-80 max-w-[45%] shrink-0 flex-col border-l border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
       <div className="flex items-start justify-between gap-2 border-b border-gray-200 px-4 py-3 dark:border-gray-700">
         <div className="min-w-0">
           <h2 className="break-words text-base font-semibold text-gray-900 dark:text-gray-100">{selectedNode.label}</h2>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{selectedNode.domainItem.name}</p>
+          <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+            <HexSwatch
+              fill={selectedNode.kind === 'memory' ? domainColors.cellFill : domainColors.marker}
+              stroke={domainColors.marker}
+              size={11}
+              className="shrink-0"
+            />
+            <span>{selectedNode.domainItem.name}</span>
+          </p>
         </div>
         <button type="button" onClick={onClose} className="rounded-md p-1 text-gray-500 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700" aria-label={t('common.close')}><X size={16} /></button>
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4">
         {selectedNode.kind === 'keyword' ? (
-          <div className="space-y-1 text-xs text-gray-600 dark:text-gray-300">
+          <div className="space-y-1 text-xs tabular-nums text-gray-600 dark:text-gray-300">
             <p>{t('memory.brainGraph.keywordCoverage', { count: sources.length })}</p>
             <p>{t('memory.brainGraph.keywordFrequency', { count: selectedNode.frequency })}</p>
           </div>
@@ -153,7 +168,7 @@ export const GraphInspectorDrawer = memo(function GraphInspectorDrawer({
           {pageCount > 1 && (
             <div className="flex items-center justify-between gap-2 pt-3 text-xs text-gray-600 dark:text-gray-300">
               <button type="button" disabled={page === 0} onClick={() => setMemoryPage(page - 1)} className="rounded-md border border-gray-200 px-2 py-1 disabled:opacity-40 dark:border-gray-700">{t('memory.brainGraph.previousPage')}</button>
-              <span aria-live="polite">{page + 1} / {pageCount}</span>
+              <span aria-live="polite" className="tabular-nums">{page + 1} / {pageCount}</span>
               <button type="button" disabled={page === pageCount - 1} onClick={() => setMemoryPage(page + 1)} className="rounded-md border border-gray-200 px-2 py-1 disabled:opacity-40 dark:border-gray-700">{t('memory.brainGraph.nextPage')}</button>
             </div>
           )}

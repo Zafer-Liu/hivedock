@@ -6,14 +6,6 @@ export interface EvidenceAccess {
   max_chars: number
 }
 
-export interface EvidenceRequest {
-  context_token: string
-  memory_ids: string[]
-  query?: string | null
-  max_chars?: number | null
-  cursor?: string | null
-}
-
 export interface EvidenceExcerpt {
   text: string
   char_start: number

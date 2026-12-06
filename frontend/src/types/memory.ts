@@ -1,16 +1,5 @@
 import type { EvidenceAccess } from './memoryEvidence'
 
-/** Vibe Assistant 内置本地语义索引类型定义 */
-
-export interface MemoryConfig {
-  /** Vibe Assistant 私有本机 sidecar 地址（仅内部使用） */
-  baseUrl: string
-  /** API Key（Bearer 认证） */
-  apiKey: string
-  /** 记忆归属用户 ID */
-  userId: string
-}
-
 /** get / search 返回的记忆条目 */
 export interface MemoryDomainItem {
   id: string
@@ -136,17 +125,6 @@ export interface MemoryImportanceSummary {
   message: string
 }
 
-export type MemorySearchMode = 'strict' | 'balanced' | 'broad'
-
-export interface ConversationSearchHit {
-  id: number
-  source: string
-  session_id: string
-  occurred_at: string
-  score: number
-  preview: string
-}
-
 export interface MemoryLayerDocument {
   id: string
   layer: 'l2' | 'l3'
@@ -166,51 +144,6 @@ export interface MemoryLayerRunResult {
   selected_l1_count: number
   stage_count: number
   message: string
-}
-
-/** add 返回的抽取事件条目 */
-export interface AddEventItem {
-  operation?: string
-  memory_id?: string
-  content?: string
-}
-
-export interface AddResult {
-  memories: AddEventItem[]
-}
-
-export interface MemoryListResult {
-  memories: MemoryItem[]
-}
-
-/** 内置记忆引擎组件在线状态（来自 Tauri 后端） */
-export interface ComponentStatus {
-  name: string
-  online: boolean
-  detail: string
-}
-
-export interface EngineStatus {
-  online: boolean
-  api_port: number
-  components: ComponentStatus[]
-}
-
-export interface ConsolidationResult {
-  snapshot_id: string
-  before_count: number
-  after_count: number
-  scopes: number
-  clusters: number
-  actions: number
-  message: string
-}
-
-/** A locally selected BGE semantic-neighbour batch for safe LLM consolidation. */
-export interface ConsolidationCandidate {
-  id: string
-  memory: string
-  memory_type?: string
 }
 
 export type RefinementRunStatus = 'analyzing' | 'cancelling' | 'ready' | 'cancelled' | 'failed' | 'applied' | 'reverted'
@@ -279,8 +212,6 @@ export interface RefinementDeleteSelection {
   action_id: string
   expected_status: RefinementActionStatus
 }
-
-export type HealthState = 'unknown' | 'online' | 'offline'
 
 /** 自动沉淀管道（hook 回调）相关类型 */
 export interface IngestLog {

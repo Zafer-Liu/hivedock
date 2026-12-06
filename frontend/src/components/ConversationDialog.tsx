@@ -2,26 +2,16 @@ import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, MessagesSquare, X } from 'lucide-react'
 import type { MemoryConversationDetail } from '../types/memory'
-import { intlLocale } from '../i18n'
+import { formatLocalDateTime, formatShortDateTime } from '../lib/dateTime'
 
 export function sourceLabel(source: string) {
   return ({ codex: 'Codex', claude: 'Claude Code', qoder: 'Qoder', workbuddy: 'WorkBuddy', minimax: 'MiniMax Code', kimi: 'Kimi', copilot: 'GitHub Copilot', zcode: 'ZCode', dsh: 'DeepSeek Harness', gemini: 'Gemini CLI', antigravity: 'Antigravity' } as Record<string, string>)[source] ?? source
 }
 
-export function displayTime(value: string) {
-  const date = new Date(value.trim().replace(/(\.\d{3})\d+(?=(Z|[+-]\d{2}:\d{2})$)/, '$1'))
-  return Number.isNaN(date.getTime())
-    ? value
-    : new Intl.DateTimeFormat(intlLocale(), { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
-}
+export const displayTime = formatShortDateTime
 
 /** 秒级完整时间，供审计日志等需要精确时刻的列表使用。 */
-export function displayFullTime(value: string) {
-  const date = new Date(value.trim().replace(/(\.\d{3})\d+(?=(Z|[+-]\d{2}:\d{2})$)/, '$1'))
-  return Number.isNaN(date.getTime())
-    ? value
-    : new Intl.DateTimeFormat(intlLocale(), { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date)
-}
+export const displayFullTime = formatLocalDateTime
 
 /** `labelKey` holds the i18n key rendered via `t()` at display time. */
 export const STATE_META: Record<string, { labelKey: string; badge: string }> = {

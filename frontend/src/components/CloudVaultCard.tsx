@@ -76,9 +76,11 @@ export function CloudVaultCard({ onSynced }: { onSynced?: () => void }) {
       setPhase({ kind: 'done', report })
       refresh()
       void loadConflicts()
-      onSynced?.()
     } catch (e) {
       setPhase({ kind: 'error', message: String(e) })
+    } finally {
+      // A push can fail after local rows were already imported.
+      onSynced?.()
     }
   }
 
@@ -89,9 +91,11 @@ export function CloudVaultCard({ onSynced }: { onSynced?: () => void }) {
       setPhase({ kind: 'done', report })
       refresh()
       void loadConflicts()
-      onSynced?.()
     } catch (e) {
       setPhase({ kind: 'error', message: String(e) })
+    } finally {
+      // A push can fail after local rows were already imported.
+      onSynced?.()
     }
   }
 

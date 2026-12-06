@@ -18,7 +18,6 @@ export const PendingMemories = lazy(() => import('../pages/PendingMemories').the
 export const OrganizedConversations = lazy(() => import('../pages/OrganizedConversations').then(module => ({ default: module.OrganizedConversations })))
 export const MemoryInjection = lazy(() => import('../pages/MemoryInjection').then(module => ({ default: module.MemoryInjection })))
 export const MemoryCapture = lazy(() => import('../pages/MemoryCapture').then(module => ({ default: module.MemoryCapture })))
-export const MemoryHelp = lazy(() => import('../pages/MemoryHelp').then(module => ({ default: module.MemoryHelp })))
 export const MemoryBrainGraph = lazy(() => import('../pages/MemoryBrainGraph').then(module => ({ default: module.MemoryBrainGraph })))
 
 /** Keep each retained page's loading and error state inside its own subtree. */

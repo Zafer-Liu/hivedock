@@ -11,17 +11,10 @@ import { useTheme } from '../theme'
 import { ErrorRecovery } from '../components/ErrorRecovery'
 import type { TelemetryUsageAnalytics, TelemetryUsageBucket, TelemetryUsageCostGroup, TelemetryUsageHeatCell, TelemetryUsageRecord } from '../types/telemetry'
 import { intlLocale, getLanguage } from '../i18n'
+import { loadUsagePricing, saveUsageRate, type PricingRule } from '../lib/usagePricing'
 
 type RangeKey = 'today' | '7d' | '30d' | 'all'
 type TabKey = 'trend' | 'records'
-
-interface PricingRule {
-  input: number
-  output: number
-  cache: number
-}
-
-const PRICING_STORAGE_KEY = 'usage-pricing-v1'
 
 // ── 用量色阶 ────────────────────────────────────────────
 // 活跃时段与 Token 活动共用同一套 1–4 级绿色和同一套分级规则：
@@ -53,27 +46,6 @@ function heatLevel(value: number, thresholds: readonly [number, number, number] 
 
 function pricingKey(group: Pick<TelemetryUsageCostGroup, 'source' | 'model'>) {
   return `${group.source}\u0000${group.model ?? ''}`
-}
-
-function loadPricingRules(): Record<string, PricingRule> {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(PRICING_STORAGE_KEY) ?? '{}')
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const rules: Record<string, PricingRule> = {}
-    for (const [key, raw] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
-      const value = raw as Record<string, unknown>
-      const input = Number(value.input)
-      const output = Number(value.output)
-      const cache = Number(value.cache)
-      if ([input, output, cache].every(rate => Number.isFinite(rate) && rate >= 0)) {
-        rules[key] = { input, output, cache }
-      }
-    }
-    return rules
-  } catch {
-    return {}
-  }
 }
 
 function groupCost(group: TelemetryUsageCostGroup, rule?: PricingRule): number | null {
@@ -205,7 +177,7 @@ function UsageTrend({ buckets, range }: { buckets: TelemetryUsageBucket[]; range
 
 function UsageHeatmap({ cells, loading, range, asOf }: { cells: TelemetryUsageHeatCell[]; loading: boolean; range: RangeKey; asOf: Date }) {
   const { t } = useTranslation()
-  const { theme } = useTheme()
+  const { isDark } = useTheme()
   const currentDay = (asOf.getDay() + 6) % 7
   const isFuture = (weekday: number, hour: number) => range === '7d' && (
     (weekday + 6) % 7 > currentDay || (weekday === asOf.getDay() && hour > asOf.getHours())
@@ -215,7 +187,7 @@ function UsageHeatmap({ cells, loading, range, asOf }: { cells: TelemetryUsageHe
   const maxTokens = Math.max(0, ...visibleCells.map(cell => cell.input_tokens + cell.output_tokens))
   // 与 Token 活动日历同一套四分位分级，色阶才对得上。
   const thresholds = heatThresholds(visibleCells.map(cell => cell.input_tokens + cell.output_tokens))
-  const scale = theme === 'dark' ? 'dark' : 'light'
+  const scale = isDark ? 'dark' : 'light'
   const emptyColor = USAGE_HEATMAP_EMPTY[scale]
   const legend = [emptyColor, ...USAGE_HEAT_GREEN[scale]]
   const dayOrder = [1, 2, 3, 4, 5, 6, 0]
@@ -276,6 +248,12 @@ function calendarDateKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
+interface CalendarView {
+  buckets: TelemetryUsageBucket[]
+  start: Date
+  end: Date
+}
+
 interface CalendarDay {
   key: string
   date: Date
@@ -283,84 +261,94 @@ interface CalendarDay {
   output: number
   tokens: number
   records: number
-  future: boolean
 }
 
 interface CalendarWeek {
-  days: CalendarDay[]
+  days: (CalendarDay | null)[]
+  start: Date
+  end: Date
   tokens: number
   monthLabel: string
+  yearLabel: string
 }
 
 // GitHub 风格的滚动一年日历图：列 = 自然周（周一起），行 = 星期几，
 // 颜色分级用非零值的四分位数，避免个别极端日把其余日子压成最浅色。
-function UsageCalendar({ buckets, loading }: { buckets: TelemetryUsageBucket[]; loading: boolean }) {
+function UsageCalendar({ view }: { view: CalendarView | null }) {
   const { t } = useTranslation()
-  const { theme } = useTheme()
+  const { isDark } = useTheme()
   const [mode, setMode] = useState<CalendarMode>('daily')
-  const palette = theme === 'dark'
+  const locale = intlLocale()
+  const repeatedMonth = view && view.start.getMonth() === view.end.getMonth() ? view.start.getMonth() : null
+  const palette = isDark
     ? [USAGE_HEAT_EMPTY.dark, ...USAGE_HEAT_GREEN.dark]
     : [USAGE_HEAT_EMPTY.light, ...USAGE_HEAT_GREEN.light]
 
   const { weeks, totalTokens, activeDays, cumulativeByDay } = useMemo(() => {
-    const byDay = new Map(buckets.map(bucket => [bucket.label, bucket]))
-    const end = new Date()
-    const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 364)
-    const startMonday = new Date(start.getFullYear(), start.getMonth(), start.getDate() - ((start.getDay() + 6) % 7))
-    const monthFormat = new Intl.DateTimeFormat(intlLocale(), { month: 'short' })
-    const built: CalendarWeek[] = []
+    const weeks: CalendarWeek[] = []
     const cumulativeByDay = new Map<string, number>()
-    let running = 0
     let totalTokens = 0
     let activeDays = 0
-    let prevMonth = -1
+    if (!view) return { weeks, totalTokens, activeDays, cumulativeByDay }
+
+    const { buckets, start, end } = view
+    const byDay = new Map(buckets.map(bucket => [bucket.label, bucket]))
+    const startMonday = new Date(start.getFullYear(), start.getMonth(), start.getDate() - ((start.getDay() + 6) % 7))
+    const monthFormat = new Intl.DateTimeFormat(locale, { month: 'short' })
+    const yearFormat = new Intl.DateTimeFormat(locale, { year: 'numeric' })
+    let lastLabeledMonth = -1
     let lastLabelColumn = -3
     for (let cursor = startMonday; cursor <= end; cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 7)) {
-      const days: CalendarDay[] = []
+      const days: CalendarWeek['days'] = []
+      const weekEnd = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 6)
+      const firstDay = cursor < start ? start : cursor
+      const lastDay = weekEnd > end ? end : weekEnd
       let weekTokens = 0
       for (let offset = 0; offset < 7; offset++) {
         const date = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + offset)
-        const future = date > end
-        const bucket = byDay.get(calendarDateKey(date))
-        const tokens = future || !bucket ? 0 : bucket.input_tokens + bucket.output_tokens
-        if (!future) {
-          running += tokens
-          totalTokens += tokens
-          if (tokens > 0) activeDays++
-          weekTokens += tokens
-          cumulativeByDay.set(calendarDateKey(date), running)
+        if (date < start || date > end) {
+          days.push(null)
+          continue
         }
-        days.push({ key: calendarDateKey(date), date, input: bucket?.input_tokens ?? 0, output: bucket?.output_tokens ?? 0, tokens, records: bucket?.record_count ?? 0, future })
+        const key = calendarDateKey(date)
+        const bucket = byDay.get(key)
+        const tokens = bucket ? bucket.input_tokens + bucket.output_tokens : 0
+        totalTokens += tokens
+        if (tokens > 0) activeDays++
+        weekTokens += tokens
+        cumulativeByDay.set(key, totalTokens)
+        days.push({ key, date, input: bucket?.input_tokens ?? 0, output: bucket?.output_tokens ?? 0, tokens, records: bucket?.record_count ?? 0 })
       }
-      // 月份归到每周中点（周四），避免跨月周归期摇摆；相邻标签至少隔 3 列防重叠。
-      const mid = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 3)
+      // 首尾周以实际范围端点标月；中间周以周四为准，标签至少隔 3 列。
+      const labelDate = weeks.length === 0 ? firstDay : weekEnd >= end ? lastDay : new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 3)
+      const month = labelDate.getMonth()
       let monthLabel = ''
-      if (mid.getMonth() !== prevMonth) {
-        if (built.length - lastLabelColumn >= 3) {
-          monthLabel = monthFormat.format(mid)
-          lastLabelColumn = built.length
-        }
-        prevMonth = mid.getMonth()
+      let yearLabel = ''
+      if (month !== lastLabeledMonth && weeks.length - lastLabelColumn >= 3) {
+        monthLabel = monthFormat.format(labelDate)
+        if (month === repeatedMonth) yearLabel = yearFormat.format(labelDate)
+        lastLabeledMonth = month
+        lastLabelColumn = weeks.length
       }
-      built.push({ days, tokens: weekTokens, monthLabel })
+      weeks.push({ days, start: firstDay, end: lastDay, tokens: weekTokens, monthLabel, yearLabel })
     }
-    return { weeks: built, totalTokens, activeDays, cumulativeByDay }
-  }, [buckets])
+    return { weeks, totalTokens, activeDays, cumulativeByDay }
+  }, [view, locale, repeatedMonth])
 
   const thresholds = useMemo(() => heatThresholds(
     mode === 'weekly'
       ? weeks.map(week => week.tokens)
       : mode === 'cumulative'
         ? [...cumulativeByDay.values()]
-        : weeks.flatMap(week => week.days.map(day => day.tokens)),
+        : weeks.flatMap(week => week.days.map(day => day?.tokens ?? 0)),
   ), [mode, weeks, cumulativeByDay])
 
-  const fullDate = useMemo(() => new Intl.DateTimeFormat(intlLocale(), { year: 'numeric', month: 'short', day: 'numeric' }), [])
-  const shortDate = useMemo(() => new Intl.DateTimeFormat(intlLocale(), { month: 'short', day: 'numeric' }), [])
+  const fullDate = useMemo(() => new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }), [locale])
+  const shortDate = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }), [locale])
   const weekdayLabels = useMemo(() => {
-    const format = new Intl.DateTimeFormat(intlLocale(), { weekday: 'short' })
+    const format = new Intl.DateTimeFormat(locale, { weekday: 'short' })
     return [0, 2, 4].map(offset => format.format(new Date(2024, 0, 1 + offset)))
-  }, [])
+  }, [locale])
 
   function cellValue(day: CalendarDay, week: CalendarWeek) {
     if (mode === 'weekly') return week.tokens
@@ -370,8 +358,8 @@ function UsageCalendar({ buckets, loading }: { buckets: TelemetryUsageBucket[]; 
 
   function cellTitle(day: CalendarDay, week: CalendarWeek) {
     if (mode === 'weekly') {
-      const days = week.days.filter(item => !item.future)
-      return t('memory.usage.calendarWeekCell', { start: shortDate.format(days[0].date), end: shortDate.format(days[days.length - 1].date), tokens: amount(week.tokens) })
+      const endFormat = week.start.getFullYear() === week.end.getFullYear() ? shortDate : fullDate
+      return t('memory.usage.calendarWeekCell', { start: fullDate.format(week.start), end: endFormat.format(week.end), tokens: amount(week.tokens) })
     }
     if (mode === 'cumulative') {
       return t('memory.usage.calendarCumCell', { date: fullDate.format(day.date), tokens: amount(cumulativeByDay.get(day.key) ?? 0) })
@@ -394,28 +382,31 @@ function UsageCalendar({ buckets, loading }: { buckets: TelemetryUsageBucket[]; 
         ))}
       </div>
     </div>
-    {loading ? <div className="mt-5 h-40 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : totalTokens === 0 ? (
+    {!view ? <div className="mt-5 h-40 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : totalTokens === 0 ? (
       <div className="mt-4 rounded-lg border border-dashed border-slate-200 px-4 py-10 text-center text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">{t('memory.usage.calendarEmpty')}</div>
     ) : (
       <>
         <div className="mt-5 overflow-x-auto pb-1">
           <div className="flex min-w-full gap-[3px]" role="img" aria-label={t('memory.usage.calendarAria')}>
             <div className="flex w-8 shrink-0 flex-col gap-[3px]">
+              {repeatedMonth !== null && <span className="h-4" />}
               <span className="h-4" />
               {[0, 1, 2, 3, 4, 5, 6].map(row => (
                 <span key={row} className="h-[11px] text-[11px] leading-[11px] text-slate-500 dark:text-slate-400">{row % 2 === 0 ? weekdayLabels[row / 2] : ''}</span>
               ))}
             </div>
-            {weeks.map((week, index) => (
-              <div key={index} className="flex min-w-[11px] flex-1 flex-col gap-[3px]">
-                <span className="h-4 whitespace-nowrap text-[11px] font-medium leading-4 text-slate-500 dark:text-slate-400">{week.monthLabel}</span>
-                {week.days.map(day => {
-                  if (day.future) return <span key={day.key} className="h-[11px]" />
+            {weeks.map((week, index) => {
+              const labelClass = `flex h-4 whitespace-nowrap text-[11px] font-medium leading-4 text-slate-500 dark:text-slate-400 ${index >= weeks.length - 2 ? 'justify-end' : ''}`
+              return <div key={index} className="flex min-w-[11px] flex-1 flex-col gap-[3px]">
+                {repeatedMonth !== null && <span className={labelClass}>{week.yearLabel}</span>}
+                <span className={labelClass}>{week.monthLabel}</span>
+                {week.days.map((day, row) => {
+                  if (!day) return <span key={row} className="h-[11px]" />
                   const title = cellTitle(day, week)
                   return <span key={day.key} title={title} aria-label={title} className="h-[11px] w-full rounded-[3px] transition-[background-color] duration-150 hover:ring-1 hover:ring-slate-500/70 dark:hover:ring-slate-300/70" style={{ backgroundColor: palette[heatLevel(cellValue(day, week), thresholds)] }} />
                 })}
               </div>
-            ))}
+            })}
           </div>
         </div>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
@@ -431,16 +422,48 @@ function UsageCalendar({ buckets, loading }: { buckets: TelemetryUsageBucket[]; 
   </section>
 }
 
+function PricingRateInput({ label, rate, disabled, onCommit }: {
+  label: string
+  rate: number
+  disabled: boolean
+  onCommit: (value: number) => Promise<void>
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  return <label className="text-xs text-slate-500 dark:text-slate-400">
+    <span className="mb-1 block">{label}</span>
+    <input type="number" min="0" step="any" inputMode="decimal" disabled={disabled}
+      value={draft ?? (rate || '')} onChange={event => setDraft(event.target.value)}
+      onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }}
+      onBlur={event => {
+        if (draft === null || event.currentTarget.validity.badInput) return
+        const next = draft === '' ? 0 : Number(draft)
+        if (!Number.isFinite(next) || next < 0) return
+        if (next === rate) { setDraft(null); return }
+        void onCommit(next).then(
+          () => setDraft(current => current === draft ? null : current),
+          () => { /* Retain the draft so another blur can retry. */ },
+        )
+      }}
+      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-sm tabular-nums text-slate-800 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" />
+  </label>
+}
+
 function PricingEstimator({
   groups,
   rules,
-  onRulesChange,
+  onRateChange,
+  ready,
+  error,
+  onRetry,
   expanded,
   onToggle,
 }: {
   groups: TelemetryUsageCostGroup[]
   rules: Record<string, PricingRule>
-  onRulesChange: (next: Record<string, PricingRule>) => void
+  onRateChange: (key: string, field: keyof PricingRule, rate: number) => Promise<void>
+  ready: boolean
+  error: string
+  onRetry?: () => void
   expanded: boolean
   onToggle: () => void
 }) {
@@ -463,13 +486,6 @@ function PricingEstimator({
   const coverage = stats.totalTokens > 0 ? Math.round((stats.pricedTokens / stats.totalTokens) * 100) : 0
   const configured = stats.pricedTokens > 0
   const containsEstimated = groups.some(group => group.estimated_tokens > 0 && groupCost(group, rules[pricingKey(group)]) !== null)
-
-  const update = (group: TelemetryUsageCostGroup, field: keyof PricingRule, raw: string) => {
-    const key = pricingKey(group)
-    const current = rules[key] ?? { input: 0, output: 0, cache: 0 }
-    const value = raw.trim() === '' ? 0 : Math.max(0, Number(raw) || 0)
-    onRulesChange({ ...rules, [key]: { ...current, [field]: value } })
-  }
 
   return <section className="mt-7 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 sm:p-7" aria-labelledby="usage-cost-title">
     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -494,6 +510,10 @@ function PricingEstimator({
         {containsEstimated && <p className="mt-1 text-amber-600 dark:text-amber-300">{t('memory.usage.costEstimatedWarning')}</p>}
       </div>
     </div>
+    {error && <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-amber-700 dark:text-amber-300" role="alert">
+      <span className="break-words">{error}</span>
+      {onRetry && <button type="button" className="underline" onClick={onRetry}>{t('memory.usage.costRetry')}</button>}
+    </div>}
     {expanded && <div className="mt-5 border-t border-slate-100 pt-5 dark:border-slate-800">
       <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">{t('memory.usage.costRulesTitle')}</h3>
       <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{t('memory.usage.costRulesHint')}</p>
@@ -504,7 +524,9 @@ function PricingEstimator({
           const estimate = groupCost(group, rule)
           return <div key={key} className="grid gap-3 rounded-xl bg-slate-50 px-3 py-3 dark:bg-slate-950/50 lg:grid-cols-[minmax(10rem,1fr)_repeat(3,minmax(6rem,0.65fr))_7rem] lg:items-end">
             <div className="min-w-0"><p className="truncate text-sm font-medium text-slate-800 dark:text-slate-100">{group.model || t('memory.usage.costUnknownModel')}</p><p className="mt-0.5 text-xs text-slate-500">{sourceLabel(group.source)} · {compactAmount(group.input_tokens + group.output_tokens)}</p></div>
-            {(['input', 'output', 'cache'] as const).map(field => <label key={field} className="text-xs text-slate-500 dark:text-slate-400"><span className="mb-1 block">{t(`memory.usage.cost${field === 'input' ? 'Input' : field === 'output' ? 'Output' : 'Cache'}Rate`)}</span><input type="number" min="0" step="0.01" inputMode="decimal" value={rule[field] || ''} onChange={event => update(group, field, event.target.value)} className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-sm tabular-nums text-slate-800 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100" /></label>)}
+            {(['input', 'output', 'cache'] as const).map(field => <PricingRateInput key={field}
+              label={t(`memory.usage.cost${field === 'input' ? 'Input' : field === 'output' ? 'Output' : 'Cache'}Rate`)}
+              rate={rule[field]} disabled={!ready} onCommit={value => onRateChange(key, field, value)} />)}
             <div className="text-right"><p className="text-[11px] text-slate-500">{t('memory.usage.costEstimated')}</p><p className="mt-1 font-mono text-sm font-semibold tabular-nums">{estimate === null ? '—' : new Intl.NumberFormat(intlLocale(), { style: 'currency', currency: 'USD', minimumFractionDigits: estimate < 1 ? 4 : 2, maximumFractionDigits: estimate < 1 ? 4 : 2 }).format(estimate)}</p></div>
           </div>
         })}
@@ -519,20 +541,49 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
   const [tab, setTab] = useState<TabKey>('trend')
   const [range, setRange] = useState<RangeKey>('today')
   const [source, setSource] = useState('all')
-  const [analytics, setAnalytics] = useState<TelemetryUsageAnalytics | null>(null)
-  const [analyticsAsOf, setAnalyticsAsOf] = useState(() => new Date())
+  const [model, setModel] = useState('')
+  const [view, setView] = useState<{ result: TelemetryUsageAnalytics; range: RangeKey; source: string; model: string; asOf: Date } | null>(null)
+  const analytics = view?.range === range && view.source === source && view.model === model ? view.result : null
+  const knownModels = view?.source === source ? view.result.models ?? [] : []
+  const modelOptions = model && !knownModels.includes(model) ? [...knownModels, model] : knownModels
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState('')
-  const [pricingRules, setPricingRules] = useState<Record<string, PricingRule>>(loadPricingRules)
+  const [pricingRules, setPricingRules] = useState<Record<string, PricingRule>>({})
+  const [pricingReady, setPricingReady] = useState(false)
+  const [pricingLoadError, setPricingLoadError] = useState('')
+  const [pricingSaveError, setPricingSaveError] = useState('')
+  const priceQueue = useRef<Promise<void>>(Promise.resolve())
   const [pricingExpanded, setPricingExpanded] = useState(false)
-  const [calendarBuckets, setCalendarBuckets] = useState<TelemetryUsageBucket[] | null>(null)
+  const [calendarView, setCalendarView] = useState<CalendarView | null>(null)
   const requestVersion = useRef(0)
   const calendarVersion = useRef(0)
 
-  useEffect(() => {
-    try { localStorage.setItem(PRICING_STORAGE_KEY, JSON.stringify(pricingRules)) } catch { /* Local storage can be disabled. */ }
-  }, [pricingRules])
+  const reloadPricing = useCallback(() => {
+    priceQueue.current = priceQueue.current.then(async () => {
+      try {
+        setPricingRules(await loadUsagePricing())
+        setPricingReady(true)
+        setPricingLoadError('')
+      } catch (error) {
+        setPricingLoadError(`${t('memory.usage.costLoadError')} ${String(error)}`)
+      }
+    })
+  }, [t])
+
+  function commitRate(key: string, field: keyof PricingRule, rate: number) {
+    const request = priceQueue.current.then(async () => {
+      const next = await saveUsageRate(key, field, rate)
+      setPricingRules(rules => ({ ...rules, [key]: next }))
+      setPricingSaveError('')
+    })
+    priceQueue.current = request.catch(error => {
+      setPricingSaveError(`${t('memory.usage.costSaveError')} ${String(error)}`)
+    })
+    return request
+  }
+
+  useEffect(() => { if (active) reloadPricing() }, [active, reloadPricing])
 
   // One fetch path for polling, backend events and manual refresh. Old filter
   // responses cannot overwrite the current view, including after hiding it.
@@ -540,10 +591,9 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
     const version = ++requestVersion.current
     const asOf = new Date()
     try {
-      const result = await loadUsageAnalytics({ ...boundsFor(range, asOf), source })
+      const result = await loadUsageAnalytics({ ...boundsFor(range, asOf), source, model })
       if (version === requestVersion.current) {
-        setAnalytics(result)
-        setAnalyticsAsOf(asOf)
+        setView({ result, range, source, model, asOf })
         setLoadError('')
       }
     } catch (error) {
@@ -551,32 +601,34 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
     } finally {
       if (version === requestVersion.current) setLoading(false)
     }
-  }, [range, source, loadUsageAnalytics])
+  }, [range, source, model, loadUsageAnalytics])
 
   // The activity calendar covers a rolling year regardless of the range
-  // selector, so it fetches its own day buckets keyed only by the source.
+  // selector, so it fetches its own day buckets keyed only by source and model.
   const reloadCalendar = useCallback(async () => {
     const version = ++calendarVersion.current
     const now = new Date()
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 364)
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate())
     const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
     try {
-      const result = await loadUsageCalendar({ startAt: start.toISOString(), endAt: tomorrow.toISOString(), source })
-      if (version === calendarVersion.current) setCalendarBuckets(result)
+      const buckets = await loadUsageCalendar({ startAt: start.toISOString(), endAt: tomorrow.toISOString(), source, model })
+      if (version === calendarVersion.current) setCalendarView({ buckets, start, end })
     } catch {
-      if (version === calendarVersion.current) setCalendarBuckets([])
+      if (version === calendarVersion.current) setCalendarView({ buckets: [], start, end })
     }
-  }, [source, loadUsageCalendar])
+  }, [source, model, loadUsageCalendar])
 
   useEffect(() => {
     if (active) setLoading(true)
     // The analytics response already contains the overview and details. Avoid
     // queuing another summary/detail batch behind the same database lock.
     return () => { requestVersion.current += 1 }
-  }, [range, source, active])
+  }, [range, source, model, active])
 
   useEffect(() => {
     if (!active) return
+    setCalendarView(null)
     void reloadCalendar()
     return () => { calendarVersion.current += 1 }
   }, [active, reloadCalendar])
@@ -586,11 +638,11 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
     if (!active) return
     let alive = true
     let unlisten: (() => void) | undefined
-    void listen('telemetry-updated', () => { if (alive) { void reloadAnalytics(); void reloadCalendar() } })
+    void listen('telemetry-updated', () => { if (alive) { void reloadAnalytics(); void reloadCalendar(); reloadPricing() } })
       .then(stop => { if (alive) unlisten = stop; else stop() })
       .catch(() => { /* Polling remains the fallback outside Tauri. */ })
     return () => { alive = false; unlisten?.() }
-  }, [reloadAnalytics, reloadCalendar, active])
+  }, [reloadAnalytics, reloadCalendar, reloadPricing, active])
 
   const totals = { input: analytics?.input_tokens ?? 0, output: analytics?.output_tokens ?? 0, cache: analytics?.cached_tokens ?? 0 }
   const currentTotal = totals.input + totals.output
@@ -619,7 +671,11 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{t('memory.usage.desc')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <select id="usage-source" aria-label={t('memory.usage.sourceLabel')} value={source} onChange={event => setSource(event.target.value)} className="h-10 py-0 text-sm"><option value="all">{t('memory.usage.allSources')}</option>{(analytics?.sources ?? []).map(item => <option key={item} value={item}>{sourceLabel(item)}</option>)}</select>
+          <select id="usage-source" aria-label={t('memory.usage.sourceLabel')} value={source} onChange={event => { setSource(event.target.value); setModel('') }} className="h-10 py-0 text-sm"><option value="all">{t('memory.usage.allSources')}</option>{(view?.result.sources ?? []).map(item => <option key={item} value={item}>{sourceLabel(item)}</option>)}</select>
+          <select aria-label={t('memory.usage.modelFilterLabel')} value={model} onChange={event => setModel(event.target.value)} disabled={view?.source !== source} className="h-10 min-w-0 max-w-full py-0 text-sm sm:max-w-[16rem]">
+            <option value="">{t('memory.usage.allModels')}</option>
+            {modelOptions.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>
           <div className="relative"><select aria-label={t('memory.usage.rangeLabel')} value={range} onChange={event => setRange(event.target.value as RangeKey)} className="app-select-with-icon h-10 py-0 text-sm"><option value="today">{t('memory.usage.rangeToday')}</option><option value="7d">{t('memory.usage.range7d')}</option><option value="30d">{t('memory.usage.range30d')}</option><option value="all">{t('memory.usage.rangeAll')}</option></select><CalendarDays size={16} className="pointer-events-none absolute left-3 top-3 text-[var(--app-secondary)]" aria-hidden="true" /></div>
           <button type="button" onClick={() => { void refresh() }} disabled={refreshing} className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"><RefreshCw size={16} className={refreshing ? 'animate-spin motion-reduce:animate-none' : ''} />{t('memory.usage.rescan')}</button>
         </div>
@@ -633,21 +689,36 @@ export const UsageAnalytics = memo(function UsageAnalytics({ active = true }: { 
       <section className="mt-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900 sm:p-7" aria-label={t('memory.usage.overviewLabel')}>
         <div className="flex flex-wrap items-start justify-between gap-5"><div className="flex items-center gap-4"><span className="grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-blue-500 dark:bg-blue-500/15 dark:text-blue-300"><Zap size={25} /></span><div><p className="text-sm font-medium text-slate-500 dark:text-slate-400">{t('memory.usage.totalLabel')}</p><p className="mt-0.5 font-mono text-3xl font-semibold tracking-[-0.04em] tabular-nums sm:text-4xl">{loading ? '—' : amount(currentTotal)}</p><p className="mt-1 text-xs text-slate-500">{loading ? t('memory.usage.totalLoading') : `${t('memory.usage.totalSubtext', { value: compactAmount(currentTotal) })}${estimatedTokens > 0 ? ` · ${t('memory.usage.totalSubtextEstimated', { pct: estimatedShare >= 1 ? estimatedShare.toFixed(0) : '<1' })}` : ''}`}</p></div></div><div className="grid min-w-[14rem] grid-cols-2 divide-x divide-slate-100 rounded-xl border border-slate-100 dark:divide-slate-800 dark:border-slate-800"><div className="px-4 py-3"><p className="text-xs font-medium text-slate-500">{t('memory.usage.ledgerLabel')}</p><p className="mt-1 font-mono text-xl font-semibold tabular-nums">{loading ? '—' : amount(analytics?.record_count ?? 0)}</p></div><div className="px-4 py-3"><p className="text-xs font-medium text-slate-500">{t('memory.usage.detailLabel')}</p><p className="mt-1 text-sm font-semibold text-slate-600 dark:text-slate-300">{loading ? '—' : analytics?.truncated_records ? t('memory.usage.detailLatest') : t('memory.usage.detailAll')}</p></div></div></div>
         <div className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric icon={<BarChart3 size={16} />} label={t('memory.usage.inputLabel')} value={amount(totals.input)} tone="blue" /><Metric icon={<Sparkles size={16} />} label={t('memory.usage.outputLabel')} value={amount(totals.output)} tone="violet" /><Metric icon={<Database size={16} />} label={t('memory.usage.cacheLabel')} value={amount(totals.cache)} tone="emerald" /><div className="rounded-xl border border-slate-100 px-4 py-3 dark:border-slate-800"><div className="flex items-center justify-between text-sm text-slate-500"><span>{t('memory.usage.cacheHitLabel')}</span>{analytics && analytics.cache_capable === false ? <span className="font-semibold text-slate-500 dark:text-slate-400">—</span> : <span className="font-semibold text-emerald-600 dark:text-emerald-400">{Math.min(100, cacheRatio).toFixed(1)}%</span>}</div>{analytics && analytics.cache_capable === false ? <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">{t('memory.usage.cacheUnavailable')}</p> : <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-emerald-500 transition-[width] duration-200 motion-reduce:transition-none" style={{ width: `${Math.min(100, cacheRatio)}%` }} /></div>}</div></div>
+        <div className="mt-3 grid gap-3 md:grid-cols-2">
+          <OutputSpeed label={t('memory.usage.endToEndSpeedLabel')} loading={loading}
+            rate={analytics?.end_to_end_tokens_per_second}
+            detail={analytics?.end_to_end_speed_samples
+              ? t('memory.usage.endToEndSpeedSamples', { count: analytics.end_to_end_speed_samples })
+              : t('memory.usage.endToEndSpeedUnavailable')} />
+          <OutputSpeed label={t('memory.usage.speedLabel')} loading={loading}
+            rate={analytics?.output_tokens_per_second}
+            detail={analytics?.speed_samples
+              ? t('memory.usage.speedSamples', { count: analytics.speed_samples })
+              : t('memory.usage.speedUnavailable')} />
+        </div>
       </section>
 
-      <UsageCalendar buckets={calendarBuckets ?? []} loading={calendarBuckets === null} />
+      <UsageCalendar view={calendarView} />
 
-      <section className="mt-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900 sm:p-7"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800" role="tablist" aria-label={t('memory.usage.tablistLabel')}><Tab active={tab === 'trend'} icon={<Gauge size={15} />} onClick={() => setTab('trend')}>{t('memory.usage.tabTrend')}</Tab><Tab active={tab === 'records'} icon={<FileClock size={15} />} onClick={() => setTab('records')}>{t('memory.usage.tabRecords')}</Tab></div><p className="text-sm text-slate-500 dark:text-slate-400">{t(RANGE_LABEL_KEYS[range])} · {source === 'all' ? t('memory.usage.allSources') : sourceLabel(source)}</p></div>
-        {tab === 'trend' ? <><div className="mt-6 flex items-center justify-between"><h2 className="text-lg font-semibold tracking-[-0.015em]">{t('memory.usage.trendTitle')}</h2><div className="hidden items-center gap-3 text-xs text-slate-500 sm:flex"><Legend color="bg-blue-500" label={t('memory.usage.legendInput')} /><Legend color="bg-violet-500" label={t('memory.usage.legendOutput')} /><Legend color="bg-emerald-500" label={t('memory.usage.legendCache')} /></div></div>{loading ? <div className="mt-5 h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : <UsageTrend buckets={analytics?.buckets ?? []} range={range} />}</> : <UsageRecords events={analytics?.records ?? []} truncated={Boolean(analytics?.truncated_records)} />}
+      <section className="mt-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-slate-800 dark:bg-slate-900 sm:p-7"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800" role="tablist" aria-label={t('memory.usage.tablistLabel')}><Tab active={tab === 'trend'} icon={<Gauge size={15} />} onClick={() => setTab('trend')}>{t('memory.usage.tabTrend')}</Tab><Tab active={tab === 'records'} icon={<FileClock size={15} />} onClick={() => setTab('records')}>{t('memory.usage.tabRecords')}</Tab></div><p className="text-sm text-slate-500 dark:text-slate-400">{t(RANGE_LABEL_KEYS[range])} · {source === 'all' ? t('memory.usage.allSources') : sourceLabel(source)}{model && ` · ${model}`}</p></div>
+        {tab === 'trend' ? <><div className="mt-6 flex items-center justify-between"><h2 className="text-lg font-semibold tracking-[-0.015em]">{t('memory.usage.trendTitle')}</h2><div className="hidden items-center gap-3 text-xs text-slate-500 sm:flex"><Legend color="bg-blue-500" label={t('memory.usage.legendInput')} /><Legend color="bg-violet-500" label={t('memory.usage.legendOutput')} /><Legend color="bg-emerald-500" label={t('memory.usage.legendCache')} /></div></div>{loading ? <div className="mt-5 h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : <UsageTrend buckets={analytics?.buckets ?? []} range={range} />}</> : loading ? <div className="mt-5 h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" /> : <UsageRecords events={analytics?.records ?? []} truncated={Boolean(analytics?.truncated_records)} />}
       </section>
 
       {(analytics?.daily_only_tokens ?? 0) > 0 && <p role="status" className="mt-5 text-sm text-amber-700 dark:text-amber-300">{t('memory.usage.dailyOnlyHint', { tokens: amount(analytics?.daily_only_tokens ?? 0) })}</p>}
-      <UsageHeatmap cells={analytics?.heatmap ?? []} loading={loading} range={range} asOf={analyticsAsOf} />
+      <UsageHeatmap cells={analytics?.heatmap ?? []} loading={loading} range={range} asOf={view?.asOf ?? new Date()} />
 
       <PricingEstimator
         groups={analytics?.cost_groups ?? []}
         rules={pricingRules}
-        onRulesChange={setPricingRules}
+        onRateChange={commitRate}
+        ready={pricingReady}
+        error={pricingLoadError || pricingSaveError}
+        onRetry={pricingLoadError ? reloadPricing : undefined}
         expanded={pricingExpanded}
         onToggle={() => setPricingExpanded(value => !value)}
       />
@@ -660,6 +731,17 @@ function Tab({ active, icon, children, onClick }: { active: boolean; icon: React
 function Legend({ color, label }: { color: string; label: string }) { return <span className="inline-flex items-center gap-1.5"><i className={`h-2 w-2 rounded-full ${color}`} />{label}</span> }
 function TooltipMetric({ label, value, tone }: { label: string; value: number; tone: string }) { return <p className="flex items-center justify-between gap-3 font-mono text-xs leading-6 tabular-nums text-slate-600 dark:text-slate-300"><span className="inline-flex items-center gap-1.5"><i className={`h-2 w-2 rounded-full ${tone}`} />{label}</span><span>{amount(value)}</span></p> }
 function TrendMarker({ x, y, tone }: { x: number; y: number; tone: string }) { return <i className={`absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-sm dark:border-slate-900 ${tone}`} style={{ left: `${x}%`, top: `${y}%` }} /> }
+
+function OutputSpeed({ label, rate, detail, loading }: { label: string; rate?: number | null; detail: string; loading: boolean }) {
+  const { t } = useTranslation()
+  const format = new Intl.NumberFormat(intlLocale(), { maximumFractionDigits: 1 })
+  const value = rate == null ? null : rate > 0 && rate < 0.1 ? `<${format.format(0.1)}` : format.format(rate)
+  return <div className="rounded-xl border border-slate-100 px-4 py-3 dark:border-slate-800">
+    <p className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400"><Gauge size={16} aria-hidden="true" />{label}</p>
+    <p className="mt-2 font-mono text-xl font-semibold tabular-nums">{loading || value === null ? '—' : t('memory.usage.speedValue', { value })}</p>
+    {!loading && <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{detail}</p>}
+  </div>
+}
 
 function UsageRecords({ events, truncated }: { events: TelemetryUsageRecord[]; truncated: boolean }) {
   const { t } = useTranslation()

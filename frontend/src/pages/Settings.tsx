@@ -1,9 +1,11 @@
 import { useTranslation } from 'react-i18next'
 import { invoke } from '@tauri-apps/api/core'
 import { save, open } from '@tauri-apps/plugin-dialog'
-import { Download, Upload, Loader2, CheckCircle2, AlertCircle, Info, DatabaseBackup, Cloud, Timer, PanelBottomClose, Search } from 'lucide-react'
+import { Download, Upload, Loader2, CheckCircle2, AlertCircle, Info, DatabaseBackup, Cloud, Timer, PanelBottomClose, Search, Globe, Palette } from 'lucide-react'
 import { useState, useCallback, useEffect, type ReactNode } from 'react'
+import { ThemeSettings } from '../components/ThemeSettings'
 import { WindowBehaviorSettings } from '../features/desktop/WindowBehaviorSettings'
+import { ProxySettings } from '../features/network/ProxySettings'
 import { LlmSettings } from './LlmSettings'
 import { SemanticSearchSettings } from '../features/memory/SemanticSearchSettings'
 import { ErrorRecovery } from '../components/ErrorRecovery'
@@ -26,23 +28,43 @@ export function Settings({ section, onOpenOnboarding }: {
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--app-canvas)]">
-      <div className="app-page-form py-8 space-y-8">
+      <div className="app-page-fluid py-6 lg:py-8 space-y-8">
       {/* Page header */}
-      <div>
-        <h1 className="font-semibold text-[var(--app-text)]">
-          {sectionTitles[section]}
-        </h1>
-        <p className="text-xs text-[var(--app-secondary)] mt-0.5">{t('settings.subtitle')}</p>
-        <button type="button" onClick={onOpenOnboarding} className="mt-3 rounded-lg border border-[var(--app-stroke)] px-3 py-1.5 text-xs font-medium text-[var(--app-secondary)] hover:bg-[var(--app-hover)] focus-visible:outline-2 focus-visible:outline-[var(--app-focus)]">{t('onboarding.reopen')}</button>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="font-semibold text-[var(--app-text)]">
+            {sectionTitles[section]}
+          </h1>
+          <p className="text-xs text-[var(--app-secondary)] mt-0.5">{t('settings.subtitle')}</p>
+        </div>
+        <button type="button" onClick={onOpenOnboarding} className="shrink-0 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-medium text-[var(--app-secondary)] hover:bg-[var(--app-hover)] focus-visible:outline-2 focus-visible:outline-[var(--app-focus)]">{t('onboarding.reopen')}</button>
       </div>
 
       {section === 'general' && (<>
+      {/* Appearance & Theme */}
+      <SettingsSection
+        icon={<Palette size={15} className="text-[var(--app-accent)]" />}
+        title={t('settings.theme.title')}
+        desc={t('settings.theme.hint')}
+      >
+        <ThemeSettings />
+      </SettingsSection>
+
       <SettingsSection
         icon={<PanelBottomClose size={15} className="text-[var(--app-accent)]" />}
         title={t('desktop.settingsTitle')}
         desc={t('desktop.settingsDescription')}
       >
         <Card><WindowBehaviorSettings /></Card>
+      </SettingsSection>
+
+      {/* Network proxy */}
+      <SettingsSection
+        icon={<Globe size={15} className="text-[var(--app-accent)]" />}
+        title={t('settings.networkProxy.title')}
+        desc={t('settings.networkProxy.hint')}
+      >
+        <Card><ProxySettings /></Card>
       </SettingsSection>
 
       {/* About */}
@@ -57,7 +79,7 @@ export function Settings({ section, onOpenOnboarding }: {
           <AboutRow
             label={t('settings.aboutSource')}
             value="GitHub"
-            href="https://github.com/Zafer-Liu/Agent_Manager"
+            href="https://github.com/Zafer-Liu/hivedock"
           />
         </div>
         </Card>
