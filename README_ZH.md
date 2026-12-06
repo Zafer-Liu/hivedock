@@ -1,24 +1,24 @@
 <div align="center">
 
-<img src="./Logo/Banner.png" alt="智管-Vibe Assistant Banner" width="100%" />
+<img src="./Logo/Banner.png" alt="HiveDock — 所有 AI 编程 Agent 的共享大脑与装备扩展坞" width="100%" />
 
-# 智管-Vibe Assistant
+# HiveDock
 
-**一个工作空间，管理记忆、Skill 与 MCP。**
+**终结多 Agent 失忆与重复配置：用一个本地桌面应用，让 Claude Code、Codex、DeepSeek、Kimi、Copilot 等 10+ 客户端共享同一份记忆、Skills 与 MCP。**
 
-[![版本](https://img.shields.io/badge/版本-v1.1.0-blue.svg)](https://github.com/Zafer-Liu/Vibe_Assistant/releases)
+[![版本](https://img.shields.io/badge/版本-v1.3.1-blue.svg)](https://github.com/Zafer-Liu/hivedock/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/Zafer-Liu/Vibe_Assistant?style=flat-square)](https://github.com/Zafer-Liu/Vibe_Assistant/stargazers)
-[![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/Vibe_Assistant/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/Vibe_Assistant/actions)
-[![Platform](https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](README.md#install)
+[![Stars](https://img.shields.io/github/stars/Zafer-Liu/hivedock?style=flat-square)](https://github.com/Zafer-Liu/hivedock/stargazers)
+[![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/hivedock/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/hivedock/actions)
+[![Platform](https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](#安装)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react)](https://react.dev)
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![赞助商 88API](https://img.shields.io/badge/赞助商-88API-FF6B35?style=flat-square&logo=OpenAI&logoColor=white)](https://88api.ai/sign-up?aff=VNNV)
 
-[✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
+[✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
 
-English | **[简体中文](./README_ZH.md)**
+[English](./README.md) | **简体中文**
 
 </div>
 
@@ -26,40 +26,38 @@ English | **[简体中文](./README_ZH.md)**
 
 <a id="亮点"></a>
 
-<a id="sponsors"></a>
-
-## 💖 赞助商
-
-感谢 **[88API](https://88api.ai/sign-up?aff=VNNV)** 赞助本项目！88API 是一家由香港企业运营、主要面向开发者、创作者与 AI 应用用户的一站式多模型 API 平台，通过统一接口接入文本、图片、语音和视频模型，覆盖 AI 编程、智能翻译、内容创作、配音、图像生成、视频生成等常见工作流。可直接在智管中完成 Provider 添加并切换，支持国际主流付款方式，可提供发票，提供企业级稳定服务。**[通过此链接注册](https://88api.ai/sign-up?aff=VNNV)** 即可获得专属赠送额度！
-
-<p align="center">
-  <a href="https://88api.ai/sign-up?aff=VNNV"><img src="frontend/public/88api-banner.jpg" alt="88API — 文本、图片、语音、视频一体化 API" width="600"></a>
-</p>
-
----
-
 ## ✨ 项目亮点
 
-**智管-Vibe Assistant** 是基于 Tauri 2 + React 19 + Rust 的本地桌面工作空间，核心是三件事：
+**HiveDock** 是基于 **Tauri 2 + React 19 + Rust** 构建的本地优先桌面扩展坞，专为同时使用多个 AI 编程 Agent 的开发者打造：
 
-- **记忆管理**：采集与检索会话记忆，维护近 30 天工作记忆与长期 Profile，并向已接入客户端注入上下文。
-- **Skill 管理**：集中浏览、发布和部署技能，比较共享版本与本地修改，复用装备方案。
-- **MCP 管理**：集中维护服务与客户端配置，发现工具，查看调用统计和错误日志。
-- 辅助功能：Token 用量、端口、网络、环境变量、备份与云端记忆同步；支持中英文和明暗主题。
-
-本应用不再提供客户端进程启动、终端、内嵌 Web UI、协同任务或代理发布。Claude、Codex 等客户端仍通过原有接入配置使用记忆、Skill 与 MCP。已有记忆、配置和历史产物不会因移除运行管理功能而删除。
+- **🧬 共享记忆（L0 → L3）**：跨客户端采集与检索会话记忆，沉淀可检索事实、近 30 天工作记忆与人工把关的长期 Profile，并通过 Hook 与内置 `hivedock-memory` MCP 注入到所有已接入 Agent。
+- **📚 共享 Skill 装备库**：集中扫描、对比、发布与装备 `SKILL.md` 技能，支持内容哈希漂移检测、一键回滚与精选技能市场。
+- **🔌 统一 MCP 中枢**：一处维护服务配置，一键分发至 10+ 客户端原生格式，支持工具发现与本机调用观测（Prompt 与工具内容绝不离机）。
+- **🧰 开发者工具箱**：真实 Token 用量统计、端口占用清理、实时网络与代理测速、可视化环境变量编辑、配置备份与 AES-256-GCM 端到端加密云同步；支持中英文与明暗 Fluent 界面。
 
 ---
 
 ## 🎬 核心原理
 
-三大系统，一个目标：让每个 agent 拥有同一份记忆、技能与工具——不重复配置、不丢失上下文。
+三大系统，一个目标：让每个 Agent 拥有同一份记忆、技能与工具——不重复配置、不丢失上下文。
 
 | 系统 | 解决的痛点 | 看原理 |
 |------|-----------|--------|
 | **🧬 记忆** | 全量注入撑爆上下文；不注入丢失连续性 | [L0→L3 流转](#记忆原理深入) |
-| **🔌 MCP** | 每个 agent 要自己的配置格式；跨 10 个客户端排查调用如噩梦 | [统一管理](#mcp原理深入) |
-| **📚 Skill** | 在 agent 之间复制 SKILL.md；看不见版本漂移 | [共享库](#skill原理深入) |
+| **🔌 MCP** | 每个 Agent 要自己的配置格式；跨 10 个客户端排查调用如噩梦 | [统一管理](#mcp原理深入) |
+| **📚 Skill** | 在 Agent 之间复制 SKILL.md；看不见版本漂移 | [共享库](#skill原理深入) |
+
+---
+
+<a id="sponsors"></a>
+
+## 💖 赞助商
+
+感谢 **[88API](https://88api.ai/sign-up?aff=VNNV)** 赞助本项目！88API 是一家由香港企业运营、主要面向开发者、创作者与 AI 应用用户的一站式多模型 API 平台，通过统一接口接入文本、图片、语音和视频模型，覆盖 AI 编程、智能翻译、内容创作、配音、图像生成、视频生成等常见工作流。可直接在 HiveDock 中完成 Provider 添加并切换，支持国际主流付款方式，可提供发票，提供企业级稳定服务。**[通过此链接注册](https://88api.ai/sign-up?aff=VNNV)** 即可获得专属赠送额度！
+
+<p align="center">
+  <a href="https://88api.ai/sign-up?aff=VNNV"><img src="frontend/public/88api-banner.jpg" alt="88API — 文本、图片、语音、视频一体化 API" width="600"></a>
+</p>
 
 ---
 
@@ -72,8 +70,6 @@ English | **[简体中文](./README_ZH.md)**
   - [Skill 原理深入：扫描 → 发布 → 装备](#skill原理深入)
 - [MCP 连接中心](#mcp-服务器中心)
   - [MCP 原理深入：一份配置，十个客户端](#mcp原理深入)
-- [Skill 管理](#skills)
-- [MCP 连接中心](#mcp-服务器中心)
 - [系统工具箱](#系统工具箱)
 - [安装方式](#安装)
 - [快速上手](#快速上手)
@@ -98,7 +94,7 @@ English | **[简体中文](./README_ZH.md)**
 
 ![How MCP flows: one config to ten clients](Images/animations/mcp-system.gif)
 
-统一目录定义你的 MCP 服务器；Vibe Assistant 写出每个客户端的原生配置格式（Claude JSON、Codex TOML、dsh YAML 等十种）。stdio 中继位于 agent 与服务器之间，观测调用边界（服务器、工具、成功、耗时——绝不记录参数与返回内容），并上报本地遥测账本。配置变更热重载到运行中的客户端，无需重启。
+统一目录定义你的 MCP 服务器；HiveDock 写出每个客户端的原生配置格式（Claude JSON、Codex TOML、dsh YAML 等十种）。stdio 中继位于 Agent 与服务器之间，观测调用边界（服务器、工具、成功、耗时——绝不记录参数与返回内容），并上报本地遥测账本。配置变更热重载到运行中的客户端，无需重启。
 
 **为什么重要**：不再手改十个配置文件；在一个地方排查「哪个工具何时失败」；你的 prompt 与工具输出绝不离开本机。
 
@@ -215,13 +211,13 @@ English | **[简体中文](./README_ZH.md)**
 | 通道 | 机制 | 适用场景 |
 |------|------|----------|
 | Hook 自动注入 | SessionStart 注入一次 L2；UserPromptSubmit 每轮注入 L3（内容指纹门控，未变化轮次零注入成本） | 开局获得工作背景，全程遵循长期偏好 |
-| 共享记忆 MCP | Agent 按需调用 `recall_memory` 语义检索 | 只取任务相关记忆，控制上下文体积 |
+| 共享记忆 MCP（`hivedock-memory`） | Agent 按需调用 `recall_memory` 语义检索 | 只取任务相关记忆，控制上下文体积 |
 
-**一键接入：** 为 **Claude Code、Claude Desktop、Codex CLI、Codex Desktop、Qoder、WorkBuddy、MiniMax Code、Kimi、ZCode、DeepSeek Harness** 十个宿主一键安装 / 卸载共享记忆 MCP，并为 Claude Code、Codex、Qoder、WorkBuddy 四个支持 Hook 的 Agent 管理采集与注入 Hook；数据目录支持按设备自定义。
+**一键接入：** 为 **Claude Code、Claude Desktop、Codex CLI、Codex Desktop、Qoder、WorkBuddy、MiniMax Code、Kimi、ZCode、DeepSeek Harness** 十个宿主一键安装 / 卸载共享记忆 MCP，并为 Claude Code、Codex、Qoder、WorkBuddy 四个支持 Hook 的 Agent 管理采集与注入 Hook；数据目录支持按设备自定义。客户端通过稳定启动器连接；数据库结构升级后，HiveDock 会结束无法证明支持新结构的记忆服务会话，让客户端重连到已发布的运行副本；结构版本相同的会话保持运行。
 
 ### 🔗 DeepSeek Harness 桥接插件
 
-[dsh-vibe-assistant-bridge](https://github.com/Zafer-Liu/dsh-vibe-assistant-bridge) 是官方桥接插件，让 DeepSeek Harness 成为 Vibe Assistant 的一等公民——一个 bundle，六项能力：
+[dsh-vibe-assistant-bridge](https://github.com/Zafer-Liu/dsh-vibe-assistant-bridge) 是官方桥接插件，让 DeepSeek Harness 成为 HiveDock 的一等公民——一个 bundle，六项能力：
 
 | 能力 | 作用 |
 |------|------|
@@ -232,7 +228,7 @@ English | **[简体中文](./README_ZH.md)**
 | **召回工具** | `recall_memory` / `get_user_profile` 注册为 dsh 原生工具 |
 | **Skill 工具** | `list_shared_skills` / `read_shared_skill` 注册为 dsh 原生工具 |
 
-**安装：** 在 Vibe Assistant 的 MCP 库点「一键接入」，或在 dsh 桌面版的 **Plugins → Add plugin** 粘贴 `dsh-vibe-assistant-bridge`。需 Vibe Assistant 在本地运行（回环 HTTP 端口 9420）。
+**安装：** 在 HiveDock 的 MCP 库点「一键接入」，或在 dsh 桌面版的 **Plugins → Add plugin** 粘贴 `dsh-vibe-assistant-bridge`。需 HiveDock 在本地运行（回环 HTTP 端口 9420）。HiveDock 也能识别 `dsh-hivedock-bridge`；新包的兼容版本固定前，一键接入仍默认使用旧包。
 
 **源码与开发：** [Zafer-Liu/dsh-vibe-assistant-bridge](https://github.com/Zafer-Liu/dsh-vibe-assistant-bridge)（MIT）。也可通过 `dsh-plugin` topic 在社区插件目录发现。
 
@@ -282,7 +278,7 @@ English | **[简体中文](./README_ZH.md)**
 - **AES-256-GCM 端到端加密**：密钥派生自同步密码、不落盘，服务端只存密文、对内容零理解
 - CAS 冲突检测、增量拉取、墓碑删除；本地 SQLite 永远权威，云端不可达不影响注入
 - 同步目标可选自建服务端、WebDAV 网盘、S3 对象存储或**百度网盘**。在「设置 → 云端记忆库 → 百度网盘」获取百度授权，粘贴刷新令牌，点「一键部署」并选择个人工具目录。应用安装本机 OpenList 并挂载网盘，保存设置后即可同步。
-- 百度网盘使用 `/VibeAssistant/agent-manager/vault.amv`。每台设备都需授权同一账号并使用相同的同步密码，建议从数据最完整的设备开始，依次同步。
+- 百度网盘的已有部署继续使用 `/VibeAssistant/agent-manager/vault.amv`。未绑定的设备也能识别唯一存在的 `/HiveDock/vault.amv`；发现两份时会暂停同步，不自动挑选。新路径的首次创建及旧库迁移须等真实网关的切换验收通过后再启用。每台设备仍需授权同一账号并使用相同的同步密码。
 - 单文件自部署服务端，开源在 [`vault/`](vault/README.md)：支持 Docker / Railway / 香橙派 + Tailscale
 
 ---
@@ -293,7 +289,7 @@ English | **[简体中文](./README_ZH.md)**
 
 ### 下载预构建安装包（推荐）
 
-从 [Releases](https://github.com/Zafer-Liu/Vibe_Assistant/releases) 下载：
+从 [Releases](https://github.com/Zafer-Liu/hivedock/releases) 下载：
 
 | 平台 | 包 |
 |------|-----|
@@ -307,8 +303,8 @@ English | **[简体中文](./README_ZH.md)**
 **前置依赖**：[Node.js](https://nodejs.org) ≥ 18、[Rust](https://rustup.rs) stable、[Tauri 前置依赖](https://tauri.app/start/prerequisites/)（Windows 需要 VS C++ 生成工具）。
 
 ```bash
-git clone https://github.com/Zafer-Liu/Vibe_Assistant.git
-cd Vibe_Assistant
+git clone https://github.com/Zafer-Liu/hivedock.git
+cd hivedock
 
 # 安装依赖
 npm install
@@ -367,14 +363,14 @@ Windows 的 `npm run dev` 会将 Cargo 构建目录设为 Medium 完整性，避
 
 | 数据 | Windows | macOS / Linux |
 |------|---------|---------------|
-| 历史运行配置（保留，不再使用） | `%APPDATA%\agent-manager\agents.json` | `~/Library/Application Support/agent-manager/`（macOS）、`~/.local/share/agent-manager/`（Linux） |
-| LLM 提供商 | `%APPDATA%\agent-manager\llm_config.json` | 同目录 |
-| 记忆与遥测数据库 | `%APPDATA%\agent-manager\telemetry.sqlite3` | 同目录 |
-| Agent 数据源目录覆盖 | `%APPDATA%\agent-manager\agent_source_paths.json` | 同目录 |
-| 历史 Caddyfile（不再使用） | `%APPDATA%\agent-manager\Caddyfile` | 同目录 |
+| 历史运行配置（保留，不再使用） | `%APPDATA%\hivedock\agents.json` | macOS 使用 `~/Library/Application Support/hivedock/`；Linux 数据目录为 `~/.local/share/hivedock/`、配置目录为 `~/.config/hivedock/` |
+| LLM 提供商 | `%APPDATA%\hivedock\llm_config.json` | 数据目录 |
+| 记忆与遥测数据库 | `%APPDATA%\hivedock\telemetry.sqlite3` | 配置目录 |
+| Agent 数据源目录覆盖 | `%APPDATA%\hivedock\agent_source_paths.json` | 配置目录 |
+| 历史 Caddyfile（不再使用） | `%APPDATA%\hivedock\Caddyfile` | — |
 | Claude Desktop MCP 配置 | `%APPDATA%\Claude\claude_desktop_config.json` | `~/Library/Application Support/Claude/claude_desktop_config.json` |
 
-「设置」页支持一键 **导出 / 导入配置备份**，方便迁移与灾难恢复。
+上表是新安装的默认路径。升级后仍可读取既有 `agent-manager` 目录；Windows 用户可按[离线迁移与升级验收说明](src-tauri/installer/README.md)切换。「设置」页也可**导出 / 导入配置备份**，用于备份和灾难恢复。
 
 ---
 
@@ -406,26 +402,13 @@ Windows 的 `npm run dev` 会将 Cargo 构建目录设为 Medium 完整性，避
 
 ## 🗺️ 版本更新
 
-> **当前版本 `v1.1.0`**
+> **当前版本 `v1.3.1`**
 
-**v1.1.0**
+**品牌升级为 HiveDock**
 
-- ✅ **云端保险库同步**——除内置保险库服务器外，新增 WebDAV / S3 兼容存储同步加密记忆保险库
-- ✅ **88API 内置 Provider**——赞助商入口内置，模型列表自动获取，新模型无需手动填写
-- ✅ **记忆提取可取消**——待提取任务可在「待定记忆」面板取消，失败会话仍可重跑
-- ✅ **默认浅色主题**——全新安装默认浅色模式，深色模式仍可在设置中切换
-- ✅ **功能聚焦瘦身**——进程启动、内嵌终端 / Web UI、协作任务与代理发布下线；记忆、配置与历史产出文件全部保留
+- ✅ **项目更名为 HiveDock**（`Zafer-Liu/hivedock`）——统一品牌名、全新 Banner、应用窗口/托盘、更新器与内置共享记忆 MCP 名称 `hivedock-memory`（自动清理迁移并完全兼容历史 `Vibe-Assistant-memory` / `agent-manager-memory` 配置与既有本地/云端数据目录）
 
-**v1.0.x**
-- ✅ **项目更名 Vibe Assistant**（智管-Vibe Assistant）——显示名、提示词、文档与窗口标题；协议标识与数据路径未变，既有 Hook、MCP 安装与本地数据全部兼容
-- ✅ **环境变量管理**——用户 / 系统两级，PATH 逐条分行编辑，`REG_EXPAND_SZ` 展开预览，关键变量删除保护
-- ✅ **L2/L3 记忆定时重算**——间隔可调（默认 L2 7 天 / L3 30 天），有新记忆才调用模型，L3 重建后自动发布
-- ✅ **网络管理**——逐网卡实时流量、公网 IP（直连 + 代理出口）、双链路带宽测速
-- ✅ **技能市场**——从 OpenAI / Anthropic 官方仓库安装精选技能到共享 Skill 库
-- ✅ **移除工作流功能**——可视化工作流构建、任务看板与运行历史下线，让应用更聚焦（历史见各版本发布说明）
-- ✅ **L1 提取加固**——截断 JSON 补救、契约漂移容忍、错误附模型原文输出便于诊断
-
-📖 [查看完整 Changelog](https://github.com/Zafer-Liu/Vibe_Assistant/releases)
+📖 [查看完整 CHANGELOG](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
 
 ---
 
@@ -471,16 +454,6 @@ L3 采用「草案 → 人工发布」闸门：草案必须点击 **确认发布
 
 </details>
 
----
-
-
-
----
-
-
-
----
-
 <details>
 <summary><b>⚙️ 安装与运行相关</b></summary>
 
@@ -495,7 +468,7 @@ L3 采用「草案 → 人工发布」闸门：草案必须点击 **确认发布
 <summary><b>macOS 提示"无法验证开发者"？</b></summary>
 
 ```bash
-xattr -d com.apple.quarantine /Applications/智管-Vibe\ Assistant.app
+xattr -d com.apple.quarantine /Applications/HiveDock.app
 ```
 
 或右键应用 → 「打开」→ 再点「打开」。
@@ -537,7 +510,7 @@ taskkill /PID <PID> /F
 4. 推送 (`git push origin feature/amazing-feature`)
 5. 提交 **Pull Request**
 
-Bug 报告或功能建议：[Issues](https://github.com/Zafer-Liu/Vibe_Assistant/issues)。开发环境搭建见[从源码构建](#安装)。
+Bug 报告或功能建议：[Issues](https://github.com/Zafer-Liu/hivedock/issues)。开发环境搭建见[从源码构建](#安装)。
 
 ---
 
@@ -553,6 +526,6 @@ Bug 报告或功能建议：[Issues](https://github.com/Zafer-Liu/Vibe_Assistant
 
 ## ⭐ 项目目标
 
-**把有用的记忆、可复用的技能和工具连接，留在同一个工作空间。**
+**为你电脑上的每一个 AI 编程 Agent，装上同一份大脑与装备库。**
 
 </div>

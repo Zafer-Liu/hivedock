@@ -1,9 +1,8 @@
-; Vibe Assistant custom NSIS template.
+; HiveDock custom NSIS template.
 ; Base: tauri-bundler installer.nsi as shipped with @tauri-apps/cli 2.11.2 (tag tauri-cli-v2.11.2).
-; Local changes are marked with "Vibe Assistant:" (search for it): the same-version/upgrade case no longer shows
-; the "uninstall before installing" page. Keep this file in step with @tauri-apps/cli: when the CLI version is
-; bumped, re-copy the template for that tag from the tauri repository, re-apply the change, then update the
-; "@tauri-apps/cli X.Y.Z" marker above (tools/test-installer-config.mjs checks that it matches package-lock.json).
+; Local changes are marked with "HiveDock:": in-place upgrades and stable installer identity.
+; When @tauri-apps/cli is bumped, re-copy the template for that tag, re-apply these changes, then update the
+; "@tauri-apps/cli X.Y.Z" marker above (tools/test-installer-config.mjs checks it against package-lock.json).
 Unicode true
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -63,9 +62,22 @@ ${StrLoc}
 !define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
-!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
-!define MANUKEY "Software\${MANUFACTURER}"
-!define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
+; HiveDock: freeze the installer identity independently of Tauri's runtime ID.
+!define INSTALLIDENTITY "com.hivedock.desktop"
+!define LEGACY_INSTALLIDENTITY "com.agentmanager.desktop"
+!define LEGACY_BINARY "agent-manager.exe"
+!define UNINSTALL_ROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+!define UNINSTKEY "${UNINSTALL_ROOT}\${INSTALLIDENTITY}"
+!define MANUKEY "Software\${INSTALLIDENTITY}"
+!define MANUPRODUCTKEY "${MANUKEY}\Installer"
+!define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
+
+; Shipped NSIS product names, plus the HiveDock template before the stable key.
+!macro ForEachLegacyProduct action
+  !insertmacro ${action} "Vibe Assistant"
+  !insertmacro ${action} "智管-Agent Manager"
+  !insertmacro ${action} "HiveDock"
+!macroend
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
@@ -75,6 +87,112 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var PreviousNsisKey
+Var PreviousNsisDir
+
+; HiveDock: use only live, matching NSIS registrations in the selected install scope.
+!macro ProbeNsisRegistration key
+  Push "${key}"
+  Call ReadNsisInstallLocation
+  Pop $0
+  ${If} $0 != ""
+    ${If} $PreviousNsisDir == ""
+      StrCpy $PreviousNsisDir $0
+      StrCpy $PreviousNsisKey "${key}"
+    ${ElseIf} $PreviousNsisDir != $0
+      MessageBox MB_ICONSTOP|MB_OK "More than one HiveDock or legacy installation was found. Resolve the duplicate installations before upgrading." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro ProbeLegacyNsisProduct product
+  !insertmacro ProbeNsisRegistration "${UNINSTALL_ROOT}\${product}"
+!macroend
+
+!macro RemoveLegacyRegistration product
+  Push "${UNINSTALL_ROOT}\${product}"
+  Call ReadNsisInstallLocation
+  Pop $0
+  ${If} $0 == $PreviousNsisDir
+    DeleteRegKey SHCTX "${UNINSTALL_ROOT}\${product}"
+  ${EndIf}
+!macroend
+
+; Return whether a shortcut belongs to this installation, including the old executable.
+!macro IsHiveDockShortcut path
+  !insertmacro IsShortcutTarget "${path}" "$INSTDIR\${MAINBINARYNAME}.exe"
+  Pop $0
+  ${If} $0 <> 1
+    !insertmacro IsShortcutTarget "${path}" "$INSTDIR\${LEGACY_BINARY}"
+    Pop $0
+  ${EndIf}
+!macroend
+
+!macro MigrateLegacyLink old new
+  !insertmacro IsHiveDockShortcut "${old}"
+  ${If} $0 = 1
+    ${IfNot} ${FileExists} "${new}"
+      ClearErrors
+      Rename "${old}" "${new}"
+      ${IfNot} ${Errors}
+        !insertmacro SetShortcutTarget "${new}" "$INSTDIR\${MAINBINARYNAME}.exe"
+        !insertmacro SetLnkAppUserModelId "${new}"
+      ${EndIf}
+    ${Else}
+      !insertmacro IsHiveDockShortcut "${new}"
+      ${If} $0 = 1
+        !insertmacro SetShortcutTarget "${new}" "$INSTDIR\${MAINBINARYNAME}.exe"
+        !insertmacro SetLnkAppUserModelId "${new}"
+        Delete "${old}"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro RetargetHiveDockShortcut path
+  !insertmacro IsHiveDockShortcut "${path}"
+  ${If} $0 = 1
+    !insertmacro SetShortcutTarget "${path}" "$INSTDIR\${MAINBINARYNAME}.exe"
+    !insertmacro SetLnkAppUserModelId "${path}"
+  ${EndIf}
+!macroend
+
+!macro MigrateLegacyShortcuts product
+  !if "${product}" != "${PRODUCTNAME}"
+    !insertmacro MigrateLegacyLink "$SMPROGRAMS\${product}.lnk" "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    !insertmacro MigrateLegacyLink "$DESKTOP\${product}.lnk" "$DESKTOP\${PRODUCTNAME}.lnk"
+  !else
+    !insertmacro RetargetHiveDockShortcut "$SMPROGRAMS\${product}.lnk"
+    !insertmacro RetargetHiveDockShortcut "$DESKTOP\${product}.lnk"
+  !endif
+!macroend
+
+!macro RemoveLegacyLink path
+  !insertmacro IsHiveDockShortcut "${path}"
+  ${If} $0 = 1
+    !insertmacro UnpinShortcut "${path}"
+    Delete "${path}"
+  ${EndIf}
+!macroend
+
+!macro RemoveLegacyShortcuts product
+  !if "${product}" != "${PRODUCTNAME}"
+    !insertmacro RemoveLegacyLink "$SMPROGRAMS\${product}.lnk"
+    !insertmacro RemoveLegacyLink "$DESKTOP\${product}.lnk"
+  !endif
+!macroend
+
+!macro RemoveLegacyRunValue product
+  ReadRegStr $0 HKCU "${RUNKEY}" "${product}"
+  ${If} $0 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+  ${OrIf} $0 == "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${OrIf} $0 == "$\"$INSTDIR\${LEGACY_BINARY}$\""
+  ${OrIf} $0 == "$INSTDIR\${LEGACY_BINARY}"
+    DeleteRegValue HKCU "${RUNKEY}" "${product}"
+  ${EndIf}
+!macroend
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -214,10 +332,8 @@ Function PageReinstall
     Goto compare_version
   wix_loop_done:
 
-  ; Check if there is an existing installation, if not, abort the reinstall page
-  ReadRegStr $R0 SHCTX "${UNINSTKEY}" ""
-  ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-  ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
+  ; HiveDock: the active NSIS registration may still be under a legacy product name.
+  ${IfThen} $PreviousNsisKey == "" ${|} Abort ${|}
 
   ; Compare this installar version with the existing installation
   ; and modify the messages presented to the user accordingly
@@ -226,14 +342,14 @@ Function PageReinstall
   ${If} $WixMode = 1
     ReadRegStr $R0 HKLM "$R6" "DisplayVersion"
   ${Else}
-    ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ReadRegStr $R0 SHCTX "$PreviousNsisKey" "DisplayVersion"
   ${EndIf}
   ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
 
-  ; Vibe Assistant: reinstalling the same version or upgrading overwrites in place and skips the
+  ; HiveDock: reinstalling the same version or upgrading overwrites in place and skips the
   ; "uninstall before installing" page. An in-place install keeps the autostart entry and shortcuts that a
   ; full uninstall would remove. Downgrades and migrating from a WiX install still show the page.
   ${If} $WixMode <> 1
@@ -361,11 +477,10 @@ Function PageLeaveReinstall
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
     ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+      StrCpy $R1 "$\"$PreviousNsisDir\uninstall.exe$\""
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
-      StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
+      StrCpy $R1 "$R1 _?=$PreviousNsisDir" ; append uninstall directory
       ExecWait '$R1' $0
     ${EndIf}
 
@@ -393,8 +508,8 @@ Function PageLeaveReinstall
   reinst_done:
 FunctionEnd
 
-; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+; 5. Choose install directory page (fresh installs only)
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipDirectoryOnUpgrade
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -523,21 +638,42 @@ Function .onInit
       StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
     !endif
 
-    Call RestorePreviousInstallLocation
+    !if "${INSTALLMODE}" != "both"
+      Call RestorePreviousInstallLocation
+    !endif
+  ${Else}
+    ; /D sets $INSTDIR before .onInit. Still detect a previous installation.
+    !if "${INSTALLMODE}" != "both"
+      Call FindPreviousNsisInstallation
+    !endif
   ${EndIf}
 
-
   !if "${INSTALLMODE}" == "both"
+    ; MultiUser calls RestorePreviousInstallLocation after selecting SHCTX.
     !insertmacro MULTIUSER_INIT
   !endif
 FunctionEnd
 
 
 Section EarlyChecks
-  ; Abort silent installer if downgrades is disabled
+  ; HiveDock: do not overwrite the registration after installing elsewhere via /D.
+  ${If} $PreviousNsisDir != ""
+    GetFullPathName $0 "$INSTDIR"
+    ${If} $0 != $PreviousNsisDir
+      MessageBox MB_ICONSTOP|MB_OK "An upgrade must reuse the existing installation directory: $PreviousNsisDir" /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+    StrCpy $INSTDIR $PreviousNsisDir
+  ${EndIf}
+
+  ; Silent installs skip PageReinstall, so compare the registered NSIS version here.
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
-    ; If downgrading
+  ${AndIf} $PreviousNsisKey != ""
+    ReadRegStr $0 SHCTX "$PreviousNsisKey" "DisplayVersion"
+    nsis_tauri_utils::SemverCompare "${VERSION}" $0
+    Pop $R0
     ${If} $R0 = -1
       System::Call 'kernel32::AttachConsole(i -1)i.r0'
       ${If} $0 <> 0
@@ -652,8 +788,10 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "${LEGACY_BINARY}" "${PRODUCTNAME}"
 
   ; Copy main executable
+  ClearErrors
   File "${MAINBINARYSRCPATH}"
 
   ; Copy resources
@@ -668,6 +806,11 @@ Section Install
   {{#each binaries}}
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
+
+  ${If} ${Errors}
+    SetErrorLevel 2
+    Abort "Could not copy the application files. The previous uninstall registration was kept."
+  ${EndIf}
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -684,24 +827,35 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
-  ; Create uninstaller
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-
-  ; Save $INSTDIR in registry for future installations
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
-
-  !if "${INSTALLMODE}" == "both"
-    ; Save install mode to be selected by default for the next installation such as updating
-    ; or when uninstalling
-    WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
-  !endif
-
   ; Remove old main binary if it doesn't match new main binary name
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ${If} $OldMainBinaryName != ""
+  ${If} $PreviousNsisKey != ""
+  ${AndIf} $PreviousNsisKey != "${UNINSTKEY}"
+    ReadRegStr $OldMainBinaryName SHCTX "$PreviousNsisKey" "MainBinaryName"
+    ${If} $OldMainBinaryName == ""
+      StrCpy $OldMainBinaryName "${LEGACY_BINARY}"
+    ${EndIf}
+  ${EndIf}
+  ; The legacy executable was replaced by a forwarding shim, not removed.
+  ${If} $PreviousNsisKey == "${UNINSTKEY}"
+  ${AndIf} $OldMainBinaryName != ""
   ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
+  ${AndIf} $OldMainBinaryName != "${LEGACY_BINARY}"
     Delete "$INSTDIR\$OldMainBinaryName"
   ${EndIf}
+
+  ; Create the uninstaller and write the replacement registration before retiring aliases.
+  ClearErrors
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${If} ${Errors}
+    SetErrorLevel 2
+    Abort "Could not write the HiveDock uninstaller. The previous uninstall registration was kept."
+  ${EndIf}
+
+  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
+  !if "${INSTALLMODE}" == "both"
+    WriteRegStr SHCTX "${UNINSTKEY}" $MultiUser.InstallMode 1
+  !endif
 
   ; Save current MAINBINARYNAME for future updates
   WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
@@ -715,6 +869,10 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
+  ${If} ${Errors}
+    SetErrorLevel 2
+    Abort "Could not register the HiveDock installation. The previous uninstall registration was kept."
+  ${EndIf}
 
   ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
   IntOp $0 $0 + ${ESTIMATEDSIZE}
@@ -726,6 +884,13 @@ Section Install
     WriteRegStr SHCTX "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
     WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
   !endif
+
+  ; HiveDock: preserve existing shortcuts on rebrand; don't create an autostart
+  ; value or change its name (Windows uses the name to remember enabled state).
+  ${If} $PreviousNsisDir != ""
+  ${AndIf} $NoShortcutMode <> 1
+    !insertmacro ForEachLegacyProduct MigrateLegacyShortcuts
+  ${EndIf}
 
   ; Create start menu shortcut
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
@@ -750,6 +915,12 @@ Section Install
 SectionEnd
 
 Function .onInstSuccess
+  ; HiveDock: remove only legacy entries still pointing at this installation.
+  ${If} $PreviousNsisDir != ""
+    !insertmacro RemoveLegacyRegistration "${LEGACY_INSTALLIDENTITY}"
+    !insertmacro ForEachLegacyProduct RemoveLegacyRegistration
+  ${EndIf}
+
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
@@ -789,6 +960,7 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro CheckIfAppIsRunning "${LEGACY_BINARY}" "${PRODUCTNAME}"
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
@@ -834,15 +1006,13 @@ Section Uninstall
 
     ; Remove start menu shortcut
     !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
-    !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $0
+    !insertmacro IsHiveDockShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
     ${If} $0 = 1
       !insertmacro UnpinShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
       Delete "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
       RMDir "$SMPROGRAMS\$AppStartMenuFolder"
     ${EndIf}
-    !insertmacro IsShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $0
+    !insertmacro IsHiveDockShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
     ${If} $0 = 1
       !insertmacro UnpinShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
       Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
@@ -855,6 +1025,7 @@ Section Uninstall
       !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ${EndIf}
+    !insertmacro ForEachLegacyProduct RemoveLegacyShortcuts
   ${EndIf}
 
   ; Remove registry information for add/remove programs
@@ -871,7 +1042,8 @@ Section Uninstall
   ; If it doesn't exist, it does nothing.
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    DeleteRegValue HKCU "${RUNKEY}" "${PRODUCTNAME}"
+    !insertmacro ForEachLegacyProduct RemoveLegacyRunValue
   ${EndIf}
 
   ; Delete app data if the checkbox is selected
@@ -888,8 +1060,14 @@ Section Uninstall
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
     SetShellVarContext current
-    RmDir /r "$APPDATA\${BUNDLEID}"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ; Preserve migrated profiles while the old name may still point to them.
+    ; Deleting the target alone would leave a dangling rollback alias.
+    ${IfNot} ${FileExists} "$APPDATA\${LEGACY_INSTALLIDENTITY}\."
+      RmDir /r "$APPDATA\${BUNDLEID}"
+    ${EndIf}
+    ${IfNot} ${FileExists} "$LOCALAPPDATA\${LEGACY_INSTALLIDENTITY}\."
+      RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ${EndIf}
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
@@ -903,10 +1081,88 @@ Section Uninstall
   ${EndIf}
 SectionEnd
 
+; HiveDock: take a registry key from the stack, return a verified directory or an empty string.
+Function ReadNsisInstallLocation
+  Exch $0
+  Push $1
+  Push $2
+
+  ReadRegStr $1 SHCTX "$0" "InstallLocation"
+  StrCpy $2 $1 1
+  ${If} $2 == '$\"'
+    StrCpy $2 $1 1 -1
+    ${If} $2 != '$\"'
+      Goto nsis_location_missing
+    ${EndIf}
+    StrCpy $1 $1 -1 1
+  ${EndIf}
+  ${If} $1 == ""
+    Goto nsis_location_missing
+  ${EndIf}
+
+  ; A Tauri NSIS record points to a quoted uninstaller without additional arguments.
+  ReadRegStr $2 SHCTX "$0" "UninstallString"
+  ${If} $2 != "$\"$1\uninstall.exe$\""
+    Goto nsis_location_missing
+  ${EndIf}
+  ; Reject relative paths rather than resolving them against the installer's working directory.
+  StrCpy $2 $1 2 1
+  ${If} $2 != ":\"
+    StrCpy $2 $1 2
+    ${If} $2 != "\\"
+      Goto nsis_location_missing
+    ${EndIf}
+  ${EndIf}
+  GetFullPathName $2 "$1"
+  ${If} $2 == ""
+    Goto nsis_location_missing
+  ${EndIf}
+  IfFileExists "$2\uninstall.exe" 0 nsis_location_missing
+  ${If} $0 == "${UNINSTKEY}"
+    IfFileExists "$2\${MAINBINARYNAME}.exe" 0 nsis_location_missing
+  ${Else}
+    ${IfNot} ${FileExists} "$2\${LEGACY_BINARY}"
+    ${AndIfNot} ${FileExists} "$2\${MAINBINARYNAME}.exe"
+      Goto nsis_location_missing
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $2
+  Goto nsis_location_done
+
+  nsis_location_missing:
+    StrCpy $0 ""
+  nsis_location_done:
+    Pop $2
+    Pop $1
+    Exch $0
+FunctionEnd
+
+Function FindPreviousNsisInstallation
+  StrCpy $PreviousNsisKey ""
+  StrCpy $PreviousNsisDir ""
+  !insertmacro ProbeNsisRegistration "${UNINSTKEY}"
+  !insertmacro ProbeLegacyNsisProduct "${LEGACY_INSTALLIDENTITY}"
+  !insertmacro ForEachLegacyProduct ProbeLegacyNsisProduct
+FunctionEnd
+
 Function RestorePreviousInstallLocation
-  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-  StrCmp $4 "" +2 0
-    StrCpy $INSTDIR $4
+  Call FindPreviousNsisInstallation
+  ${If} $PreviousNsisDir != ""
+    StrCpy $INSTDIR $PreviousNsisDir
+  ${Else}
+    ; Like the upstream template, remember the last path after a normal uninstall.
+    ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+    ${If} $4 != ""
+      StrCpy $INSTDIR $4
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function SkipDirectoryOnUpgrade
+  ${If} $PreviousNsisDir != ""
+  ${OrIf} $PassiveMode = 1
+    Abort
+  ${EndIf}
 FunctionEnd
 
 Function Skip

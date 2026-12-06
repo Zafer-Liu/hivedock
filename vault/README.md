@@ -1,6 +1,6 @@
 # Cloud Memory Vault 服务端
 
-Agent Manager 云端记忆库的独立同步服务（设计见 `../docs/16-cloud-memory-vault-design.md`）。Axum + SQLite 单文件部署，服务端只存 AES-256-GCM 密文，对 payload 零理解。
+HiveDock 云端记忆库的独立同步服务（设计见 `../docs/16-cloud-memory-vault-design.md`）。Axum + SQLite 单文件部署，服务端只存 AES-256-GCM 密文，对 payload 零理解。
 
 ## API
 

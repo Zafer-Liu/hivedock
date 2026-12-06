@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/mcp-launcher", "binaries/mcp-relay", "binaries/agent-manager"],
+    "resources": {
+      "installer/migrate-local-data.ps1": "migrate-local-data.ps1"
+    }
+  }
+}

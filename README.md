@@ -1,22 +1,23 @@
 <div align="center">
 
-<img src="./Logo/Banner.png" alt="智管-Vibe Assistant Banner" width="100%" />
+<img src="./Logo/Banner.png" alt="HiveDock — One shared brain & loadout for all your AI coding agents" width="100%" />
 
-# 智管-Vibe Assistant
+# HiveDock
 
-**One workspace for memory, Skills, and MCP.**
+**One shared brain & loadout for all your AI coding agents.**
+Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Kimi, Copilot, Gemini CLI & 10+ clients — locally, in one native desktop app.
 
-[![Version](https://img.shields.io/badge/Version-v1.1.0-blue.svg)](https://github.com/Zafer-Liu/Vibe_Assistant/releases)
+[![Version](https://img.shields.io/badge/Version-v1.3.1-blue.svg)](https://github.com/Zafer-Liu/hivedock/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/Zafer-Liu/Vibe_Assistant?style=flat-square)](https://github.com/Zafer-Liu/Vibe_Assistant/stargazers)
-[![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/Vibe_Assistant/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/Vibe_Assistant/actions)
+[![Stars](https://img.shields.io/github/stars/Zafer-Liu/hivedock?style=flat-square)](https://github.com/Zafer-Liu/hivedock/stargazers)
+[![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/hivedock/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/hivedock/actions)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](#install)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react)](https://react.dev)
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![Sponsor 88API](https://img.shields.io/badge/Sponsor-88API-FF6B35?style=flat-square&logo=OpenAI&logoColor=white)](https://88api.ai/sign-up?aff=VNNV)
 
-[✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
+[✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
 
 **[简体中文](./README_ZH.md)** | English
 
@@ -24,29 +25,14 @@
 
 ---
 
-<a id="sponsors"></a>
-
-## 💖 Sponsors
-
-Thanks to **[88API](https://88api.ai/sign-up?aff=VNNV)** for sponsoring this project! 88API is a one-stop multi-model API platform operated by a Hong Kong company, built for developers, creators, and AI app users. It exposes a unified interface to text, image, voice, and video models — covering AI programming, smart translation, content creation, dubbing, image generation, and video generation in common workflows. You can add and switch providers directly inside Vibe Assistant, with international payment methods, invoices, and enterprise-grade reliability. **[Sign up via this link](https://88api.ai/sign-up?aff=VNNV)** to get an exclusive bonus credit!
-
-<p align="center">
-  <a href="https://88api.ai/sign-up?aff=VNNV"><img src="frontend/public/88api-banner.jpg" alt="88API — One API for text, image, voice, video" width="600"></a>
-</p>
-
----
-
-
 ## ✨ Highlights
 
-**Vibe Assistant** is a local Tauri 2 + React 19 + Rust desktop workspace focused on:
+**HiveDock** is a local-first **Tauri 2 + React 19 + Rust** desktop dock built for developers running multiple AI coding agents side by side:
 
-- **Memory management**: capture and search conversations, maintain working memory and a long-term Profile, and inject context into connected clients.
-- **Skill management**: browse, publish, and deploy skills, review local differences, and reuse equipment profiles.
-- **MCP management**: manage services and client configurations, discover tools, and inspect calls and errors.
-- Supporting tools: token usage, ports, networking, environment variables, backups, and cloud memory sync; Chinese/English and light/dark themes.
-
-Process launching, embedded terminals and Web UIs, collaboration tasks, and proxy publishing have been removed. Existing clients such as Claude and Codex still use their memory, Skill, and MCP integrations. Saved memories, configurations, and historical output files are preserved.
+- **🧬 Shared Memory (L0 → L3)**: capture conversations across agents, distill retrievable facts, working memory, and a human-gated long-term Profile, and inject context back into every connected client via hooks and the built-in `hivedock-memory` MCP server.
+- **📚 Shared Skill Library**: scan, diff, publish, and equip `SKILL.md` skills across agents with content-hash drift detection, one-click rollback, and a curated marketplace.
+- **🔌 Unified MCP Center**: define MCP servers once, fan out native configs to 10+ clients, discover tools, and observe calls and errors locally without prompts ever leaving your machine.
+- **🧰 Developer Utilities**: real token usage analytics, port killer, live network & proxy speed tester, visual Windows environment variable editor, backups, and AES-256-GCM encrypted cloud memory sync. Chinese/English & light/dark Fluent UI.
 
 ---
 
@@ -59,6 +45,18 @@ Three systems, one goal: give every agent the same memory, skills, and tools wit
 | **🧬 Memory** | Injecting full history blows up context; injecting nothing loses continuity | [L0→L3 pipeline](#memory-deep-dive) |
 | **🔌 MCP** | Each agent wants its own config format; debugging calls across 10 clients is hell | [Unified management](#mcp-deep-dive) |
 | **📚 Skills** | Copying SKILL.md files between agents; version drift you can't see | [Shared library](#skill-deep-dive) |
+
+---
+
+<a id="sponsors"></a>
+
+## 💖 Sponsors
+
+Thanks to **[88API](https://88api.ai/sign-up?aff=VNNV)** for sponsoring this project! 88API is a one-stop multi-model API platform operated by a Hong Kong company, built for developers, creators, and AI app users. It exposes a unified interface to text, image, voice, and video models — covering AI programming, smart translation, content creation, dubbing, image generation, and video generation in common workflows. You can add and switch providers directly inside HiveDock, with international payment methods, invoices, and enterprise-grade reliability. **[Sign up via this link](https://88api.ai/sign-up?aff=VNNV)** to get an exclusive bonus credit!
+
+<p align="center">
+  <a href="https://88api.ai/sign-up?aff=VNNV"><img src="frontend/public/88api-banner.jpg" alt="88API — One API for text, image, voice, video" width="600"></a>
+</p>
 
 ---
 
@@ -95,7 +93,7 @@ A single catalog for MCP servers on your machine — manage them once, distribut
 
 ![How MCP flows: one config to ten clients](Images/animations/mcp-system.gif)
 
-One catalog defines your MCP servers; Vibe Assistant writes each client's native config format (Claude JSON, Codex TOML, dsh YAML, and seven others). A stdio relay sits between agent and server to observe call boundaries (server, tool, success, latency — never arguments or content) and reports to a local telemetry ledger. Config changes hot-reload into running clients without restarts.
+One catalog defines your MCP servers; HiveDock writes each client's native config format (Claude JSON, Codex TOML, dsh YAML, and seven others). A stdio relay sits between agent and server to observe call boundaries (server, tool, success, latency — never arguments or content) and reports to a local telemetry ledger. Config changes hot-reload into running clients without restarts.
 
 **Why it matters**: stop hand-editing ten config files; debug "which tool failed and when" across every agent in one place; your prompts and tool outputs never leave your machine.
 
@@ -212,13 +210,13 @@ The published L2 working memory and L3 Profile no longer depend on clicking butt
 | Channel | Mechanism | Best for |
 |---------|-----------|----------|
 | Hook injection | SessionStart injects L2 once; UserPromptSubmit injects L3 every turn (content-fingerprint gated — unchanged turns cost zero tokens) | Working context at start, durable preferences throughout |
-| Shared-memory MCP | Agents call `recall_memory` for semantic search on demand | Task-specific recall without bloating context |
+| Shared-memory MCP (`hivedock-memory`) | Agents call `recall_memory` for semantic search on demand | Task-specific recall without bloating context |
 
-**One-click setup**: install / uninstall the shared-memory MCP into **Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, DeepSeek Harness**, and manage capture/injection hooks for the four hook-capable Agents (Claude Code, Codex, Qoder, WorkBuddy). Per-device data directory overrides are supported.
+**One-click setup**: install / uninstall the shared-memory MCP into **Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, DeepSeek Harness**, and manage capture/injection hooks for the four hook-capable Agents (Claude Code, Codex, Qoder, WorkBuddy). Per-device data directory overrides are supported. Client bindings use the stable launcher; after a database schema upgrade, HiveDock retires memory sessions that cannot prove support for the new schema so clients reconnect to the published runtime. Same-schema sessions are left running.
 
 ### 🔗 DeepSeek Harness bridge plugin
 
-[dsh-vibe-assistant-bridge](https://github.com/Zafer-Liu/dsh-vibe-assistant-bridge) is the official bridge plugin that turns DeepSeek Harness into a first-class Vibe Assistant citizen — one bundle, six capabilities:
+[dsh-vibe-assistant-bridge](https://github.com/Zafer-Liu/dsh-vibe-assistant-bridge) is the official bridge plugin that turns DeepSeek Harness into a first-class HiveDock citizen — one bundle, six capabilities:
 
 | Capability | What it does |
 |------------|--------------|
@@ -229,7 +227,7 @@ The published L2 working memory and L3 Profile no longer depend on clicking butt
 | **Recall tools** | `recall_memory` / `get_user_profile` as native dsh tools |
 | **Skill tools** | `list_shared_skills` / `read_shared_skill` as native dsh tools |
 
-**Install**: click **一键接入** (one-click setup) in Vibe Assistant's MCP library, or in the dsh desktop app go to **Plugins → Add plugin** and paste `dsh-vibe-assistant-bridge`. Requires Vibe Assistant running locally (loopback HTTP on port 9420).
+**Install**: click **One-click setup** in HiveDock's MCP library, or in the dsh desktop app go to **Plugins → Add plugin** and paste `dsh-vibe-assistant-bridge`. Requires HiveDock running locally (loopback HTTP on port 9420). HiveDock also recognizes `dsh-hivedock-bridge`; one-click installation keeps the old package as the default until a compatible release of the new package is pinned.
 
 **Source & development**: [Zafer-Liu/dsh-vibe-assistant-bridge](https://github.com/Zafer-Liu/dsh-vibe-assistant-bridge) (MIT). Also discoverable in the community plugin directory via the `dsh-plugin` topic.
 
@@ -271,7 +269,7 @@ Sync published L2/L3 documents (with their source provenance), custom memories, 
 
 - **AES-256-GCM end-to-end encryption**: keys derived from your sync password, never stored; the server only ever sees ciphertext
 - CAS conflict detection, incremental pulls, tombstone deletions; local SQLite stays authoritative, offline sync failures never block injection
-- **Baidu Netdisk** is available alongside the self-hosted, WebDAV and S3 targets. In Settings → Cloud Memory Vault, select Baidu Netdisk, authorize it, paste the refresh token and choose **Deploy in one click**. Select a private tools folder for OpenList, then save settings. Authorize the same account on each device and sync them in turn using the same sync password. The encrypted file is `/VibeAssistant/agent-manager/vault.amv`.
+- **Baidu Netdisk** is available alongside the self-hosted, WebDAV and S3 targets. In Settings → Cloud Memory Vault, select Baidu Netdisk, authorize it, paste the refresh token and choose **Deploy in one click**. Select a private tools folder for OpenList, then save settings. Authorize the same account on each device and sync them in turn using the same sync password. Existing deployments keep `/VibeAssistant/agent-manager/vault.amv`. Unpaired devices also recognize an existing `/HiveDock/vault.amv` if it is the only vault found; when both files are present, sync stops instead of picking one. Creating new vaults at the HiveDock path and moving existing ones are not enabled until the live gateway cutover is verified.
 - Single-file self-hostable server, open source in [`vault/`](vault/README.md) — Docker / Railway / Orange Pi + Tailscale
 
 ---
@@ -282,7 +280,7 @@ Sync published L2/L3 documents (with their source provenance), custom memories, 
 
 ### Download a prebuilt package (recommended)
 
-Grab the latest from [Releases](https://github.com/Zafer-Liu/Vibe_Assistant/releases):
+Grab the latest from [Releases](https://github.com/Zafer-Liu/hivedock/releases):
 
 | Platform | Package |
 |----------|---------|
@@ -296,8 +294,8 @@ Grab the latest from [Releases](https://github.com/Zafer-Liu/Vibe_Assistant/rele
 **Prerequisites**: [Node.js](https://nodejs.org) ≥ 18, [Rust](https://rustup.rs) stable, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) (VS C++ Build Tools on Windows).
 
 ```bash
-git clone https://github.com/Zafer-Liu/Vibe_Assistant.git
-cd Vibe_Assistant
+git clone https://github.com/Zafer-Liu/hivedock.git
+cd hivedock
 
 # install dependencies
 npm install
@@ -356,14 +354,14 @@ Hit **Test Connection** — green means good.
 
 | Data | Windows | macOS / Linux |
 |------|---------|---------------|
-| Legacy runtime configs (preserved, unused) | `%APPDATA%\agent-manager\agents.json` | `~/Library/Application Support/agent-manager/` (macOS), `~/.local/share/agent-manager/` (Linux) |
-| LLM providers | `%APPDATA%\agent-manager\llm_config.json` | same directory |
-| Memory & telemetry DB | `%APPDATA%\agent-manager\telemetry.sqlite3` | same directory |
-| Agent source overrides | `%APPDATA%\agent-manager\agent_source_paths.json` | same directory |
-| Historical Caddyfile (unused) | `%APPDATA%\agent-manager\Caddyfile` | same directory |
+| Legacy runtime configs (preserved, unused) | `%APPDATA%\hivedock\agents.json` | `~/Library/Application Support/hivedock/` (macOS); `~/.local/share/hivedock/` for data and `~/.config/hivedock/` for config (Linux) |
+| LLM providers | `%APPDATA%\hivedock\llm_config.json` | data directory |
+| Memory & telemetry DB | `%APPDATA%\hivedock\telemetry.sqlite3` | config directory |
+| Agent source overrides | `%APPDATA%\hivedock\agent_source_paths.json` | config directory |
+| Historical Caddyfile (unused) | `%APPDATA%\hivedock\Caddyfile` | — |
 | Claude Desktop MCP config | `%APPDATA%\Claude\claude_desktop_config.json` | `~/Library/Application Support/Claude/claude_desktop_config.json` |
 
-The Settings page offers one-click **export / import** of a full config backup for migration and disaster recovery.
+These are the defaults for new installations. Upgrades keep reading an existing `agent-manager` data directory until it is moved; on Windows see [offline migration and upgrade checks](src-tauri/installer/README.md). The Settings page also offers **export / import** for backup and disaster recovery.
 
 ---
 
@@ -395,26 +393,13 @@ Standard endpoint: `POST http://127.0.0.1:<hook-port>/telemetry/events/{codex|wo
 
 ## 🗺️ What's New
 
-> **Current version `v1.1.0`**
+> **Current version `v1.3.1`**
 
-**v1.1.0**
+**Rebrand to HiveDock**
 
-- ✅ **Cloud vault sync** — WebDAV / S3-compatible storage join the built-in vault server for encrypted memory sync
-- ✅ **88API built-in provider** — sponsor entry bundled, model lists fetched automatically, no manual entry for new models
-- ✅ **Cancellable memory extraction** — pending extractions can be cancelled in the Pending Memories panel; failed sessions can still re-run
-- ✅ **Light theme by default** — fresh installs start in light mode; dark mode remains available in settings
-- ✅ **Feature-focus slimming** — process launcher, embedded terminal / Web UI, collaboration tasks, and agent publishing retired; memory, settings, and historical artifacts are fully preserved
+- ✅ **Project renamed to HiveDock** (`Zafer-Liu/hivedock`) — unified brand, new banner, desktop title, tray, updater, and `hivedock-memory` built-in MCP server name (automatic migration and backward compatibility with legacy `Vibe-Assistant-memory` / `agent-manager-memory` configs and existing local/cloud data paths)
 
-**v1.0.x**
-- ✅ **Project renamed to Vibe Assistant** (智管-Vibe Assistant) — display name, prompts, docs, and window title; protocol identifiers and data paths unchanged, so existing hooks, MCP installs, and local data keep working
-- ✅ **Environment Variables manager** — user/system scopes, PATH edited one entry per line, `REG_EXPAND_SZ` previews, protected critical variables
-- ✅ **Scheduled L2/L3 memory refresh** — configurable intervals (default L2 7 days / L3 30 days), model calls only when new memories exist, L3 auto-publish
-- ✅ **Network Manager** — live per-interface throughput, public-IP (direct + proxy egress) and dual-path bandwidth speed tests
-- ✅ **Skill Marketplace** — install curated skills from official OpenAI / Anthropic repositories into the shared Skill library
-- ✅ **Workflow feature removed** — the visual workflow builder, task board, and run history were retired to keep the app focused (see release notes for history)
-- ✅ **L1 extraction hardening** — truncated-JSON salvage, contract-drift tolerance, and model-output excerpts in error messages for diagnosable failures
-
-📖 [Full changelog](https://github.com/Zafer-Liu/Vibe_Assistant/releases)
+📖 [Full changelog](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
 
 ---
 
@@ -478,7 +463,7 @@ Click **More info → Run anyway** — the installer is not Microsoft code-signe
 <summary><b>macOS: "can't be opened because it is from an unidentified developer"?</b></summary>
 
 ```bash
-xattr -d com.apple.quarantine /Applications/智管-Vibe\ Assistant.app
+xattr -d com.apple.quarantine /Applications/HiveDock.app
 ```
 
 Or right-click the app → **Open** → **Open** again.
@@ -520,7 +505,7 @@ PRs and issues are welcome:
 4. Push (`git push origin feature/amazing-feature`)
 5. Open a **Pull Request**
 
-Bugs and ideas: [Issues](https://github.com/Zafer-Liu/Vibe_Assistant/issues). For a dev setup see [Build from source](#install).
+Bugs and ideas: [Issues](https://github.com/Zafer-Liu/hivedock/issues). For a dev setup see [Build from source](#install).
 
 ---
 
@@ -536,6 +521,6 @@ Bugs and ideas: [Issues](https://github.com/Zafer-Liu/Vibe_Assistant/issues). Fo
 
 ## ⭐ The Goal
 
-**Keep useful context, reusable skills, and connected tools in one workspace.**
+**One shared brain and loadout for every AI coding agent on your machine.**
 
 </div>
