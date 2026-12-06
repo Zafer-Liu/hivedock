@@ -34,6 +34,33 @@ fn interactive_query_waits_for_the_current_batch_then_keeps_priority() {
 }
 
 #[test]
+fn interactive_lease_retries_past_transient_sqlite_writer_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cache.sqlite3");
+    let conn = Connection::open(&path).unwrap();
+    initialize_cache(&conn).unwrap();
+    let config = local_config();
+    let query = BuildLease::new(&path, &config).unwrap();
+    let budget = RecallBudget::new(Duration::from_secs(2));
+
+    // Hold a SQLite writer lock longer than `interactive_sqlite_budget`'s 10ms
+    // busy_timeout so `acquire_interactive` must retry past SQLITE_BUSY.
+    let writer_path = path.clone();
+    let entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let entered_w = entered.clone();
+    let holder = std::thread::spawn(move || {
+        let w = Connection::open(&writer_path).unwrap();
+        w.execute_batch("BEGIN IMMEDIATE").unwrap();
+        entered_w.wait();
+        std::thread::sleep(Duration::from_millis(60));
+        w.execute_batch("ROLLBACK").unwrap();
+    });
+    entered.wait();
+    query.acquire_interactive(&budget).unwrap();
+    holder.join().unwrap();
+}
+
+#[test]
 fn interactive_lease_wait_respects_deadline_and_cancellation() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cache.sqlite3");

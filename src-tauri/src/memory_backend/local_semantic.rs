@@ -614,6 +614,25 @@ impl Drop for ForegroundRequest {
     }
 }
 
+enum ClaimError {
+    Busy(String),
+    Fatal(String),
+}
+
+impl ClaimError {
+    fn from_sqlite(error: rusqlite::Error) -> Self {
+        let is_busy = matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        );
+        if is_busy {
+            Self::Busy(error.to_string())
+        } else {
+            Self::Fatal(error.to_string())
+        }
+    }
+}
+
 // A separate connection owns a renewable lease, allowing cache batch writes
 // to use short transactions without holding SQLite locks across HTTP calls.
 struct BuildLease {
@@ -642,12 +661,23 @@ impl BuildLease {
     }
 
     fn try_claim_until(&self, foreground: bool, expires_at: i64, check: impl Fn() -> Result<(), String>) -> Result<bool, String> {
-        check()?;
+        match self.try_claim_until_inner(foreground, expires_at, check) {
+            Ok(claimed) => Ok(claimed),
+            Err(ClaimError::Busy(msg)) | Err(ClaimError::Fatal(msg)) => Err(msg),
+        }
+    }
+
+    fn try_claim_until_inner(&self, foreground: bool, expires_at: i64, check: impl Fn() -> Result<(), String>) -> Result<bool, ClaimError> {
+        check().map_err(ClaimError::Fatal)?;
         let now = chrono::Utc::now().timestamp();
-        // The intent check and lease claim are one SQLite statement. A
-        // background/manual builder cannot slip ahead of a registered search.
-        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        check()?;
+        // Acquire the WAL write lock upfront (`BEGIN IMMEDIATE`) so a deferred
+        // read-to-write upgrade never triggers an immediate SQLITE_BUSY_SNAPSHOT
+        // bypassing busy_timeout when another connection releases its lease.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        ).map_err(ClaimError::from_sqlite)?;
+        check().map_err(ClaimError::Fatal)?;
         // A foreground claim does not consult intent rows. This also permits
         // read-only interactive recall on caches predating that metadata table.
         let sql = if foreground {
@@ -664,25 +694,25 @@ impl BuildLease {
              WHERE build_leases_v1.expires_at < ?4"
         };
         let claimed = tx.execute(sql, params![self.route, self.owner, expires_at, now, foreground])
-            .map_err(|e| e.to_string())?;
+            .map_err(ClaimError::from_sqlite)?;
         if claimed == 0 {
             return Ok(false);
         }
         // Retain the original configuration-specific lock for older MCP/app
         // processes. Claim both rows atomically or roll back the endpoint row;
         // neither transaction survives into runtime startup or an HTTP call.
-        check()?;
+        check().map_err(ClaimError::Fatal)?;
         let legacy_claimed = tx.execute(
             "INSERT INTO build_leases_v1 (route, owner, expires_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(route) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
              WHERE build_leases_v1.expires_at < ?4",
             params![self.legacy_route, self.owner, expires_at, now],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(ClaimError::from_sqlite)?;
         if legacy_claimed == 0 {
             return Ok(false);
         }
-        check()?;
-        tx.commit().map_err(|e| e.to_string())?;
+        check().map_err(ClaimError::Fatal)?;
+        tx.commit().map_err(ClaimError::from_sqlite)?;
         Ok(true)
     }
 
@@ -695,8 +725,10 @@ impl BuildLease {
             // A crashed short query must not retain the indexing worker's
             // three-minute lease. Keep just the deadline plus clock rounding.
             let expires_at = chrono::Utc::now().timestamp() + remaining.as_secs() as i64 + 2;
-            if self.try_claim_until(true, expires_at, || interactive_sqlite_budget(&self.conn, budget))? {
-                return Ok(());
+            match self.try_claim_until_inner(true, expires_at, || interactive_sqlite_budget(&self.conn, budget)) {
+                Ok(true) => return Ok(()),
+                Ok(false) | Err(ClaimError::Busy(_)) => {}
+                Err(ClaimError::Fatal(error)) => return Err(error),
             }
             let remaining = budget.remaining()?;
             std::thread::sleep(remaining.min(Duration::from_millis(25)));
