@@ -6,6 +6,7 @@ import { useState, useCallback, useEffect, type ReactNode } from 'react'
 import { ThemeSettings } from '../components/ThemeSettings'
 import { WindowBehaviorSettings } from '../features/desktop/WindowBehaviorSettings'
 import { ProxySettings } from '../features/network/ProxySettings'
+import { StorageMaintenanceCard } from '../features/settings/StorageMaintenanceCard'
 import { LlmSettings } from './LlmSettings'
 import { SemanticSearchSettings } from '../features/memory/SemanticSearchSettings'
 import { ErrorRecovery } from '../components/ErrorRecovery'
@@ -141,6 +142,19 @@ export function Settings({ section, onOpenOnboarding }: {
         <BackupRestore />
         </Card>
       </SettingsSection>
+
+      <hr className="border-[var(--app-stroke)]" />
+
+      {/* History Detail Archival & Main DB Compaction */}
+      <SettingsSection
+        icon={<DatabaseBackup size={15} className="text-[var(--app-accent)]" />}
+        title={t('storageArchive.sectionTitle')}
+        desc={t('storageArchive.sectionHint')}
+      >
+        <Card>
+        <StorageMaintenanceCard />
+        </Card>
+      </SettingsSection>
       </>)}
       </div>
     </div>
@@ -208,7 +222,7 @@ function MemoryAutoRefreshSettings() {
   }
 
   if (!config && !error) {
-    return <div className="flex items-center gap-2 text-xs text-[var(--app-secondary)]"><Loader2 size={14} className="animate-spin" />{t('settings.mobileStatus.loading')}</div>
+    return <div className="flex items-center gap-2 text-xs text-[var(--app-secondary)]"><Loader2 size={14} className="animate-spin" />{t('common.loading')}</div>
   }
 
   return (
@@ -775,7 +789,7 @@ function BackupRestore() {
     try {
       const path = await save({
         title: t('backup.exportTitle'),
-        defaultPath: 'agent-manager-backup.zip',
+        defaultPath: 'hivedock-backup.zip',
         filters: [{ name: 'ZIP', extensions: ['zip'] }],
       })
       if (!path) {
