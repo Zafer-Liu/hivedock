@@ -13,7 +13,7 @@
     "rust:test": "node tools/build-mcp-launcher.mjs && cargo test --manifest-path src-tauri/Cargo.toml",
     "lint": "npm --prefix frontend run lint",
     "test:mcp": "node --test tools/test-mcp-configuration.mjs",
-    "test:dev": "node --test tools/test-prepare-dev.mjs",
+    "test:dev": "node --test tools/test-prepare-dev.mjs tools/test-build-mcp-launcher.mjs",
     "test:installer": "node --test tools/test-installer-config.mjs",
     "installer:assets": "node tools/generate-installer-assets.mjs",
     "test": "npm run test:dev && npm run test:mcp && npm run test:installer && npm run frontend:check && npm run rust:test",
@@ -22,8 +22,5 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "sharp": "^0.34.5"
-  },
-  "dependencies": {
-    "mermaid": "^12.1.0"
   }
 }

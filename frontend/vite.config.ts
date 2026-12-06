@@ -15,7 +15,6 @@ export default defineConfig({
           minSize: 20_000,
           maxSize: 400_000,
           groups: [
-            { name: 'inference', test: /node_modules[\\/](?:@huggingface|onnxruntime)/, entriesAware: true, priority: 20 },
             { name: 'app', test: /[\\/]frontend[\\/]src[\\/]/, entriesAware: true, priority: 5 },
           ],
         },
