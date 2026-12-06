@@ -265,23 +265,10 @@ impl IngestStore {
                     self.push_message(&session_id, &agent_id, source, "user", &prompt);
                 }
             }
-            // 工具轨迹属于同一段对话上下文。保留一个有大小上限的摘要，
-            // 但绝不在此处提取，统一等待会话 Stop。
+            // PostToolUse 仅刷新活跃会话时间戳，不将工具输入/输出正文塞入
+            // 记忆提取缓冲——L1 记忆提炼聚焦于用户对话与助手回复。
             "PostToolUse" => {
                 self.touch_session(&session_id, &agent_id, source);
-                let tool_name = parsed
-                    .get("tool_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool");
-                let input = value_excerpt(parsed.get("tool_input"), 2_000);
-                let output = value_excerpt(
-                    parsed
-                        .get("tool_response")
-                        .or_else(|| parsed.get("tool_output")),
-                    4_000,
-                );
-                let detail = format!("工具 {tool_name}\n输入：{input}\n结果：{output}");
-                self.push_message(&session_id, &agent_id, source, "tool", &detail);
             }
             // 会话结束 → 冲刷：批量提取记忆。
             "Stop" => {
@@ -899,15 +886,6 @@ fn truncate_text(text: &str, max_chars: usize) -> String {
     }
     let truncated = text.chars().take(max_chars).collect::<String>();
     format!("{truncated}\n[内容已截断]")
-}
-
-fn value_excerpt(value: Option<&Value>, max_chars: usize) -> String {
-    let text = value
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| value.and_then(|item| serde_json::to_string(item).ok()))
-        .unwrap_or_else(|| "（未提供）".into());
-    truncate_text(&text, max_chars)
 }
 
 /// Keep I/O error kinds so an expired path is distinct from a denied/corrupt read.

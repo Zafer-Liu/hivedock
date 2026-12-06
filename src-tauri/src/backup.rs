@@ -19,8 +19,9 @@ use crate::telemetry_store::TelemetryStore;
 const DB_FILENAME: &str = "telemetry.sqlite3";
 const SKILLS_DIR: &str = "shared-skills";
 const BACKUPS_DIR: &str = "memory-backups";
+const HISTORY_ARCHIVE_DIR: &str = crate::telemetry_store::history_archive::ARCHIVE_DIR_NAME;
 const MANIFEST_FILENAME: &str = "manifest.json";
-const ARCHIVE_VERSION: u32 = 1;
+const ARCHIVE_VERSION: u32 = 2;
 
 fn data_dir() -> Result<PathBuf, String> {
     crate::app_paths::data_root()
@@ -34,6 +35,7 @@ pub struct ExportManifest {
     tables: Vec<String>,
     skill_count: usize,
     backup_count: usize,
+    pub(crate) archive_shard_count: usize,
 }
 
 /// Recursively add a directory to a ZIP archive.
@@ -100,14 +102,31 @@ pub fn config_export(
     store: State<'_, TelemetryStore>,
 ) -> Result<ExportManifest, String> {
     let dir = data_dir()?;
-    let db_path = dir.join(DB_FILENAME);
+    export_bundle_from_dir(&dir, Path::new(&dest_path), store.inner())
+}
 
-    // Flush WAL into the main database file so the copy is consistent.
+pub(crate) fn export_bundle_from_dir(
+    dir: &Path,
+    dest_path: &Path,
+    store: &TelemetryStore,
+) -> Result<ExportManifest, String> {
+    let db_path = dir.join(DB_FILENAME);
+    let archive_path = dir.join(HISTORY_ARCHIVE_DIR);
+
+    // Flush WAL and verify referenced history archive shards before exporting
+    // so backups always contain a consistent, readable database + shard set.
     {
         let conn = store
             .conn
             .lock()
             .map_err(|_| "database lock poisoned".to_string())?;
+        let verify = crate::telemetry_store::history_archive::verify_shards_on(&conn, &archive_path)?;
+        if !verify.issues.is_empty() {
+            return Err(format!(
+                "历史归档分片完整性校验失败，已中止导出：{}",
+                verify.issues.join("; ")
+            ));
+        }
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(|e| e.to_string())?;
     }
@@ -129,9 +148,14 @@ pub fn config_export(
         zip.start_file(DB_FILENAME, options)
             .map_err(|e| e.to_string())?;
         let mut f = fs::File::open(&db_path).map_err(|e| e.to_string())?;
-        let mut buf = Vec::with_capacity(65536);
-        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        zip.write_all(&buf).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 65536];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            zip.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
 
         // Collect table names for the manifest.
         if let Ok(conn) = Connection::open(&db_path) {
@@ -155,7 +179,10 @@ pub fn config_export(
     let backups_path = dir.join(BACKUPS_DIR);
     let backup_count = add_dir_to_zip(&mut zip, &backups_path, BACKUPS_DIR)?;
 
-    // 4. Manifest
+    // 4. History archive shards directory (skip .tmp staging directory)
+    let archive_shard_count = add_archive_shards_to_zip(&mut zip, &archive_path)?;
+
+    // 5. Manifest
     let manifest = ExportManifest {
         version: ARCHIVE_VERSION,
         created_at: chrono::Utc::now().to_rfc3339(),
@@ -163,6 +190,7 @@ pub fn config_export(
         tables,
         skill_count,
         backup_count,
+        archive_shard_count,
     };
     zip.start_file(MANIFEST_FILENAME, options)
         .map_err(|e| e.to_string())?;
@@ -173,12 +201,50 @@ pub fn config_export(
     zip.finish().map_err(|e| e.to_string())?;
 
     // Move temp file to destination (handles cross-volume via copy fallback).
-    if fs::rename(tmp.path(), &dest_path).is_err() {
-        fs::copy(tmp.path(), &dest_path).map_err(|e| format!("failed to write output: {e}"))?;
+    if fs::rename(tmp.path(), dest_path).is_err() {
+        fs::copy(tmp.path(), dest_path).map_err(|e| format!("failed to write output: {e}"))?;
         let _ = fs::remove_file(tmp.path());
     }
 
     Ok(manifest)
+}
+
+fn add_archive_shards_to_zip<W: Write + std::io::Seek>(
+    zip: &mut ZipWriter<W>,
+    archive_root: &Path,
+) -> Result<usize, String> {
+    if !archive_root.exists() {
+        return Ok(0);
+    }
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    let mut count = 0usize;
+    for entry in walkdir(archive_root)? {
+        let rel = entry.strip_prefix(archive_root).map_err(|e| e.to_string())?;
+        let rel_norm = rel.to_string_lossy().replace('\\', "/");
+        if rel_norm == ".tmp" || rel_norm.starts_with(".tmp/") {
+            continue;
+        }
+        let zip_name = format!("{HISTORY_ARCHIVE_DIR}/{rel_norm}");
+        if entry.is_dir() {
+            zip.add_directory(&zip_name, options)
+                .map_err(|e| e.to_string())?;
+            continue;
+        }
+        zip.start_file(&zip_name, options)
+            .map_err(|e| e.to_string())?;
+        let mut f = fs::File::open(&entry).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 65536];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            zip.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
+        count += 1;
+    }
+    Ok(count)
 }
 
 #[derive(Serialize)]
@@ -186,6 +252,7 @@ pub struct ImportResult {
     pub tables_restored: usize,
     pub skills_restored: usize,
     pub backups_restored: usize,
+    pub archive_shards_restored: usize,
     pub app_restart_required: bool,
 }
 
@@ -195,50 +262,91 @@ pub fn config_import(
     store: State<'_, TelemetryStore>,
 ) -> Result<ImportResult, String> {
     let dir = data_dir()?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    import_bundle_into_dir(&dir, Path::new(&source_path), store.inner())
+}
+
+pub(crate) fn import_bundle_into_dir(
+    dir: &Path,
+    source_path: &Path,
+    store: &TelemetryStore,
+) -> Result<ImportResult, String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
 
     // Open the ZIP archive.
-    let file = fs::File::open(&source_path).map_err(|e| e.to_string())?;
+    let file = fs::File::open(source_path).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
 
-    // Extract the database to a temp file, then use SQLite Backup API to
-    // copy its contents into the live connection.
-    let mut tables_restored = 0usize;
-    if let Ok(mut entry) = archive.by_name(DB_FILENAME) {
-        let tmp = tempfile::NamedTempFile::new().map_err(|e| format!("temp file: {e}"))?;
-        let mut out = fs::File::create(tmp.path()).map_err(|e| e.to_string())?;
-        let mut buf = [0u8; 65536];
-        loop {
-            let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    // Stage archive shards first so we can verify every shard referenced by
+    // the imported database BEFORE touching live DB or live archive files.
+    let staging_archive = dir.join(format!(".{HISTORY_ARCHIVE_DIR}-staging-{}", uuid::Uuid::new_v4()));
+    let archive_shards_restored = match extract_dir(&mut archive, HISTORY_ARCHIVE_DIR, &staging_archive) {
+        Ok(count) => count,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging_archive);
+            return Err(error);
         }
-        drop(out);
+    };
 
-        // Open source connection to the extracted database.
-        let src_conn = Connection::open(tmp.path()).map_err(|e| e.to_string())?;
+    // Extract the database to a temp file, verify shard integrity against the
+    // staged archive root, then use SQLite Backup API to replace live DB contents.
+    let mut tables_restored = 0usize;
+    let db_result = (|| -> Result<(), String> {
+        if let Ok(mut entry) = archive.by_name(DB_FILENAME) {
+            let tmp = tempfile::NamedTempFile::new().map_err(|e| format!("temp file: {e}"))?;
+            let mut out = fs::File::create(tmp.path()).map_err(|e| e.to_string())?;
+            let mut buf = [0u8; 65536];
+            loop {
+                let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            }
+            drop(out);
 
-        // Count tables for reporting.
-        let count: i64 = src_conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        tables_restored = count as usize;
+            let src_conn = Connection::open(tmp.path()).map_err(|e| e.to_string())?;
+            // Verify archive shard integrity BEFORE mutating live DB or live shards.
+            let verify = crate::telemetry_store::history_archive::verify_shards_on(&src_conn, &staging_archive)?;
+            if !verify.issues.is_empty() {
+                return Err(format!(
+                    "备份中的历史归档分片完整性校验失败，已中止恢复：{}",
+                    verify.issues.join("; ")
+                ));
+            }
 
-        // Use SQLite Online Backup API to replace live DB contents.
-        let mut dst_conn = store
-            .conn
-            .lock()
-            .map_err(|_| "database lock poisoned".to_string())?;
-        let backup = backup::Backup::new(&src_conn, &mut *dst_conn).map_err(|e| e.to_string())?;
-        backup
-            .run_to_completion(100, std::time::Duration::from_millis(250), None)
-            .map_err(|e| e.to_string())?;
+            let count: i64 = src_conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            tables_restored = count as usize;
+
+            let mut dst_conn = store
+                .conn
+                .lock()
+                .map_err(|_| "database lock poisoned".to_string())?;
+            let backup = backup::Backup::new(&src_conn, &mut *dst_conn).map_err(|e| e.to_string())?;
+            backup
+                .run_to_completion(100, std::time::Duration::from_millis(250), None)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = db_result {
+        let _ = fs::remove_dir_all(&staging_archive);
+        return Err(error);
+    }
+
+    // Swap verified archive shards into place after DB restore succeeds.
+    let live_archive = dir.join(HISTORY_ARCHIVE_DIR);
+    if archive_shards_restored > 0 && staging_archive.exists() {
+        let old_archive = dir.join(format!(".{HISTORY_ARCHIVE_DIR}-old-{}", uuid::Uuid::new_v4()));
+        swap_archive_directory(&live_archive, &staging_archive, &old_archive)?;
+    } else {
+        let _ = fs::remove_dir_all(&staging_archive);
     }
 
     // Extract shared-skills/ and memory-backups/ directories.
@@ -249,13 +357,14 @@ pub fn config_import(
     // 同一个单写者聚合对象；轮换身份并让旧身份退休，避免互相覆盖。
     if tables_restored > 0 {
         store.invalidate_read_connections()?;
-        crate::cloud_sync::retire_cloud_device_identity(store.inner())?;
+        crate::cloud_sync::retire_cloud_device_identity(store)?;
     }
 
     Ok(ImportResult {
         tables_restored,
         skills_restored,
         backups_restored,
+        archive_shards_restored,
         app_restart_required: true,
     })
 }
@@ -319,4 +428,41 @@ fn extract_dir<R: Read + std::io::Seek>(
     }
 
     Ok(count)
+}
+
+fn swap_archive_directory(
+    live_archive: &Path,
+    staging_archive: &Path,
+    old_archive: &Path,
+) -> Result<(), String> {
+    swap_archive_directory_with(live_archive, staging_archive, old_archive, |from, to| {
+        fs::rename(from, to)
+    })
+}
+
+pub(crate) fn swap_archive_directory_with<F>(
+    live_archive: &Path,
+    staging_archive: &Path,
+    old_archive: &Path,
+    mut move_dir: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let had_live = live_archive.exists();
+    if had_live {
+        move_dir(live_archive, old_archive)
+            .map_err(|e| format!("切换历史归档目录失败：{e}"))?;
+    }
+    if let Err(error) = move_dir(staging_archive, live_archive) {
+        if had_live && old_archive.exists() && !live_archive.exists() {
+            let _ = fs::rename(old_archive, live_archive);
+        }
+        let _ = fs::remove_dir_all(staging_archive);
+        return Err(format!("写入历史归档目录失败：{error}"));
+    }
+    if had_live {
+        let _ = fs::remove_dir_all(old_archive);
+    }
+    Ok(())
 }

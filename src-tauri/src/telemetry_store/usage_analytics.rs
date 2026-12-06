@@ -564,11 +564,14 @@ impl TelemetryStore {
         session_id: &str,
     ) -> Option<TranscriptUsage> {
         let conn = self.conn.lock().ok()?;
-        let payload: String = conn.query_row(
-            "SELECT payload_json FROM agent_events WHERE source = ?1 AND session_id = ?2
+        let (event_key, hot_payload): (String, String) = conn.query_row(
+            "SELECT event_key, payload_json FROM agent_events WHERE source = ?1 AND session_id = ?2
                AND conversation_state != 'purged' ORDER BY id DESC LIMIT 1",
-            params![source, session_id], |row| row.get(0),
+            params![source, session_id], |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional().ok().flatten()?;
+        let payload = history_archive::resolve_hot_or_archived(
+            &conn, "agent_events", &event_key, "payload_json", Some(hot_payload),
+        ).ok().flatten()?;
         let input_tokens = estimate_transcript_tokens(&payload).max(1);
         Some(TranscriptUsage {
             input_tokens,

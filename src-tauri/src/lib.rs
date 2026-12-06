@@ -214,6 +214,8 @@ pub fn run() {
             cloud_sync::start_cloud_sync_scheduler(_app.handle().clone());
             // 向量索引定时增量构建：新整理的记忆无需等检索即可被语义命中。
             memory_backend::start_embedding_auto_build_scheduler(_app.handle().clone());
+            // 历史明细低优先后台归档：默认关闭，仅在用户显式开启后按间隔限流执行（从不自动 VACUUM）。
+            telemetry_store::history_archive::start_history_archive_scheduler(_app.handle().clone());
 
             Ok(())
         })
@@ -335,6 +337,14 @@ pub fn run() {
             telemetry_usage_calendar,
             telemetry_store::usage_pricing::telemetry_usage_pricing_get,
             telemetry_store::usage_pricing::telemetry_usage_pricing_set,
+            telemetry_store::history_archive::telemetry_history_archive_preview,
+            telemetry_store::history_archive::telemetry_history_archive_run,
+            telemetry_store::history_archive::telemetry_history_archive_restore,
+            telemetry_store::history_archive::telemetry_history_archive_verify,
+            telemetry_store::history_archive::telemetry_history_archive_reconcile_orphans,
+            telemetry_store::history_archive::telemetry_database_compact,
+            telemetry_store::history_archive::scheduler::telemetry_history_archive_schedule_get,
+            telemetry_store::history_archive::scheduler::telemetry_history_archive_schedule_set,
             memory_mcp_access_logs,
             telemetry_refresh_mcp_calls,
             telemetry_mcp_stats,

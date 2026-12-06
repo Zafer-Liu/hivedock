@@ -74,7 +74,7 @@ impl TelemetryStore {
             .prepare(
                 "SELECT ledger.id, ledger.occurred_at, COALESCE(ledger.client_name, ledger.session_id, ''),
                         ledger.tool_name, COALESCE(access.summary, ledger.error_reason, ledger.status),
-                        access.detail, ledger.status = 'success'
+                        access.detail, ledger.status = 'success', ledger.access_log_id
                  FROM activity_ledger ledger
                  LEFT JOIN mcp_access_logs access ON access.id = ledger.access_log_id
                  WHERE ledger.domain = 'hook' AND access.id IS NOT NULL
@@ -84,21 +84,47 @@ impl TelemetryStore {
                  ORDER BY ledger.id DESC LIMIT ?1",
             )
             .map_err(|e| e.to_string())?;
-        let rows = statement
+        let raw_rows: Vec<(McpAccessLog, Option<i64>)> = statement
             .query_map([limit.min(100)], |row| {
-                Ok(McpAccessLog {
-                    id: row.get(0)?,
-                    occurred_at: row.get(1)?,
-                    client_name: row.get(2)?,
-                    tool_name: row.get(3)?,
-                    summary: row.get(4)?,
-                    detail: row.get(5)?,
-                    success: row.get::<_, i64>(6)? != 0,
-                })
+                Ok((
+                    McpAccessLog {
+                        id: row.get(0)?,
+                        occurred_at: row.get(1)?,
+                        client_name: row.get(2)?,
+                        tool_name: row.get(3)?,
+                        summary: row.get(4)?,
+                        detail: row.get(5)?,
+                        success: row.get::<_, i64>(6)? != 0,
+                    },
+                    row.get::<_, Option<i64>>(7)?,
+                ))
             })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+        let archive_table_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_archive_refs')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        let mut logs = Vec::with_capacity(raw_rows.len());
+        for (mut log, access_log_id) in raw_rows {
+            if log.detail.is_none() && archive_table_exists {
+                if let Some(access_id) = access_log_id {
+                    log.detail = history_archive::resolve_hot_or_archived(
+                        &conn,
+                        "mcp_access_logs",
+                        &access_id.to_string(),
+                        "detail",
+                        None,
+                    )?;
+                }
+            }
+            logs.push(log);
+        }
+        Ok(logs)
     }
 
     /// Return the newest shared-memory MCP handshake and tool-call evidence per

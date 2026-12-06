@@ -137,6 +137,25 @@ impl TelemetryStore {
         read(guard.as_mut().ok_or("analytics connection unavailable")?)
     }
 
+    /// Non-blocking foreground activity probe used by low-priority background
+    /// maintenance (e.g. history archival) so it yields immediately whenever a
+    /// writer, UI reader, or analytics query holds a connection lock.
+    pub(crate) fn is_foreground_busy(&self) -> bool {
+        if self.conn.try_lock().is_err() {
+            return true;
+        }
+        let pool = &self.read_connections;
+        if pool.analytics.try_lock().is_err() {
+            return true;
+        }
+        for slot in &pool.readers {
+            if slot.try_lock().is_err() {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Backup restore can replace a database with the same revision counter.
     /// Drop reader snapshots explicitly instead of trusting counter equality.
     pub(crate) fn invalidate_read_connections(&self) -> Result<(), String> {

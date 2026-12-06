@@ -535,7 +535,7 @@ mod tests {
 }
 
 /// Increment whenever a durable table, column, trigger or data migration changes.
-pub(super) const SCHEMA_VERSION: i64 = 10;
+pub(super) const SCHEMA_VERSION: i64 = 11;
 
 pub(crate) const fn supported_schema_version() -> i64 {
     SCHEMA_VERSION
@@ -600,6 +600,9 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
         }
         if current < 10 {
             super::memory_queries::initialize_browse(&conn)?;
+        }
+        if current < 11 {
+            super::history_archive::initialize(&conn)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|error| error.to_string())?;
         conn.execute_batch("COMMIT").map_err(|error| error.to_string())

@@ -50,6 +50,7 @@ mod mcp_telemetry;
 mod memory_store;
 mod usage_analytics;
 mod conversation_purge;
+pub(crate) mod history_archive;
 mod domain_merge;
 mod cloud_usage;
 pub(crate) mod usage_pricing;
@@ -108,6 +109,44 @@ fn memory_domain_content_hash(memory: &str, memory_type: &str, durability: &str)
     let payload = serde_json::to_vec(&(memory, memory_type, durability))
         .expect("memory classification input serializes");
     hex(&Sha256::digest(&payload))
+}
+
+/// Compact metadata envelope persisted for `PostToolUse` hook receipts.
+/// Preserves locator, deduplication, and lightweight usage/tool metadata while
+/// dropping bulky `tool_input` / `tool_response` blobs (which otherwise account
+/// for ~89% of SQLite growth and are not used for L1 memory extraction).
+fn compact_post_tool_use_payload(payload: &Value, raw_bytes: usize) -> String {
+    let mut out = serde_json::Map::new();
+    out.insert("__hivedock_compacted__".into(), Value::Bool(true));
+    out.insert("raw_bytes".into(), Value::from(raw_bytes as u64));
+    if let Some(map) = payload.as_object() {
+        for key in [
+            "hook_event_name",
+            "event",
+            "type",
+            "session_id",
+            "conversation_id",
+            "thread_id",
+            "cwd",
+            "project_path",
+            "workspace_path",
+            "transcript_path",
+            "tool_name",
+            "tool_use_id",
+            "timestamp",
+            "occurred_at",
+            "time",
+            "model",
+        ] {
+            if let Some(value) = map.get(key).filter(|v| v.is_string()) {
+                out.insert(key.into(), value.clone());
+            }
+        }
+        if let Some(usage) = map.get("usage").filter(|v| v.is_object()) {
+            out.insert("usage".into(), usage.clone());
+        }
+    }
+    Value::Object(out).to_string()
 }
 
 fn insert_memory_domain_assignments(
@@ -291,8 +330,14 @@ impl TelemetryStore {
         };
 
         let insert = |conn: &Connection, purged: bool| -> Result<(), String> {
-            let metadata = purged.then(|| conversation_purge::receipt_metadata(payload));
-            let body = metadata.as_deref().unwrap_or(&serialized);
+            let compacted = if purged {
+                Some(conversation_purge::receipt_metadata(payload))
+            } else if event_type == "PostToolUse" {
+                Some(compact_post_tool_use_payload(payload, serialized.len()))
+            } else {
+                None
+            };
+            let body = compacted.as_deref().unwrap_or(&serialized);
             conn.execute(
                 "INSERT OR IGNORE INTO agent_events
                  (event_key, source, session_id, project_path, event_type, occurred_at, token_source, input_tokens, output_tokens, cached_tokens, payload_json, conversation_state)

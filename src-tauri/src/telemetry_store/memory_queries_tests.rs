@@ -551,7 +551,7 @@ fn v9_on_disk_wal_upgrade_preserves_multi_page_inventory_and_uses_browse_index()
     let started = Instant::now();
     let conn = schema::initialize_database(Connection::open(&path).unwrap()).unwrap();
     let upgrade_ms = started.elapsed().as_millis();
-    assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 10);
+    assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), schema::SCHEMA_VERSION);
     assert_eq!(conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0)).unwrap().to_lowercase(), "wal");
     assert_eq!(data_revision(&conn, "memory_domain_links").unwrap(), 0);
 
@@ -603,6 +603,6 @@ fn v9_on_disk_wal_upgrade_preserves_multi_page_inventory_and_uses_browse_index()
     let reopen_started = Instant::now();
     let reopened = schema::initialize_database(Connection::open(&path).unwrap()).unwrap();
     let reopen_ms = reopen_started.elapsed().as_millis();
-    assert_eq!(reopened.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 10);
+    assert_eq!(reopened.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), schema::SCHEMA_VERSION);
     eprintln!("[isolated-v9-to-v10] upgrade_ms={upgrade_ms} reopen_ms={reopen_ms} plan={plan:?}");
 }
