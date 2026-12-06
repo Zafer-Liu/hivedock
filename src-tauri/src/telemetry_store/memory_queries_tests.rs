@@ -1,4 +1,5 @@
 use super::*;
+use rusqlite::params;
 
 fn test_connection() -> Connection {
     super::super::schema::initialize_database(Connection::open_in_memory().unwrap()).unwrap()
@@ -19,6 +20,18 @@ fn insert_memory(conn: &Connection, id: &str, user_defined: bool, updated_at: &s
          VALUES (?1, ?1, 0, '测试 memory', 'fact', 'long_term', 'test', 'session', ?2, ?3, ?3, ?3)",
         params![id, i64::from(user_defined), updated_at],
     ).unwrap();
+}
+
+fn link_memory(conn: &Connection, memory: &str, domain: &str, source: &str, weight: f64) {
+    conn.execute(
+        "INSERT INTO local_memory_domains (memory_id, domain_id, source, weight, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, '2026-01-01', '2026-01-01')",
+        params![memory, domain, source, weight],
+    ).unwrap();
+}
+
+fn item_ids(items: &[LocalMemory]) -> Vec<&str> {
+    items.iter().map(|item| item.id.as_str()).collect()
 }
 
 fn insert_importance(
@@ -225,6 +238,219 @@ fn inventory_revision_triggers_track_visible_changes_and_initialize_is_idempoten
 }
 
 #[test]
+fn browse_limits_rows_and_links_to_the_exact_domain_and_page() {
+    let conn = test_connection();
+    for (id, user_defined, updated_at) in [
+        ("user", true, "2025-01-01"), ("a", false, "2026-01-01"), ("b", false, "2026-01-01"),
+        ("untagged", false, "2026-02-01"), ("study-only", false, "2026-03-01"),
+    ] {
+        insert_memory(&conn, id, user_defined, updated_at);
+    }
+    for (id, domain, source, weight) in [
+        ("user", "work", "auto", 0.2), ("user", "work", "manual", 0.9),
+        ("user", "study", "manual", 0.8), ("user", "life", "auto", 0.8),
+        ("a", "work", "manual", 0.7), ("b", "work", "manual", 0.6), ("study-only", "study", "auto", 1.0),
+    ] {
+        link_memory(&conn, id, domain, source, weight);
+    }
+    // The old inventory showed registered topics even when disabled for routing.
+    // Historical links whose catalog entry is missing must never become visible.
+    conn.execute_batch("UPDATE memory_domains SET enabled = 0 WHERE id = 'study'; PRAGMA foreign_keys = OFF;").unwrap();
+    link_memory(&conn, "b", "missing", "manual", 1.0);
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    conn.execute("UPDATE app_data_revisions SET revision = 9007199254740993 WHERE domain = 'memory_domain_links'", []).unwrap();
+
+    let first = local_memory_browse_page_on(&conn, "work", None, Some(2)).unwrap();
+    assert_eq!(item_ids(&first.items), ["user", "b"]);
+    assert_eq!(serde_json::to_value(&first.links).unwrap(), serde_json::json!({"user": ["work", "life", "study"], "b": ["work"]}));
+    let encoded = serde_json::to_value(first.next_cursor.unwrap()).unwrap();
+    assert_eq!(encoded["links_revision"].as_str(), Some("9007199254740993"));
+    assert!(encoded["position"]["revision"].is_string());
+    let cursor: MemoryBrowseCursor = serde_json::from_value(encoded).unwrap();
+    let second = local_memory_browse_page_on(&conn, "work", Some(&cursor), Some(2)).unwrap();
+    assert_eq!(item_ids(&second.items), ["a"]);
+    assert_eq!(serde_json::to_value(second.links).unwrap(), serde_json::json!({"a": ["work"]}));
+    assert!(second.next_cursor.is_none());
+
+    let all = local_memory_browse_page_on(&conn, "all", None, Some(5)).unwrap();
+    let legacy = local_memory_page_on(&conn, None, Some(5)).unwrap();
+    assert_eq!(serde_json::to_value(all.items).unwrap(), serde_json::to_value(legacy.items).unwrap());
+    assert!(all.next_cursor.is_none());
+    assert!(!all.links.contains_key("untagged"));
+    let study = local_memory_browse_page_on(&conn, "study", None, None).unwrap();
+    assert_eq!(item_ids(&study.items), ["user", "study-only"]);
+    for domain in ["missing", "WORK", " work", "", "ALL", "unclassified"] {
+        let empty = local_memory_browse_page_on(&conn, domain, None, None).unwrap();
+        assert!(empty.items.is_empty() && empty.links.is_empty() && empty.next_cursor.is_none(), "{domain:?}");
+        assert_eq!(memory_stats_on(&conn, browse_domain(domain)).unwrap().total, 0);
+    }
+    for limit in [0, MEMORY_PAGE_LIMIT + 1] {
+        assert!(local_memory_browse_page_on(&conn, "work", None, Some(limit)).is_err());
+    }
+    conn.execute("INSERT INTO memory_domains (id, name, kind, created_at, updated_at)
+                  VALUES ('missing', 'Restored topic', 'custom', 'now', 'now')", []).unwrap();
+    let resumed = local_memory_browse_page_on(&conn, "work", Some(&cursor), Some(2));
+    assert!(resumed.err().unwrap().starts_with(MEMORY_INVENTORY_CHANGED_PREFIX));
+    let restored = local_memory_browse_page_on(&conn, "missing", None, None).unwrap();
+    assert_eq!(item_ids(&restored.items), ["b"]);
+}
+
+#[test]
+fn browse_cursors_reject_different_domains_and_committed_inventory_or_link_changes() {
+    let conn = test_connection();
+    for id in ["a", "b", "c", "d"] {
+        insert_memory(&conn, id, false, "2026-01-01");
+        link_memory(&conn, id, "work", "manual", 0.8);
+    }
+    let first = local_memory_browse_page_on(&conn, "work", None, Some(1)).unwrap();
+    for other in ["all", "study", "WORK"] {
+        let error = local_memory_browse_page_on(&conn, other, first.next_cursor.as_ref(), Some(1)).err().unwrap();
+        assert!(error.starts_with(MEMORY_INVENTORY_CHANGED_PREFIX));
+    }
+    for (mutation, changes_inventory) in [
+        ("INSERT INTO local_memory_domains VALUES ('a', 'life', 0.5, 'auto', 'now', 'now')", false),
+        ("UPDATE local_memory_domains SET weight = 0.9 WHERE memory_id = 'a' AND domain_id = 'life'", false),
+        ("UPDATE local_memory_domains SET domain_id = 'study' WHERE memory_id = 'a' AND domain_id = 'life'", false),
+        ("DELETE FROM local_memory_domains WHERE memory_id = 'a' AND domain_id = 'study'", false),
+        ("UPDATE local_memory_items SET memory = 'edited' WHERE id = 'b'", true),
+        ("DELETE FROM local_memory_items WHERE id = 'a'", true),
+    ] {
+        let scoped = local_memory_browse_page_on(&conn, "work", None, Some(1)).unwrap().next_cursor.unwrap();
+        let all = local_memory_browse_page_on(&conn, "all", None, Some(1)).unwrap().next_cursor.unwrap();
+        let legacy = local_memory_page_on(&conn, None, Some(1)).unwrap().next_cursor.unwrap();
+        assert_eq!(conn.execute(mutation, []).unwrap(), 1);
+        for (domain, cursor) in [("work", &scoped), ("all", &all)] {
+            let error = local_memory_browse_page_on(&conn, domain, Some(cursor), Some(1)).err().unwrap();
+            assert!(error.starts_with(MEMORY_INVENTORY_CHANGED_PREFIX), "{mutation}: {error}");
+            assert!(conn.is_autocommit());
+        }
+        assert_eq!(local_memory_page_on(&conn, Some(&legacy), Some(1)).is_err(), changes_inventory, "{mutation}");
+    }
+    let current = local_memory_browse_page_on(&conn, "work", None, Some(1)).unwrap().next_cursor.unwrap();
+    conn.execute_batch("BEGIN; DELETE FROM local_memory_domains; ROLLBACK;").unwrap();
+    assert!(local_memory_browse_page_on(&conn, "work", Some(&current), Some(1)).is_ok());
+}
+
+#[test]
+fn browse_stats_preserve_global_inventory_and_literal_domain_durability() {
+    let conn = test_connection();
+    for (id, user_defined, kind, durability, domain) in [
+        ("local-user-l2:one", true, "Profile", "SESSION", Some("work")),
+        ("mirror", false, "preference_candidate", "short_term", Some("work")),
+        ("constraint", false, "CoNsTrAiNt", "LONG_TERM", Some("work")),
+        ("untagged", false, "conversation", "session", None),
+        ("pref", false, "preference", "long_term", Some("study")),
+        ("other", false, "decision", "unknown", Some("work")),
+    ] {
+        insert_memory(&conn, id, user_defined, "2026-01-01");
+        conn.execute("UPDATE local_memory_items SET memory_type = ?2, durability = ?3 WHERE id = ?1", params![id, kind, durability]).unwrap();
+        if let Some(domain) = domain { link_memory(&conn, id, domain, "auto", 0.7); }
+    }
+    conn.execute("UPDATE local_memory_items SET origin_device = 'peer' WHERE id = 'mirror'", []).unwrap();
+    link_memory(&conn, "mirror", "work", "backfill", 0.9);
+    let counts = |stats: LocalMemoryStats| [stats.total, stats.facts, stats.preferences, stats.session_only, stats.short_term, stats.long_term];
+    let all = memory_stats_on(&conn, browse_domain("all")).unwrap();
+    assert_eq!(counts(all.clone()), [6, 3, 3, 2, 1, 2]);
+    assert_eq!(counts(memory_stats_on(&conn, browse_domain("work")).unwrap()), [4, 2, 2, 0, 1, 0]);
+    assert_eq!(counts(memory_stats_on(&conn, browse_domain("absent")).unwrap()), [0; 6]);
+    let store = TelemetryStore::from_connection(conn);
+    assert_eq!(all.total as usize, store.all_l1_memories_for_consolidation().unwrap().len());
+    assert_eq!(counts(all), counts(store.local_l1_memory_stats().unwrap()));
+}
+
+#[test]
+fn v9_upgrade_preserves_rows_and_legacy_cursors_and_starts_tracking_links() {
+    use super::super::schema;
+
+    let conn = test_connection();
+    for id in ["a", "b", "c"] {
+        insert_memory(&conn, id, false, "2026-01-01");
+        link_memory(&conn, id, "work", "manual", 0.8);
+    }
+    let legacy = local_memory_page_on(&conn, None, Some(1)).unwrap().next_cursor.unwrap();
+    conn.execute_batch(
+        "DROP INDEX idx_memory_browse_domain_members;
+         DROP TRIGGER revision_browse_local_memory_domains_insert;
+         DROP TRIGGER revision_browse_local_memory_domains_update;
+         DROP TRIGGER revision_browse_local_memory_domains_delete;
+         DROP TRIGGER revision_browse_memory_domains_insert;
+         DROP TRIGGER revision_browse_memory_domains_update;
+         DROP TRIGGER revision_browse_memory_domains_delete;
+         DELETE FROM app_data_revisions WHERE domain = 'memory_domain_links';
+         PRAGMA user_version = 9;",
+    ).unwrap();
+    let conn = schema::initialize_database(conn).unwrap();
+    assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), schema::SCHEMA_VERSION);
+    assert_eq!(data_revision(&conn, "memory_domain_links").unwrap(), 0);
+    let first = local_memory_browse_page_on(&conn, "work", None, Some(1)).unwrap();
+    assert_eq!(item_ids(&first.items), ["c"]);
+    assert_eq!(serde_json::to_value(first.links).unwrap(), serde_json::json!({"c": ["work"]}));
+    link_memory(&conn, "a", "study", "auto", 0.5);
+    let conn = schema::initialize_database(conn).unwrap();
+    assert_eq!(data_revision(&conn, "memory_domain_links").unwrap(), 1);
+    let stale = local_memory_browse_page_on(&conn, "work", first.next_cursor.as_ref(), Some(1)).err().unwrap();
+    assert!(stale.starts_with(MEMORY_INVENTORY_CHANGED_PREFIX));
+    let next = local_memory_page_on(&conn, Some(&legacy), Some(2)).unwrap();
+    assert_eq!(item_ids(&next.items), ["b", "a"]);
+    assert!(next.next_cursor.is_none());
+}
+
+#[test]
+fn user_items_return_every_custom_row_in_inventory_order() {
+    let conn = test_connection();
+    assert!(local_memory_user_items_on(&conn).unwrap().is_empty());
+    for index in 0..503 {
+        insert_memory(&conn, &format!("local-user-l2:{index:04}"), true, "2026-01-01");
+    }
+    insert_memory(&conn, "local-user:legacy", true, "2026-02-01");
+    insert_memory(&conn, "automatic", false, "2026-03-01");
+    conn.execute("UPDATE local_memory_items SET event_time = NULL WHERE id = 'local-user:legacy'", []).unwrap();
+    let items = local_memory_user_items_on(&conn).unwrap();
+    assert_eq!(items.len(), 504);
+    assert!(items.iter().all(|item| item.user_defined));
+    assert_eq!(item_ids(&items[..2]), ["local-user:legacy", "local-user-l2:0502"]);
+    assert_eq!(items.last().unwrap().id, "local-user-l2:0000");
+    assert_eq!(items[0].event_time, None);
+    let first = local_memory_page_on(&conn, None, None).unwrap();
+    let last = local_memory_page_on(&conn, Some(&first.next_cursor.unwrap()), None).unwrap();
+    assert!(last.next_cursor.is_none());
+    assert_eq!(memory_stats_on(&conn, None).unwrap().total as usize, first.items.len() + last.items.len());
+    assert_eq!(serde_json::to_value(&items[0]).unwrap(), serde_json::to_value(&first.items[0]).unwrap());
+}
+
+#[test]
+fn browse_wal_readers_observe_only_committed_items_and_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("browse.sqlite3");
+    let conn = super::super::schema::initialize_database(Connection::open(&path).unwrap()).unwrap();
+    for (id, user_defined) in [("a", false), ("b", true)] {
+        insert_memory(&conn, id, user_defined, "2026-01-01");
+        link_memory(&conn, id, "work", "manual", 1.0);
+    }
+    let store = TelemetryStore::from_connection(conn);
+    let mut writer = Connection::open(&path).unwrap();
+    let tx = writer.transaction().unwrap();
+    tx.execute("UPDATE local_memory_items SET user_defined = 0 WHERE id = 'b'", []).unwrap();
+    tx.execute("UPDATE local_memory_domains SET domain_id = 'study' WHERE memory_id = 'b'", []).unwrap();
+    let cursor = store.with_read_connection(|reader| {
+        let page = local_memory_browse_page_on(reader, "work", None, Some(1))?;
+        assert_eq!(item_ids(&page.items), ["b"]);
+        assert_eq!(serde_json::to_value(page.links).unwrap(), serde_json::json!({"b": ["work"]}));
+        assert_eq!(memory_stats_on(reader, Some("work"))?.total, 2);
+        assert_eq!(item_ids(&local_memory_user_items_on(reader)?), ["b"]);
+        Ok(page.next_cursor.unwrap())
+    }).unwrap();
+    tx.commit().unwrap();
+    store.with_read_connection(|reader| {
+        let error = local_memory_browse_page_on(reader, "work", Some(&cursor), Some(1)).err().unwrap();
+        assert!(error.starts_with(MEMORY_INVENTORY_CHANGED_PREFIX));
+        assert_eq!(memory_stats_on(reader, Some("work"))?.total, 1);
+        assert!(local_memory_user_items_on(reader)?.is_empty());
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn importance_batches_preserve_input_order_duplicates_pins_and_recall_totals() {
     let conn = test_connection();
     let count = IMPORTANCE_BATCH_LIMIT * 2 + 7;
@@ -279,4 +505,104 @@ fn importance_pin_precedence_keeps_local_ties_and_ignores_missing_timestamps() {
     assert_eq!(records[2].pinned_updated_at, None);
     assert_eq!(records[3].pinned_updated_at.as_deref(), Some("2026-01-03"));
     assert_eq!(records[4].pinned_updated_at.as_deref(), Some("2026-01-03"));
+}
+
+#[test]
+fn v9_on_disk_wal_upgrade_preserves_multi_page_inventory_and_uses_browse_index() {
+    use super::super::schema;
+    use std::time::Instant;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("isolated-v9.sqlite3");
+    let conn = schema::initialize_database(Connection::open(&path).unwrap()).unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for index in 0..1200 {
+        let id = format!("isolated-mem-{index:04}");
+        let user_defined = index < 15;
+        let updated_at = format!("2026-01-{:02}T12:00:00Z", (index % 28) + 1);
+        insert_memory(&conn, &id, user_defined, &updated_at);
+        if index % 2 == 0 {
+            link_memory(&conn, &id, "work", "auto", 0.8);
+        }
+        if index % 3 == 0 {
+            link_memory(&conn, &id, "study", "manual", 0.9);
+        }
+        if index < 600 {
+            insert_importance(&conn, &id, index % 10 == 0, Some("2026-02-01"), (index % 5) as i64);
+        }
+    }
+    conn.execute_batch("COMMIT").unwrap();
+
+    // Downgrade this isolated on-disk WAL database to exact v9 schema state.
+    conn.execute_batch(
+        "DROP INDEX idx_memory_browse_domain_members;
+         DROP TRIGGER revision_browse_local_memory_domains_insert;
+         DROP TRIGGER revision_browse_local_memory_domains_update;
+         DROP TRIGGER revision_browse_local_memory_domains_delete;
+         DROP TRIGGER revision_browse_memory_domains_insert;
+         DROP TRIGGER revision_browse_memory_domains_update;
+         DROP TRIGGER revision_browse_memory_domains_delete;
+         DELETE FROM app_data_revisions WHERE domain = 'memory_domain_links';
+         PRAGMA user_version = 9;",
+    ).unwrap();
+    drop(conn);
+
+    // Measure real on-disk v9 -> v10 upgrade.
+    let started = Instant::now();
+    let conn = schema::initialize_database(Connection::open(&path).unwrap()).unwrap();
+    let upgrade_ms = started.elapsed().as_millis();
+    assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 10);
+    assert_eq!(conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0)).unwrap().to_lowercase(), "wal");
+    assert_eq!(data_revision(&conn, "memory_domain_links").unwrap(), 0);
+
+    // Verify query plan uses the new domain-member index.
+    let mut plan_stmt = conn.prepare(
+        "EXPLAIN QUERY PLAN
+         SELECT m.id FROM local_memory_items m
+          WHERE m.id IN (SELECT md.memory_id FROM local_memory_domains md
+                           JOIN memory_domains d ON d.id = md.domain_id WHERE d.id = 'work')
+          ORDER BY m.user_defined DESC, m.updated_at DESC, m.id DESC LIMIT 501",
+    ).unwrap();
+    let plan: Vec<String> = plan_stmt
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|step| step.contains("idx_memory_browse_domain_members")),
+        "expected browse query plan to use idx_memory_browse_domain_members, got: {plan:?}"
+    );
+    drop(plan_stmt);
+
+    // Verify bounded first page + exact total stats + pin update does not invalidate browse cursors.
+    let store = TelemetryStore::from_connection(conn);
+    let first_all = store.with_read_connection(|r| local_memory_browse_page_on(r, "all", None, None)).unwrap();
+    assert_eq!(first_all.items.len(), 500);
+    assert!(first_all.next_cursor.is_some());
+    assert_eq!(store.with_read_connection(|r| memory_stats_on(r, None)).unwrap().total, 1200);
+    assert_eq!(store.with_read_connection(|r| memory_stats_on(r, Some("work"))).unwrap().total, 600);
+    assert_eq!(store.with_read_connection(|r| local_memory_user_items_on(r)).unwrap().len(), 15);
+
+    let first_work = store.with_read_connection(|r| local_memory_browse_page_on(r, "work", None, None)).unwrap();
+    assert_eq!(first_work.items.len(), 500);
+    assert!(first_work.next_cursor.is_some());
+
+    // Pinning an item must NOT bump inventory or domain-link revisions, so the open browse cursor stays valid.
+    store.conn.lock().unwrap().execute(
+        "UPDATE memory_importance SET pinned = 1, pinned_updated_at = '2026-03-01' WHERE memory_id = 'isolated-mem-0001'",
+        [],
+    ).unwrap();
+    let second_work = store.with_read_connection(|r| {
+        local_memory_browse_page_on(r, "work", first_work.next_cursor.as_ref(), None)
+    }).unwrap();
+    assert_eq!(second_work.items.len(), 100);
+    assert!(second_work.next_cursor.is_none());
+
+    // Reopen must be an idempotent fast path (user_version already 10).
+    drop(store);
+    let reopen_started = Instant::now();
+    let reopened = schema::initialize_database(Connection::open(&path).unwrap()).unwrap();
+    let reopen_ms = reopen_started.elapsed().as_millis();
+    assert_eq!(reopened.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 10);
+    eprintln!("[isolated-v9-to-v10] upgrade_ms={upgrade_ms} reopen_ms={reopen_ms} plan={plan:?}");
 }

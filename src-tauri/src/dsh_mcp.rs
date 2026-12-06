@@ -35,7 +35,7 @@ use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
 
 const MCP_CLIENT_PLUGIN: &str = "@deepseek-ai/dsh-mcp-client";
-/// 智管写入的插件实例 id 前缀；serverName 限定 `[A-Za-z0-9_-]{1,32}`，拼接后仍是安全 id。
+/// HiveDock 写入的插件实例 id 前缀；serverName 限定 `[A-Za-z0-9_-]{1,32}`，拼接后仍是安全 id。
 const MANAGED_ID_PREFIX: &str = "mcp-am-";
 
 /// DSH 的 stdio 之外唯一远端 transport（无 sse）。
@@ -43,13 +43,14 @@ const TRANSPORT_STREAMABLE_HTTP: &str = "streamable-http";
 
 // ── 路径 ──────────────────────────────────────────────────────────────────────
 
+/// DeepSeek Harness 桌面 profile 目录（`<dshHome>/profiles/desktop`），由 DSH 各模块共用。
+pub(crate) fn desktop_profile_dir() -> Option<PathBuf> {
+    crate::agent_sources::dsh_home().map(|home| home.join("profiles").join("desktop"))
+}
+
 /// 桌面 profile 的用户 patch 层路径（`<dshHome>/profiles/desktop/cordis.patch.yml`）。
 pub(crate) fn patch_path() -> Option<PathBuf> {
-    crate::agent_sources::dsh_home().map(|home| {
-        home.join("profiles")
-            .join("desktop")
-            .join("cordis.patch.yml")
-    })
+    desktop_profile_dir().map(|dir| dir.join("cordis.patch.yml"))
 }
 
 pub(crate) fn patch_path_or_error() -> Result<PathBuf, String> {
@@ -91,7 +92,7 @@ impl DshMcpServer {
         Ok(())
     }
 
-    /// 智管中央目录条目 → DSH 形状；registry 的 "http" 对应 dsh 的
+    /// HiveDock 中央目录条目 → DSH 形状；registry 的 "http" 对应 dsh 的
     /// "streamable-http"，"sse" 不受支持。
     pub(crate) fn from_catalog(
         entry: &crate::mcp_registry::McpCatalogEntry,
@@ -356,7 +357,7 @@ pub(crate) fn append_item(mut text: String, item: &str) -> String {
 }
 
 pub(crate) fn new_file_header() -> &'static str {
-    "# dsh profile patch layer — a top-level YAML array of loader patch entries.\n# MCP servers below are managed by Agent Manager (智管); other entries are preserved as-is."
+    "# dsh profile patch layer — a top-level YAML array of loader patch entries.\n# MCP servers below are managed by HiveDock; other entries are preserved as-is."
 }
 
 /// 原子写：临时文件 + rename，与 DSH 自身的写入方式一致（其文件被热重载监听）。

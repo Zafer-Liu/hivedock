@@ -1,7 +1,7 @@
 //! Bounded reads for the authoritative local memory inventory and its user state.
 
-use super::{LocalMemory, MemoryImportance, TelemetryStore};
-use rusqlite::{params, params_from_iter, Connection};
+use super::{LocalMemory, LocalMemoryStats, MemoryImportance, TelemetryStore};
+use rusqlite::{params_from_iter, Connection, Row, ToSql};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -30,6 +30,46 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
              UPDATE app_data_revisions SET revision = revision + 1 WHERE domain = 'memory_inventory';
          END;",
     ).map_err(|error| error.to_string())
+}
+
+/// A separate revision keeps domain writes from invalidating legacy inventory pages.
+/// Catalog identity changes can also expose or hide a link left by an older writer.
+pub(super) fn initialize_browse(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO app_data_revisions(domain, revision) VALUES ('memory_domain_links', 0);
+         CREATE INDEX IF NOT EXISTS idx_memory_browse_domain_members
+             ON local_memory_domains(domain_id, memory_id);",
+    ).map_err(|error| error.to_string())?;
+    for (table, update) in [("local_memory_domains", "UPDATE"), ("memory_domains", "UPDATE OF id")] {
+        for (suffix, event) in [("insert", "INSERT"), ("update", update), ("delete", "DELETE")] {
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS revision_browse_{table}_{suffix} AFTER {event} ON {table} BEGIN
+                     UPDATE app_data_revisions SET revision = revision + 1 WHERE domain = 'memory_domain_links';
+                 END;"
+            )).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+const MEMORY_COLUMNS: &str = "m.id, m.memory, m.memory_type, m.durability, m.user_defined, m.updated_at, m.event_time";
+const MEMORY_ORDER: &str = "m.user_defined DESC, m.updated_at DESC, m.id DESC";
+// Start a scoped read from registered membership IDs. IN counts an item once
+// even when multiple assignment sources link it to the same topic.
+const DOMAIN_FILTER: &str = "WHERE m.id IN (SELECT md.memory_id FROM local_memory_domains md
+                                            JOIN memory_domains d ON d.id = md.domain_id WHERE d.id = ?)";
+
+fn local_memory_row(row: &Row<'_>) -> rusqlite::Result<LocalMemory> {
+    Ok(LocalMemory {
+        id: row.get(0)?,
+        memory: row.get(1)?,
+        memory_type: row.get(2)?,
+        durability: row.get(3)?,
+        user_defined: row.get::<_, i64>(4)? != 0,
+        last_update_at: row.get(5)?,
+        event_time: row.get(6)?,
+        score: None,
+    })
 }
 
 /// The last emitted ordering key and the inventory revision of the traversal.
@@ -70,6 +110,29 @@ fn local_memory_page_on(
     cursor: Option<&MemoryPageCursor>,
     limit: Option<u32>,
 ) -> Result<MemoryPage, String> {
+    let transaction = conn.unchecked_transaction().map_err(|error| error.to_string())?;
+    let page = inventory_page(&transaction, None, cursor, limit)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(page)
+}
+
+fn data_revision(conn: &Connection, domain: &str) -> Result<i64, String> {
+    conn.query_row("SELECT revision FROM app_data_revisions WHERE domain = ?1", [domain], |row| row.get(0))
+        .map_err(|error| error.to_string())
+}
+
+fn parse_cursor_revision(value: &str) -> Result<i64, String> {
+    value.parse::<i64>().ok().filter(|revision| *revision >= 0)
+        .ok_or_else(|| "memory page cursor revision must be a nonnegative integer".to_string())
+}
+
+/// Both callers hold a read transaction across the revision check and the page.
+fn inventory_page(
+    conn: &Connection,
+    domain: Option<&str>,
+    cursor: Option<&MemoryPageCursor>,
+    limit: Option<u32>,
+) -> Result<MemoryPage, String> {
     let limit = limit.unwrap_or(MEMORY_PAGE_LIMIT);
     if !(1..=MEMORY_PAGE_LIMIT).contains(&limit) {
         return Err(format!("memory page limit must be between 1 and {MEMORY_PAGE_LIMIT}"));
@@ -77,56 +140,32 @@ fn local_memory_page_on(
     if cursor.is_some_and(|cursor| cursor.updated_at.is_empty() || cursor.id.is_empty()) {
         return Err("memory page cursor must contain a timestamp and id".into());
     }
-    let cursor_revision = cursor.map(|cursor| cursor.revision.parse::<i64>()
-        .map_err(|_| "memory page cursor revision must be a nonnegative integer".to_string()))
-        .transpose()?;
-    if cursor_revision.is_some_and(|revision| revision < 0) {
-        return Err("memory page cursor revision must be a nonnegative integer".into());
-    }
-    // This helper receives an exclusively borrowed pooled connection (or the
-    // locked in-memory connection), with no transaction active on entry.
-    let transaction = conn.unchecked_transaction().map_err(|error| error.to_string())?;
-    let revision: i64 = transaction.query_row(
-        "SELECT revision FROM app_data_revisions WHERE domain = 'memory_inventory'",
-        [], |row| row.get(0),
-    ).map_err(|error| error.to_string())?;
+    let cursor_revision = cursor.map(|cursor| parse_cursor_revision(&cursor.revision)).transpose()?;
+    let revision = data_revision(conn, "memory_inventory")?;
     if cursor_revision.is_some_and(|expected| expected != revision) {
         return Err(format!("{MEMORY_INVENTORY_CHANGED_PREFIX} inventory changed; restart from the first page"));
     }
-    let mut items = {
-        let columns = "SELECT id, memory, memory_type, durability, user_defined, updated_at, event_time
-                         FROM local_memory_items";
-        let sql = if cursor.is_some() {
-            format!("{columns}
-                      WHERE (user_defined, updated_at, id) < (?1, ?2, ?3)
-                      ORDER BY user_defined DESC, updated_at DESC, id DESC LIMIT ?4")
-        } else {
-            format!("{columns} ORDER BY user_defined DESC, updated_at DESC, id DESC LIMIT ?1")
-        };
-        let mut statement = transaction.prepare(&sql).map_err(|error| error.to_string())?;
-        // One lookahead row distinguishes a final full page from a continuing page.
-        let read_limit = i64::from(limit) + 1;
-        let mut rows = match cursor {
-            Some(cursor) => statement.query(params![
-                i64::from(cursor.user_defined), cursor.updated_at, cursor.id, read_limit,
-            ]),
-            None => statement.query([read_limit]),
-        }.map_err(|error| error.to_string())?;
-        let mut items = Vec::with_capacity(limit as usize + 1);
-        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
-            items.push(LocalMemory {
-                id: row.get(0).map_err(|error| error.to_string())?,
-                memory: row.get(1).map_err(|error| error.to_string())?,
-                memory_type: row.get(2).map_err(|error| error.to_string())?,
-                durability: row.get(3).map_err(|error| error.to_string())?,
-                user_defined: row.get::<_, i64>(4).map_err(|error| error.to_string())? != 0,
-                last_update_at: row.get(5).map_err(|error| error.to_string())?,
-                event_time: row.get(6).map_err(|error| error.to_string())?,
-                score: None,
-            });
-        }
-        items
+
+    let mut bindings: Vec<&dyn ToSql> = Vec::with_capacity(5);
+    let filter = if let Some(id) = &domain {
+        bindings.push(id);
+        DOMAIN_FILTER
+    } else {
+        "WHERE 1"
     };
+    let after = if let Some(key) = cursor {
+        bindings.extend_from_slice(&[&key.user_defined, &key.updated_at, &key.id]);
+        "AND (m.user_defined, m.updated_at, m.id) < (?, ?, ?)"
+    } else {
+        ""
+    };
+    // One lookahead row distinguishes a final full page from a continuing page.
+    let read_limit = i64::from(limit) + 1;
+    bindings.push(&read_limit);
+    let sql = format!("SELECT {MEMORY_COLUMNS} FROM local_memory_items m {filter} {after} ORDER BY {MEMORY_ORDER} LIMIT ?");
+    let mut statement = conn.prepare_cached(&sql).map_err(|error| error.to_string())?;
+    let rows = statement.query_map(params_from_iter(bindings), local_memory_row).map_err(|error| error.to_string())?;
+    let mut items = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|error| error.to_string())?;
     let next_cursor = if items.len() > limit as usize {
         items.pop();
         items.last().map(|item| MemoryPageCursor {
@@ -138,8 +177,143 @@ fn local_memory_page_on(
     } else {
         None
     };
-    transaction.commit().map_err(|error| error.to_string())?;
     Ok(MemoryPage { items, next_cursor })
+}
+
+/// The renderer passes the serialized cursor back verbatim. Revisions never go
+/// through a JavaScript number, and a cursor belongs to exactly one selection.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryBrowseCursor {
+    domain_id: String,
+    links_revision: String,
+    position: MemoryPageCursor,
+}
+
+#[derive(Serialize)]
+pub struct MemoryBrowsePage {
+    pub items: Vec<LocalMemory>,
+    pub next_cursor: Option<MemoryBrowseCursor>,
+    pub links: HashMap<String, Vec<String>>,
+}
+
+fn browse_domain(domain_id: &str) -> Option<&str> {
+    (domain_id != "all").then_some(domain_id)
+}
+
+#[tauri::command]
+pub async fn local_memory_browse_page(
+    state: tauri::State<'_, TelemetryStore>,
+    domain_id: String,
+    cursor: Option<MemoryBrowseCursor>,
+    limit: Option<u32>,
+) -> Result<MemoryBrowsePage, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.with_read_connection(|conn| local_memory_browse_page_on(conn, &domain_id, cursor.as_ref(), limit))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn local_memory_browse_page_on(
+    conn: &Connection,
+    domain_id: &str,
+    cursor: Option<&MemoryBrowseCursor>,
+    limit: Option<u32>,
+) -> Result<MemoryBrowsePage, String> {
+    if cursor.is_some_and(|cursor| cursor.domain_id != domain_id) {
+        return Err(format!("{MEMORY_INVENTORY_CHANGED_PREFIX} domain changed; restart from the first page"));
+    }
+    let expected_links = cursor.map(|cursor| parse_cursor_revision(&cursor.links_revision)).transpose()?;
+    let transaction = conn.unchecked_transaction().map_err(|error| error.to_string())?;
+    let links_revision = data_revision(&transaction, "memory_domain_links")?;
+    if expected_links.is_some_and(|expected| expected != links_revision) {
+        return Err(format!("{MEMORY_INVENTORY_CHANGED_PREFIX} domain links changed; restart from the first page"));
+    }
+    let position = cursor.map(|cursor| &cursor.position);
+    let page = inventory_page(&transaction, browse_domain(domain_id), position, limit)?;
+    let links = page_domain_links(&transaction, &page.items)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    let next_cursor = page.next_cursor.map(|position| MemoryBrowseCursor {
+        domain_id: domain_id.to_owned(), links_revision: links_revision.to_string(), position,
+    });
+    Ok(MemoryBrowsePage { items: page.items, next_cursor, links })
+}
+
+fn page_domain_links(conn: &Connection, items: &[LocalMemory]) -> Result<HashMap<String, Vec<String>>, String> {
+    let mut links = HashMap::<String, Vec<String>>::new();
+    if items.is_empty() {
+        return Ok(links);
+    }
+    let placeholders = vec!["?"; items.len()].join(",");
+    let mut statement = conn.prepare(&format!(
+        "SELECT md.memory_id, md.domain_id FROM local_memory_domains md
+           JOIN memory_domains d ON d.id = md.domain_id
+          WHERE md.memory_id IN ({placeholders})
+          GROUP BY md.memory_id, md.domain_id
+          ORDER BY md.memory_id, MAX(md.weight) DESC, md.domain_id"
+    )).map_err(|error| error.to_string())?;
+    let ids = items.iter().map(|item| item.id.as_str());
+    let rows = statement.query_map(params_from_iter(ids), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|error| error.to_string())?;
+    for row in rows {
+        let (memory_id, domain_id) = row.map_err(|error| error.to_string())?;
+        links.entry(memory_id).or_default().push(domain_id);
+    }
+    Ok(links)
+}
+
+#[tauri::command]
+pub async fn local_memory_browse_stats(
+    state: tauri::State<'_, TelemetryStore>,
+    domain_id: String,
+) -> Result<LocalMemoryStats, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.with_read_connection(|conn| memory_stats_on(conn, browse_domain(&domain_id)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub(super) fn memory_stats_on(conn: &Connection, domain: Option<&str>) -> Result<LocalMemoryStats, String> {
+    // The old global SQL folded durability to lowercase. The domain view in
+    // MemoryCenter compared durability literally after filtering its inventory.
+    let (durability, filter) = if domain.is_some() {
+        ("m.durability", DOMAIN_FILTER)
+    } else {
+        ("lower(m.durability)", "")
+    };
+    let sql = format!(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE lower(m.memory_type) IN ('preference', 'profile', 'constraint')),
+                COUNT(*) FILTER (WHERE {durability} = 'session'),
+                COUNT(*) FILTER (WHERE {durability} = 'short_term'),
+                COUNT(*) FILTER (WHERE {durability} = 'long_term')
+           FROM local_memory_items m {filter}"
+    );
+    conn.query_row(&sql, params_from_iter(domain), |row| {
+        let total: i64 = row.get(0)?;
+        let preferences: i64 = row.get(1)?;
+        Ok(LocalMemoryStats {
+            total, facts: total - preferences, preferences,
+            session_only: row.get(2)?, short_term: row.get(3)?, long_term: row.get(4)?,
+        })
+    }).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn local_memory_user_items(state: tauri::State<'_, TelemetryStore>) -> Result<Vec<LocalMemory>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.with_read_connection(|conn| local_memory_user_items_on(conn)))
+        .await.map_err(|error| error.to_string())?
+}
+
+fn local_memory_user_items_on(conn: &Connection) -> Result<Vec<LocalMemory>, String> {
+    let sql = format!("SELECT {MEMORY_COLUMNS} FROM local_memory_items m WHERE m.user_defined = 1 ORDER BY {MEMORY_ORDER}");
+    let mut statement = conn.prepare(&sql).map_err(|error| error.to_string())?;
+    let rows = statement.query_map([], local_memory_row).map_err(|error| error.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|error| error.to_string())
 }
 
 /// Merge local importance and peer user state using bounded IN queries. Missing

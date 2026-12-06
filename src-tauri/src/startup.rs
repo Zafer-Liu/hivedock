@@ -84,7 +84,7 @@ pub struct StartupOptions {
 pub fn parse_options<I, S>(args: I) -> StartupOptions
 where I: IntoIterator<Item = S>, S: AsRef<str> {
     let mut options = StartupOptions::default();
-    const PAGES: &[&str] = &["memory", "memory-capture", "memory-injection", "memory-help", "pending-memories", "organized-conversations", "skills", "published-skills", "skill-marketplace", "mcp-library", "mcp-tools", "mcp-calls", "mcp-errors", "mcp-help", "usage", "ports", "network", "env-vars", "settings"];
+    const PAGES: &[&str] = &["memory", "memory-capture", "memory-injection", "pending-memories", "organized-conversations", "skills", "published-skills", "skill-marketplace", "mcp-library", "mcp-tools", "mcp-calls", "mcp-errors", "usage", "ports", "network", "env-vars", "settings"];
     for arg in args.into_iter().skip(1) {
         let arg = arg.as_ref();
         if let Some(page) = arg.strip_prefix("--page=").filter(|page| PAGES.contains(page)) {

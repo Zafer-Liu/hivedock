@@ -105,7 +105,7 @@ fn source_by_id(id: &str) -> Result<MarketplaceSource, String> {
 }
 
 fn marketplace_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    crate::network_proxy::builder()
         .user_agent("Agent-Manager/1.0 skill-marketplace")
         .timeout(std::time::Duration::from_secs(30))
         .build()

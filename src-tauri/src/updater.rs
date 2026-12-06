@@ -4,7 +4,7 @@ use tauri_plugin_shell::ShellExt;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 // Replace with the actual GitHub owner/repo before publishing
-const GITHUB_REPO: &str = "Zafer-Liu/Vibe_Assistant";
+const GITHUB_REPO: &str = "Zafer-Liu/hivedock";
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct VersionInfo {
@@ -66,7 +66,7 @@ pub async fn check_for_update() -> Result<VersionInfo, String> {
         GITHUB_REPO
     );
 
-    let client = reqwest::Client::builder()
+    let client = crate::network_proxy::builder()
         .user_agent("agent-manager-desktop")
         .timeout(std::time::Duration::from_secs(10))
         .build()

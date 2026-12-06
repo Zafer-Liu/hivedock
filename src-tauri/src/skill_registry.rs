@@ -24,7 +24,7 @@ pub struct SkillItem {
     /// Skill 目录内打包发布的全部文件（相对路径，含 SKILL.md）。
     pub files: Vec<String>,
     /// 技能性质：builtin（厂商内置）/ plugin（agent 插件市场安装）/
-    /// local（用户本地或 Vibe Assistant 部署）/ marketplace（技能市场导入）。
+    /// local（用户本地或 HiveDock 部署）/ marketplace（技能市场导入）。
     /// 旧缓存与旧 manifest 无此字段时按 local 处理，重新扫描后回填。
     #[serde(default = "default_skill_origin")]
     pub origin: String,
@@ -82,11 +82,8 @@ pub struct SkillDriftFile {
 
 include!("equipment_skill_support.rs");
 
-fn shared_root() -> PathBuf {
-    dirs_next::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("agent-manager")
-        .join("shared-skills")
+fn shared_root() -> Result<PathBuf, String> {
+    Ok(crate::app_paths::config_root()?.join("shared-skills"))
 }
 
 fn is_managed_skill_source(source: &str) -> bool {
@@ -185,7 +182,7 @@ fn classify_origin(source: &str, path: &Path) -> &'static str {
     "local"
 }
 
-/// Vibe Assistant 同步到 Kimi 的托管插件目录（plugins/managed/...）是部署
+/// HiveDock 同步到 Kimi 的托管插件目录（plugins/managed/...）是部署
 /// 产物而非用户配置，扫描时跳过，避免以 kimi:<name> 身份回声入库。
 fn is_agent_manager_managed(path: &Path) -> bool {
     let components = path_components(path);
@@ -247,7 +244,7 @@ fn ensure_kimi_skill_plugin() -> Result<(), String> {
             "$schema": "https://kimi.com/schemas/kimi.plugin.schema.json",
             "name": "agent-manager-skills",
             "version": "1.0.0",
-            "description": "Skills published from the Vibe Assistant shared library",
+            "description": "Skills published from the HiveDock shared library",
             "skills": "./skills/",
         });
         std::fs::write(
@@ -566,7 +563,7 @@ fn collect_skill_files(root: &Path, output: &mut Vec<PathBuf>) -> Result<(), Str
 }
 
 fn shared_skills() -> Result<Vec<SkillItem>, String> {
-    let root = shared_root();
+    let root = shared_root()?;
     let mut skills = Vec::new();
     // 注册锚点固定为 <source>/<name>/SKILL.md 这一层。Skill 目录内嵌套的
     // 其他 SKILL.md（如 lark-tools 打包的 cli-skills 子树）属于附属文件，
@@ -627,7 +624,7 @@ fn cache_upsert_skill(item: &SkillItem) {
     }
 }
 
-/// Import existing skills into the Vibe Assistant shared directory.  Each
+/// Import existing skills into the HiveDock shared directory.  Each
 /// source retains its own namespace so equal names never silently overwrite.
 #[tauri::command]
 pub async fn skill_scan(app: tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
@@ -640,7 +637,7 @@ pub async fn skill_scan(app: tauri::AppHandle) -> Result<Vec<SkillItem>, String>
 }
 
 fn skill_scan_impl(app: &tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
-    let root = shared_root();
+    let root = shared_root()?;
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let mut imported = Vec::new();
     let cached_catalog = crate::telemetry_store::shared_store()
@@ -663,7 +660,7 @@ fn skill_scan_impl(app: &tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
         for scan_root in &roots {
             collect_skill_files(scan_root, &mut files)?;
         }
-        // Vibe Assistant 托管插件（Kimi 同步产物）不入库，避免回声。
+        // HiveDock 托管插件（Kimi 同步产物）不入库，避免回声。
         files.retain(|path| !is_agent_manager_managed(path));
         // 插件版本根的 SKILL.md 不是独立技能：跳过，并清理旧版扫描逻辑
         // 误入库的同名条目（目录名即当时的条目名）。
@@ -803,7 +800,7 @@ pub fn skill_read_impl(source: String, name: String) -> Result<SkillDocument, St
     if !allowed_source || safe != name || safe.is_empty() {
         return Err("invalid shared skill identifier".into());
     }
-    let path = shared_root().join(&source).join(&safe).join("SKILL.md");
+    let path = shared_root()?.join(&source).join(&safe).join("SKILL.md");
     let item = with_manifest(parse_skill(&path, &source)?, &path);
     let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     Ok(SkillDocument { item, content })
@@ -1119,7 +1116,7 @@ fn managed_skill_path(source: &str, name: &str) -> Result<PathBuf, String> {
     if !allowed_source || safe != name || safe.is_empty() {
         return Err("invalid shared skill identifier".into());
     }
-    let path = shared_root().join(source).join(&safe).join("SKILL.md");
+    let path = shared_root()?.join(source).join(&safe).join("SKILL.md");
     if !path.exists() {
         return Err("shared skill not found".into());
     }
@@ -1153,7 +1150,7 @@ pub(crate) fn import_marketplace_skill(
         ));
     }
 
-    let target_dir = shared_root().join(namespace).join(expected_name);
+    let target_dir = shared_root()?.join(namespace).join(expected_name);
     let target_skill = target_dir.join("SKILL.md");
     let next_hash = dir_hash(source_dir)?;
     let mut manifest = if target_skill.is_file() {

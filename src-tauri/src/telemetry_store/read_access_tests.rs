@@ -38,6 +38,43 @@ fn ordinary_reads_do_not_need_the_main_writer_mutex() {
 }
 
 #[test]
+fn memory_session_queries_read_committed_rows_while_the_writer_is_busy() {
+    let (_directory, store) = disk_store();
+    let writer = store.conn.lock().unwrap();
+    writer.execute_batch(
+        "INSERT INTO agent_events (event_key, source, session_id, event_type, occurred_at, payload_json,
+                                   conversation_state, conversation_message_count, conversation_text, l1_state)
+         VALUES ('memory-event', 'claude', 'session', 'Stop', '2026-11-07T01:00:00Z', '{}',
+                 'full', 1, 'committed text', 'pending');
+         BEGIN IMMEDIATE;
+         UPDATE agent_events SET l1_state = 'stored', conversation_text = 'updated text'
+          WHERE event_key = 'memory-event';",
+    ).unwrap();
+    let reader = store.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let task = std::thread::spawn(move || {
+        sender.send((
+            reader.pending_memory_session_list(200),
+            reader.organized_memory_session_list(200),
+            reader.conversation_detail_by_event_key("memory-event"),
+        )).unwrap();
+    });
+    let result = receiver.recv_timeout(std::time::Duration::from_secs(3));
+    writer.execute_batch("COMMIT").unwrap();
+    drop(writer);
+    task.join().unwrap();
+
+    let (pending, organized, detail) = result.expect("reads must finish before the writer is released");
+    let pending = pending.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].excerpt, "committed text");
+    assert!(organized.unwrap().is_empty());
+    assert_eq!(detail.unwrap().unwrap().conversation_text, "committed text");
+    assert!(store.pending_memory_session_list(200).unwrap().is_empty());
+    assert_eq!(store.organized_memory_session_list(200).unwrap()[0].excerpt, "updated text");
+}
+
+#[test]
 fn recall_settings_and_keywords_do_not_wait_for_the_writer() {
     let (_directory, store) = disk_store();
     store.app_setting_set("recall-read-setting", &true).unwrap();
@@ -89,7 +126,7 @@ fn analytics_temp_snapshot_works_without_the_writer_mutex() {
     let reader = store.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
     let task = std::thread::spawn(move || {
-        sender.send(reader.usage_analytics(None, None, None, "day", 500)).unwrap();
+        sender.send(reader.usage_analytics(None, None, None, None, "day", 500)).unwrap();
     });
     let result = receiver.recv_timeout(std::time::Duration::from_secs(3));
     drop(writer);
@@ -104,7 +141,7 @@ fn pooled_readers_cannot_write_the_durable_database() {
         conn.execute("DELETE FROM usage_records", []).map_err(|error| error.to_string())
     });
     assert!(result.is_err());
-    assert_eq!(store.usage_analytics(None, None, None, "day", 500).unwrap().record_count, 1);
+    assert_eq!(store.usage_analytics(None, None, None, None, "day", 500).unwrap().record_count, 1);
 }
 
 #[test]
@@ -116,7 +153,7 @@ fn unrelated_writes_and_price_changes_do_not_rebuild_usage_snapshot() {
          VALUES ('response', 'claude', 'session', '2026-11-07T01:00:00Z',
                  'response', 100, 20, 80, 'native_transcript');",
     ).unwrap();
-    store.usage_analytics(None, None, None, "day", 500).unwrap();
+    store.usage_analytics(None, None, None, None, "day", 500).unwrap();
     store.app_setting_set("unrelated-setting", &true).unwrap();
     store.conn.lock().unwrap().execute("UPDATE usage_records SET cost_usd = 0.5, pricing_source = 'catalog'", []).unwrap();
     let changes = || -> i64 {
@@ -124,16 +161,16 @@ fn unrelated_writes_and_price_changes_do_not_rebuild_usage_snapshot() {
     };
     let after_writes = changes();
     assert_eq!(store.summary().unwrap().total_tokens, 120);
-    store.usage_analytics(None, None, None, "day", 500).unwrap();
+    store.usage_analytics(None, None, None, None, "day", 500).unwrap();
     assert_eq!(changes(), after_writes, "无关设置和定价不能重建 TEMP 用量快照");
 }
 
 #[test]
 fn explicit_reader_invalidation_rebuilds_after_restore() {
     let (_directory, store) = disk_store();
-    store.usage_analytics(None, None, None, "day", 500).unwrap();
+    store.usage_analytics(None, None, None, None, "day", 500).unwrap();
     assert!(store.usage_query_cache.lock().unwrap().is_some());
     store.invalidate_read_connections().unwrap();
     assert!(store.usage_query_cache.lock().unwrap().is_none());
-    assert_eq!(store.usage_analytics(None, None, None, "day", 500).unwrap().record_count, 1);
+    assert_eq!(store.usage_analytics(None, None, None, None, "day", 500).unwrap().record_count, 1);
 }

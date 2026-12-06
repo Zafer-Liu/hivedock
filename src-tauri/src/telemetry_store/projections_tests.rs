@@ -291,7 +291,7 @@ fn usage_revision_tracks_semantic_mutations_in_each_usage_table() {
          "UPDATE usage_records SET input_tokens = 100", "UPDATE usage_records SET source = 'qoder', session_id = 'moved', record_id = 'new-record'"),
         ("session_token_usage", "INSERT INTO session_token_usage VALUES ('claude', 'session', 100, 20, 0, 'native_transcript', '2026-11-07T12:01:00.000Z')",
          "UPDATE session_token_usage SET refreshed_at = '2026-11-07T12:04:00.000Z'", "UPDATE session_token_usage SET source = 'qoder', session_id = 'moved'"),
-        ("usage_remote_records", "INSERT INTO usage_remote_records VALUES ('peer', 'record', 'claude', 'session', '2026-11-07T12:01:00.000Z', NULL, 'response', 100, 20, 0, 'native_transcript', '2026-11-07T12:01:00.000Z')",
+        ("usage_remote_records", "INSERT INTO usage_remote_records (device, record_id, source, session_id, occurred_at, model, record_kind, input_tokens, output_tokens, cached_tokens, origin, updated_at) VALUES ('peer', 'record', 'claude', 'session', '2026-11-07T12:01:00.000Z', NULL, 'response', 100, 20, 0, 'native_transcript', '2026-11-07T12:01:00.000Z')",
          "UPDATE usage_remote_records SET model = 'model'", "UPDATE usage_remote_records SET device = 'new-peer', record_id = 'new-record', source = 'qoder', session_id = 'moved'"),
         ("usage_remote_ledgers", "INSERT INTO usage_remote_ledgers VALUES ('peer', 1)",
          "UPDATE usage_remote_ledgers SET revision = 2", "UPDATE usage_remote_ledgers SET device = 'new-peer'"),
@@ -319,9 +319,13 @@ fn pricing_and_unrelated_hook_mcp_log_settings_writes_do_not_invalidate_usage() 
                      VALUES ('record', 'claude', 'detail', '2026-11-07T12:01:00.000Z', 'response', 'native_transcript')", true);
     mutation(&conn, "UPDATE usage_records SET provider_id = 'provider', gateway = 'gateway', route = 'route', cost_usd = 1.5, pricing_source = 'catalog'", false);
     mutation(&conn, "INSERT OR REPLACE INTO usage_records
+                     (record_id, source, session_id, occurred_at, model, record_kind,
+                      input_tokens, output_tokens, cached_tokens, origin,
+                      provider_id, gateway, route, cost_usd, pricing_source, decode_ms, turn_timing_json)
                      SELECT record_id, source, session_id, occurred_at, model, record_kind,
                             input_tokens, output_tokens, cached_tokens, origin,
-                            'another-provider', 'another-gateway', 'another-route', 2.5, 'manual'
+                            'another-provider', 'another-gateway', 'another-route', 2.5, 'manual',
+                            decode_ms, turn_timing_json
                        FROM usage_records", false);
     mutation(&conn, "INSERT INTO app_settings VALUES ('setting', 'true', 'now');
                      INSERT INTO mcp_access_logs VALUES (1, 'detail');

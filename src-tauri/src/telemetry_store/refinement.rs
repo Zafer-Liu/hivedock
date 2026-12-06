@@ -1,4 +1,5 @@
-//! Transactional refinement plans and per-action recovery. Raw L0 is untouched.
+//! Transactional refinement plans and per-action recovery. Only an explicit
+//! deletion can clear unreferenced source text; apply/undo retain it.
 #[cfg(test)]
 #[path = "refinement_tests.rs"]
 mod tests;
@@ -809,6 +810,7 @@ impl TelemetryStore {
         let mut run = load(&tx, id)?;
         let mut selected = HashSet::new();
         let mut plans = Vec::new();
+        let mut purge_sources = HashSet::new();
         // Validate every group before deleting any row. A confirmation based on
         // a pending proposal must never delete a newer applied result silently.
         for selection in selections {
@@ -864,6 +866,14 @@ impl TelemetryStore {
                     None => {}, // Previously retired originals of an applied group.
                 }
             }
+            // For an applied group, the original L1 IDs may already be gone.
+            // Their confirmed snapshots still identify the original ledger rows.
+            for memory in expected.values().chain(before.iter()) {
+                let payloads = memory.provenance.iter().map(|row| string(row, "payload")).collect::<Vec<_>>();
+                purge_sources.extend(crate::memory_evidence::source::source_keys(
+                    &memory.view.source_event_key, &payloads,
+                )?);
+            }
             plans.push((index, ids, before));
         }
         let now = chrono::Utc::now().to_rfc3339();
@@ -880,9 +890,12 @@ impl TelemetryStore {
             } else {
                 run.changes.push(AppliedChange { action_id, before, after: Vec::new(), removed_ids: ids });
             }
-            run.view.actions[index].status = "deleted".into();
-            run.view.actions[index].message = Some("本组关联记忆已删除，删除标记将随云同步传播；原始会话与审阅记录保留".into());
+            if run.view.actions[index].status != "deleted" {
+                run.view.actions[index].status = "deleted".into();
+                run.view.actions[index].message = Some("本组关联记忆已删除；没有其他记忆引用的已整理原文已在本机清理。审阅记录保留，记忆删除将随云同步传播。".into());
+            }
         }
+        super::conversation_purge::purge_unreferenced(&tx, &purge_sources)?;
         for action in &mut run.view.actions {
             if action.status == "pending" && action.originals.iter().any(|memory| deleted.contains(&memory.id)) {
                 action.status = "stale".into();

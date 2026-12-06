@@ -1,10 +1,14 @@
 //! Native transcript discovery, token accounting, and MCP observation parsing.
-use super::types::{TranscriptUsage, TranscriptUsageRecord};
+use super::types::{TranscriptUsage, TranscriptUsageRecord, UsageTurnTiming};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+
+#[path = "turn_timings.rs"]
+mod turn_timings;
+use self::turn_timings::{ClaudeTurnTiming, WorkBuddyTurnTimings};
 
 pub(crate) fn discover_native_transcripts(
     sessions: &[(String, String, Option<PathBuf>)],
@@ -536,6 +540,8 @@ pub(super) fn read_gemini_usage_records(
         latest.insert(
             key,
             TranscriptUsageRecord {
+                decode_ms: None,
+                turn_timing: None,
                 record_id: usage_record_id(source, session_id, "message", &identity),
                 occurred_at: get_str(&entry, &["timestamp"]).map(str::to_string),
                 model: get_str(&entry, &["model"]).map(str::to_string),
@@ -557,6 +563,57 @@ pub(super) fn read_gemini_transcript_usage(path: &Path) -> Option<TranscriptUsag
     (!records.is_empty()).then(|| summarize_usage_records(&records))
 }
 
+struct CodexTimedTurn {
+    id: String,
+    started_at: Option<String>,
+    record_start: usize,
+    model_confirmed: bool,
+    has_unattributed_usage: bool,
+    used_tools: bool,
+}
+
+impl CodexTimedTurn {
+    fn complete(
+        self, payload: &Value, completed_at: Option<&str>, model: Option<&str>,
+        records: &mut [TranscriptUsageRecord],
+    ) {
+        if get_str(payload, &["turn_id"]) != Some(self.id.as_str())
+            || !self.model_confirmed || self.has_unattributed_usage || records.is_empty()
+        {
+            return;
+        }
+        let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else { return };
+        if records.iter().any(|record| record.model.as_deref().map(str::trim) != Some(model)) {
+            return;
+        }
+        let native_duration = payload.get("duration_ms").and_then(Value::as_i64).filter(|ms| *ms > 0);
+        if records.len() == 1 && !self.used_tools && records[0].output_tokens > 1 {
+            // TTFT to task_complete can include client overhead.
+            records[0].decode_ms = native_duration.zip(payload.get("time_to_first_token_ms").and_then(Value::as_i64))
+                .and_then(|(duration, first)| (first >= 0 && duration > first).then(|| duration - first));
+        }
+
+        let Some(completed_at) = normalize_occurred_at(completed_at) else { return };
+        let duration = native_duration.or_else(|| {
+            let start = chrono::DateTime::parse_from_rfc3339(self.started_at.as_deref()?).ok()?;
+            let end = chrono::DateTime::parse_from_rfc3339(&completed_at).ok()?;
+            Some(end.signed_duration_since(start).num_milliseconds()).filter(|ms| *ms > 0)
+        });
+        let Some(duration_ms) = duration else { return };
+        // A negative output delta can correct an earlier turn. It is not a
+        // reliable attribution of this turn's generated tokens.
+        let output = records.iter().try_fold(0_i64, |total, row| {
+            if row.output_tokens < 0 { None } else { total.checked_add(row.output_tokens) }
+        });
+        let Some(output_tokens) = output.filter(|count| *count > 0) else { return };
+        // Store the aggregate once, on the final observation. Never add the
+        // turn's output again to the billable usage ledger.
+        if let Some(record) = records.last_mut() {
+            record.turn_timing = Some(UsageTurnTiming { completed_at, duration_ms, output_tokens });
+        }
+    }
+}
+
 pub(super) fn read_codex_usage_records(
     session_id: &str,
     path: &Path,
@@ -568,15 +625,19 @@ pub(super) fn read_codex_usage_records(
     let mut current_model = None;
     let mut high_water: Option<TranscriptUsage> = None;
     let mut last_without_total: Option<TranscriptUsage> = None;
+    let mut timed_turn: Option<CodexTimedTurn> = None;
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            timed_turn = None;
             continue;
         };
         let timestamp = get_str(&entry, &["timestamp", "occurred_at", "time"]).map(str::to_string);
         let Some(payload) = entry.get("payload") else {
             continue;
         };
-        if entry.get("type").and_then(Value::as_str) == Some("turn_context") {
+        let entry_type = get_str(&entry, &["type"]);
+        let payload_type = get_str(payload, &["type"]);
+        if entry_type == Some("turn_context") {
             current_model = get_str(payload, &["model", "model_name"])
                 .map(str::to_string)
                 .or_else(|| {
@@ -585,12 +646,38 @@ pub(super) fn read_codex_usage_records(
                         .and_then(|context| get_str(context, &["model", "model_name"]))
                         .map(str::to_string)
                 });
+            if let Some(turn) = timed_turn.as_mut() {
+                turn.model_confirmed = get_str(payload, &["turn_id"]) == Some(turn.id.as_str())
+                    && current_model.as_deref().is_some_and(|model| !model.trim().is_empty());
+            }
             continue;
         }
-        if entry.get("type").and_then(Value::as_str) != Some("event_msg")
-            || payload.get("type").and_then(Value::as_str) != Some("token_count")
+        if entry_type == Some("response_item")
+            && matches!(payload_type, Some("function_call" | "custom_tool_call" | "web_search_call"))
         {
+            if let Some(turn) = timed_turn.as_mut() { turn.used_tools = true; }
+        }
+        if entry_type != Some("event_msg") {
             continue;
+        }
+        match payload_type {
+            Some("task_started") => {
+                timed_turn = get_str(payload, &["turn_id"]).map(|id| CodexTimedTurn {
+                    id: id.to_string(), started_at: timestamp, record_start: records.len(),
+                    model_confirmed: false, has_unattributed_usage: false, used_tools: false,
+                });
+                continue;
+            }
+            Some("task_complete") => {
+                if let Some(turn) = timed_turn.take() {
+                    let records = &mut records[turn.record_start..];
+                    turn.complete(payload, timestamp.as_deref(), current_model.as_deref(), records);
+                }
+                continue;
+            }
+            Some("turn_aborted") => { timed_turn = None; continue; }
+            Some("token_count") => {}
+            _ => continue,
         }
         let Some(info) = payload.get("info") else {
             continue;
@@ -652,7 +739,12 @@ pub(super) fn read_codex_usage_records(
         if delta.input_tokens == 0 && delta.output_tokens == 0 && delta.cached_tokens == 0 {
             continue;
         }
+        if let Some(turn) = timed_turn.as_mut() {
+            turn.has_unattributed_usage |= !turn.model_confirmed;
+        }
         records.push(TranscriptUsageRecord {
+            decode_ms: None,
+            turn_timing: None,
             record_id: usage_record_id("codex", session_id, "token_count", &identity),
             occurred_at: timestamp,
             model: current_model.clone(),
@@ -668,20 +760,20 @@ pub(super) fn read_claude_usage_records(
     session_id: &str,
     path: &Path,
 ) -> Vec<TranscriptUsageRecord> {
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
+    let mut turn = None;
     let mut records = Vec::new();
     let Ok(file) = std::fs::File::open(path) else {
         return records;
     };
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            turn = None;
             continue;
         };
-        if entry.get("type").and_then(Value::as_str) != Some("assistant")
-            || entry.get("isSidechain").and_then(Value::as_bool) == Some(true)
-        {
-            continue;
-        }
+        if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) { continue; }
+        ClaudeTurnTiming::observe(&mut turn, &entry, &mut records);
+        if get_str(&entry, &["type"]) != Some("assistant") { continue; }
         let Some(message) = entry.get("message") else {
             continue;
         };
@@ -693,7 +785,8 @@ pub(super) fn read_claude_usage_records(
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| serde_json::to_string(usage).unwrap_or_default());
-        if seen.contains(&identity) {
+        if let Some(&index) = seen.get(&identity) {
+            if let Some(turn) = turn.as_mut() { turn.record(&entry, index); }
             continue;
         }
         let cache_read = get_i64(usage, &["cache_read_input_tokens"]).unwrap_or(0);
@@ -706,8 +799,12 @@ pub(super) fn read_claude_usage_records(
             // 真实计数：占位行不占用去重名额，避免遮蔽后续真实数据。
             continue;
         }
-        seen.insert(identity.clone());
+        let index = records.len();
+        seen.insert(identity.clone(), index);
+        if let Some(turn) = turn.as_mut() { turn.record(&entry, index); }
         records.push(TranscriptUsageRecord {
+            decode_ms: None,
+            turn_timing: None,
             record_id: usage_record_id("claude", session_id, "message", &identity),
             occurred_at: get_str(&entry, &["timestamp", "occurred_at", "time"]).map(str::to_string),
             model: get_str(message, &["model", "model_name"]).map(str::to_string),
@@ -789,6 +886,8 @@ pub(super) fn read_claude_sidechain_usage_records(
             }
             seen.insert(identity.clone());
             records.push(TranscriptUsageRecord {
+                decode_ms: None,
+                turn_timing: None,
                 record_id: usage_record_id("claude", session_id, "sidechain", &identity),
                 occurred_at: get_str(&entry, &["timestamp", "occurred_at", "time"])
                     .map(str::to_string),
@@ -838,43 +937,38 @@ pub(super) fn read_workbuddy_usage_records(
         return Vec::new();
     };
     let mut seen = HashSet::new();
-    BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|line| {
-            let entry = serde_json::from_str::<Value>(&line).ok()?;
-            let usage = workbuddy_usage(&entry)?;
-            let identity = entry
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| line.clone());
-            if seen.contains(&identity) {
-                return None;
-            }
-            if usage.input_tokens <= 0 && usage.output_tokens <= 0 {
-                // 零 usage 的占位行不占用去重名额，避免遮蔽同一 id
-                // 稍后补写的真实计数。
-                return None;
-            }
-            seen.insert(identity.clone());
-            Some(TranscriptUsageRecord {
-                record_id: usage_record_id("workbuddy", session_id, "record", &identity),
-                occurred_at: get_str(&entry, &["timestamp", "occurred_at", "time"])
-                    .map(str::to_string),
-                model: get_str(&entry, &["model", "model_name"])
-                    .or_else(|| {
-                        entry
-                            .get("providerData")
-                            .and_then(|provider| get_str(provider, &["requestModelName", "model"]))
-                    })
-                    .map(str::to_string),
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cached_tokens: usage.cached_tokens,
-            })
-        })
-        .collect()
+    let mut records = Vec::new();
+    let mut turns = WorkBuddyTurnTimings::default();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            turns.discard_unfinished();
+            continue;
+        };
+        let timestamp = get_str(&entry, &["timestamp", "occurred_at", "time"]).map(str::to_string)
+            .or_else(|| get_i64(&entry, &["timestamp", "occurred_at", "time"])
+                .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis).map(|time| time.to_rfc3339()));
+        let usage = workbuddy_usage(&entry);
+        let request = turns.observe(&entry, timestamp.as_deref(), usage.is_some_and(|usage| usage.output_tokens > 0));
+        let Some(usage) = usage else { continue };
+        if usage.input_tokens <= 0 && usage.output_tokens <= 0 { continue; }
+        let identity = get_str(&entry, &["id"]).map(str::to_string).unwrap_or(line);
+        if !seen.insert(identity.clone()) { continue; }
+        turns.record(request, records.len());
+        records.push(TranscriptUsageRecord {
+            decode_ms: None,
+            turn_timing: None,
+            record_id: usage_record_id("workbuddy", session_id, "record", &identity),
+            occurred_at: timestamp,
+            model: get_str(&entry, &["model", "model_name"])
+                .or_else(|| entry.get("providerData").and_then(|provider| get_str(provider, &["requestModelName", "model"])))
+                .map(str::to_string),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_tokens: usage.cached_tokens,
+        });
+    }
+    turns.finish(&mut records);
+    records
 }
 
 /// 口径与 `read_qoder_transcript_estimate` 一致：每条 user 条目触发一次
@@ -921,6 +1015,8 @@ pub(super) fn read_qoder_usage_records(
         let input_tokens = if is_user { context_tokens + tokens } else { 0 };
         context_tokens += tokens;
         records.push(TranscriptUsageRecord {
+            decode_ms: None,
+            turn_timing: None,
             record_id: usage_record_id("qoder", session_id, "estimated_message", &identity),
             occurred_at: get_str(&entry, &["timestamp", "occurred_at", "time"]).map(str::to_string),
             model: None,
@@ -1069,6 +1165,8 @@ pub(super) fn read_minimax_usage_records(
             }
             seen.insert(identity.clone());
             Some(TranscriptUsageRecord {
+                decode_ms: None,
+                turn_timing: None,
                 record_id: usage_record_id("minimax", session_id, "message", &identity),
                 occurred_at: message
                     .get("timestamp")
@@ -1126,6 +1224,8 @@ pub(super) fn read_kimi_usage_records(session_id: &str, path: &Path) -> Vec<Tran
             }
             let input_tokens = input_other + cache_read + cache_write;
             ((input_tokens > 0 || output_tokens > 0) as bool).then_some(TranscriptUsageRecord {
+                decode_ms: None,
+                turn_timing: None,
                 record_id: usage_record_id("kimi", session_id, "usage_record", &identity),
                 occurred_at,
                 model: get_str(&entry, &["model", "model_name"]).map(str::to_string),
@@ -1194,6 +1294,8 @@ pub(super) fn read_dsh_usage_records(session_id: &str, path: &Path) -> Vec<Trans
                     .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
                     .map(|time| time.to_rfc3339());
                 records.push(TranscriptUsageRecord {
+                    decode_ms: None,
+                    turn_timing: None,
                     record_id: usage_record_id("dsh", session_id, "message", &identity),
                     occurred_at,
                     model: current_model.clone(),

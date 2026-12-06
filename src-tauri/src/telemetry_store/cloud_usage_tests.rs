@@ -4,7 +4,8 @@ fn record(id: &str, at: &str, origin: &str, model: &str) -> TelemetryUsageRecord
     TelemetryUsageRecord {
         record_id: format!("claude:v1:{id}"), source: "claude".into(), session_id: id.into(),
         occurred_at: at.into(), model: Some(model.into()), record_kind: "response".into(),
-        input_tokens: 100, output_tokens: 20, cached_tokens: 80, origin: origin.into(),
+        input_tokens: 100, output_tokens: 20, cached_tokens: 80, origin: origin.into(), decode_ms: None,
+        turn_timing: None, agent_turn_timing: None,
     }
 }
 
@@ -20,7 +21,7 @@ fn write_record(store: &TelemetryStore, row: &TelemetryUsageRecord) {
 }
 
 fn analytics(store: &TelemetryStore) -> TelemetryUsageAnalytics {
-    store.usage_analytics(None, None, None, "day", 500).unwrap()
+    store.usage_analytics(None, None, None, None, "day", 500).unwrap()
 }
 
 fn legacy() -> UsageDayAggregate {
@@ -28,6 +29,80 @@ fn legacy() -> UsageDayAggregate {
         day: "2026-11-05".into(), source: "claude".into(), input_tokens: 1000,
         output_tokens: 200, cached_tokens: 800, record_count: 120,
     }
+}
+
+#[test]
+fn model_filter_covers_every_projection_and_uses_only_timed_output() {
+    let local = TelemetryStore::in_memory();
+    let remote = TelemetryStore::in_memory();
+    local.conn.lock().unwrap().execute_batch(
+        "INSERT INTO usage_records (record_id, source, session_id, occurred_at, model, record_kind,
+          input_tokens, output_tokens, cached_tokens, origin, decode_ms) VALUES
+          ('a1', 'codex', 'a', '2026-11-05T01:00:00Z', ' model-a ', 'response', 100, 21, 0, 'native_transcript', 1000),
+          ('a2', 'codex', 'a', '2026-11-05T02:00:00Z', 'model-a', 'response', 200, 41, 0, 'native_transcript', 3000),
+          ('a3', 'codex', 'a', '2026-11-05T03:00:00Z', 'model-a', 'response', 300, 99, 0, 'native_transcript', NULL),
+          ('b1', 'codex', 'b', '2026-11-05T01:00:00Z', 'model-b', 'response', 400, 31, 0, 'native_transcript', 100),
+          ('c1', 'claude', 'c', '2026-11-05T01:00:00Z', 'model-a', 'response', 500, 12, 0, 'native_transcript', NULL);",
+    ).unwrap();
+    let ledger = local.cloud_usage_ledger().unwrap();
+    remote.replace_remote_usage_ledger("local", 1, &ledger).unwrap();
+    remote.replace_remote_usage_totals("older-device", &[legacy()]).unwrap();
+    let filtered = remote.usage_analytics(None, None, Some("codex"), Some("model-a"), "day", 500).unwrap();
+    assert_eq!(filtered.models, vec!["model-a", "model-b"]);
+    assert_eq!(filtered.record_count, 3);
+    assert_eq!(filtered.output_tokens, 161);
+    assert_eq!(filtered.speed_samples, 2);
+    assert_eq!(filtered.output_tokens_per_second, Some(15.0));
+    assert_eq!(filtered.records.len(), 3);
+    assert_eq!(filtered.heatmap.iter().map(|cell| cell.output_tokens).sum::<i64>(), 161);
+    assert_eq!(filtered.cost_groups.len(), 1);
+    assert_eq!(filtered.cost_groups[0].model.as_deref(), Some("model-a"));
+    assert_eq!(filtered.buckets.iter().map(|bucket| bucket.output_tokens).sum::<i64>(), 161);
+    let calendar = remote.usage_calendar(None, None, None, Some("model-a")).unwrap();
+    assert_eq!(calendar.iter().map(|bucket| bucket.output_tokens).sum::<i64>(), 173);
+    let untimed = remote.usage_analytics(None, None, Some("claude"), Some("model-a"), "day", 500).unwrap();
+    assert_eq!(untimed.output_tokens_per_second, None);
+    assert_eq!(untimed.daily_only_tokens, 0);
+}
+
+#[test]
+fn turn_speed_uses_completion_time_and_deduplicates_synced_samples() {
+    let local = TelemetryStore::in_memory();
+    let remote = TelemetryStore::in_memory();
+    let mut a = record("timed-a", "2026-11-05T23:59:59Z", "native_transcript", "model-a");
+    a.source = "codex".into();
+    a.turn_timing = Some(UsageTurnTiming {
+        completed_at: "2026-11-06T00:00:01.000Z".into(), duration_ms: 2000, output_tokens: 30,
+    });
+    let mut b = record("timed-b", "2026-11-06T01:00:00Z", "native_transcript", "model-a");
+    b.source = "workbuddy".into();
+    b.agent_turn_timing = Some(UsageTurnTiming {
+        completed_at: "2026-11-06T01:00:03.000Z".into(), duration_ms: 4000, output_tokens: 90,
+    });
+    for row in [&a, &b] {
+        write_record(&local, row);
+        local.conn.lock().unwrap().execute("UPDATE usage_records SET turn_timing_json = ?2 WHERE record_id = ?1",
+            params![row.record_id, encode_turn_timing(row.end_to_end_timing()).unwrap()]).unwrap();
+    }
+    let ledger = local.cloud_usage_ledger().unwrap();
+    let wire = serde_json::to_value(&ledger).unwrap();
+    let rows = wire["records"].as_array().unwrap();
+    let exported_workbuddy = rows.iter().find(|row| row["source"].as_str() == Some("workbuddy")).unwrap();
+    assert!(exported_workbuddy.get("turn_timing").is_none(), "old v2 readers must not reject the row");
+    assert_eq!(exported_workbuddy["agent_turn_timing"]["duration_ms"].as_i64(), Some(4000));
+    let roundtripped: CloudUsageLedger = serde_json::from_value(wire).unwrap();
+    remote.replace_remote_usage_ledger("a", 1, &roundtripped).unwrap();
+    remote.replace_remote_usage_ledger("copied-device", 1, &roundtripped).unwrap();
+    let filtered = remote.usage_analytics(Some("2026-11-06T00:00:00.000Z"), None, None, Some("model-a"), "day", 500).unwrap();
+    assert_eq!(filtered.output_tokens, 20, "turn aggregates must not inflate the ledger");
+    assert_eq!(filtered.end_to_end_speed_samples, 2);
+    assert_eq!(filtered.end_to_end_tokens_per_second, Some(20.0));
+    let workbuddy = remote.usage_analytics(None, None, Some("workbuddy"), Some("model-a"), "day", 500).unwrap();
+    assert_eq!(workbuddy.end_to_end_speed_samples, 1);
+    assert_eq!(workbuddy.end_to_end_tokens_per_second, Some(22.5));
+    let other = remote.usage_analytics(None, None, None, Some("model-b"), "day", 500).unwrap();
+    assert_eq!(other.end_to_end_speed_samples, 0);
+    assert_eq!(other.end_to_end_tokens_per_second, None);
 }
 
 #[test]
@@ -131,14 +206,14 @@ fn legacy_days_keep_count_and_date_without_inventing_hours() {
     assert!(seen.heatmap.is_empty());
     assert!(seen.records.is_empty());
     assert!(!seen.truncated_records);
-    let hours = store.usage_analytics(None, None, None, "hour", 500).unwrap();
+    let hours = store.usage_analytics(None, None, None, None, "hour", 500).unwrap();
     assert!(hours.buckets.is_empty());
     let (start, end): (String, String) = store.conn.lock().unwrap().query_row(
         "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', '2026-11-05 00:00:00', 'utc'),
                 strftime('%Y-%m-%dT%H:%M:%fZ', '2026-11-06 00:00:00', 'utc')",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
-    assert_eq!(store.usage_analytics(Some(&start), Some(&end), None, "day", 500).unwrap().input_tokens, 1000);
+    assert_eq!(store.usage_analytics(Some(&start), Some(&end), None, None, "day", 500).unwrap().input_tokens, 1000);
 }
 
 #[test]
@@ -347,7 +422,7 @@ fn charts_and_summary_reuse_one_snapshot_without_rewriting_it() {
         store.conn.lock().unwrap().query_row("SELECT total_changes()", [], |row| row.get(0)).unwrap()
     };
     let after_build = changes();
-    let days = store.usage_calendar(None, None, None).unwrap();
+    let days = store.usage_calendar(None, None, None, None).unwrap();
     assert_eq!(serde_json::to_value(days).unwrap(), serde_json::to_value(&seen.buckets).unwrap());
     assert_eq!(store.summary().unwrap().total_tokens, 120);
     assert_eq!(store.usage_records(200).unwrap().len(), 1);
@@ -370,7 +445,7 @@ fn snapshot_rebuilds_after_local_edits_and_remote_removal() {
     assert_eq!(analytics(&store).input_tokens, 110);
     store.replace_remote_usage_ledger("source", 2, &CloudUsageLedger { format: 2, records: Vec::new() }).unwrap();
     assert_eq!(analytics(&store).input_tokens, 10);
-    assert_eq!(store.usage_calendar(None, None, None).unwrap().len(), 1);
+    assert_eq!(store.usage_calendar(None, None, None, None).unwrap().len(), 1);
 }
 
 #[test]
@@ -395,7 +470,7 @@ fn calendar_only_query_preserves_filters_and_legacy_day_counts() {
     let mut old = legacy();
     old.source = "qoder".into();
     store.replace_remote_usage_totals("legacy", &[old]).unwrap();
-    let selected = store.usage_calendar(None, None, Some("qoder")).unwrap();
+    let selected = store.usage_calendar(None, None, Some("qoder"), None).unwrap();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].label, "2026-11-05");
     assert_eq!(selected[0].record_count, 120);
@@ -404,8 +479,8 @@ fn calendar_only_query_preserves_filters_and_legacy_day_counts() {
                 strftime('%Y-%m-%dT%H:%M:%fZ', '2026-11-06 00:00:00', 'utc')",
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
-    let days = store.usage_calendar(Some(&start), Some(&end), None).unwrap();
-    let full = store.usage_analytics(Some(&start), Some(&end), None, "day", 500).unwrap();
+    let days = store.usage_calendar(Some(&start), Some(&end), None, None).unwrap();
+    let full = store.usage_analytics(Some(&start), Some(&end), None, None, "day", 500).unwrap();
     assert_eq!(serde_json::to_value(days).unwrap(), serde_json::to_value(full.buckets).unwrap());
 }
 

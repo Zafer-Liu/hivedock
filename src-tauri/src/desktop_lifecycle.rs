@@ -72,8 +72,8 @@ fn open_window(app: &AppHandle) {
 fn update_language(app: &AppHandle, language: &str) {
     if let Some(menu) = app.try_state::<TrayMenu>() {
         let english = language.starts_with("en");
-        let _ = menu.open.set_text(if english { "Open Vibe Assistant" } else { "打开智管" });
-        let _ = menu.quit.set_text(if english { "Quit Vibe Assistant" } else { "退出智管" });
+        let _ = menu.open.set_text(if english { "Open HiveDock" } else { "打开 HiveDock" });
+        let _ = menu.quit.set_text(if english { "Quit HiveDock" } else { "退出 HiveDock" });
     }
 }
 
@@ -84,12 +84,12 @@ pub fn setup(app: &AppHandle) {
     if let Err(error) = setup_tray(app) { eprintln!("[desktop] tray unavailable: {error}"); }
 }
 fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let open = MenuItem::with_id(app, "workspace-open", "打开智管", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "workspace-exit", "退出智管", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "workspace-open", "打开 HiveDock", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "workspace-exit", "退出 HiveDock", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let icon = app.default_window_icon().ok_or("Application tray icon missing")?.clone();
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon).tooltip("Vibe Assistant").menu(&menu).show_menu_on_left_click(false)
+        .icon(icon).tooltip("HiveDock").menu(&menu).show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "workspace-open" => open_window(app),
             // Explicit tray Quit always exits, even if window-close means Background.

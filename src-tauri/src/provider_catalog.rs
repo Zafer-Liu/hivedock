@@ -187,69 +187,11 @@ fn seed_providers() -> Vec<ProviderConfig> {
 }
 
 fn providers_path() -> Result<PathBuf, String> {
-    let dir = dirs_next::config_dir()
-        .ok_or("无法定位配置目录")?
-        .join("agent-manager");
+    let dir = crate::app_paths::config_root()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(PROVIDERS_FILE))
 }
 
-pub fn load_providers() -> Result<Vec<ProviderConfig>, String> {
-    use crate::model_registry::{read_optional, sanitized_bytes, Cleanup, Registry, CATALOG};
-    let registry = Registry::shared()?;
-    if !registry.migrated(CATALOG)? {
-        let path = providers_path()?;
-        let source = read_optional(&path)?;
-        let raw = source
-            .as_ref()
-            .map(|(v, _)| v.clone())
-            .unwrap_or_else(|| serde_json::json!([]));
-        let providers: Vec<ProviderConfig> =
-            serde_json::from_value(raw.clone()).map_err(|_| "旧供应商配置字段损坏，已停止迁移")?;
-        let cleanups = source
-            .map(|(v, bytes)| {
-                Ok::<Cleanup, String>(Cleanup {
-                    path,
-                    original: bytes,
-                    sanitized: sanitized_bytes(&v)?,
-                })
-            })
-            .transpose()?
-            .into_iter()
-            .collect();
-        registry.import(
-            CATALOG,
-            providers
-                .iter()
-                .map(serde_json::to_value)
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?,
-            raw,
-            None,
-            cleanups,
-        )?;
-    }
-    let mut providers: Vec<ProviderConfig> = registry
-        .documents(CATALOG)?
-        .into_iter()
-        .map(serde_json::from_value)
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-    for seed in seed_providers() {
-        if !providers.iter().any(|p| p.id == seed.id) {
-            registry.save(
-                CATALOG,
-                &serde_json::to_value(&seed).map_err(|e| e.to_string())?,
-                None,
-            )?;
-            providers.push(seed);
-        }
-    }
-    for provider in &mut providers {
-        provider.api_key = None;
-    }
-    Ok(providers)
-}
 /// Pricing reads no credentials and never opens/unlocks the native vault.
 /// Until first credential migration, legacy JSON is a read-only compatibility source.
 pub(crate) fn pricing_snapshot() -> Result<Vec<ProviderConfig>,String> {
@@ -351,38 +293,6 @@ pub fn catalog_lookup_by_alias(
     Ok(Some((provider_id, model_id, price)))
 }
 
-pub fn set_user_price_override(
-    conn: &Connection,
-    provider_id: &str,
-    model_id: &str,
-    price: &ModelPrice,
-) -> Result<(), String> {
-    ensure_catalog_table(conn)?;
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    conn.execute(
-        "INSERT INTO model_catalog
-           (provider_id, model_id, aliases, input_per_mtok, output_per_mtok,
-            cache_read_per_mtok, cache_write_per_mtok, source, updated_at)
-         VALUES (?1, ?2, '[]', ?3, ?4, ?5, ?6, 'user_override', ?7)
-         ON CONFLICT(provider_id, model_id) DO UPDATE SET
-           input_per_mtok=excluded.input_per_mtok, output_per_mtok=excluded.output_per_mtok,
-           cache_read_per_mtok=excluded.cache_read_per_mtok,
-           cache_write_per_mtok=excluded.cache_write_per_mtok,
-           source='user_override', updated_at=excluded.updated_at",
-        params![
-            provider_id,
-            model_id,
-            price.input_per_mtok,
-            price.output_per_mtok,
-            price.cache_read_per_mtok,
-            price.cache_write_per_mtok,
-            now
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // models.dev 同步
 // ---------------------------------------------------------------------------
@@ -392,7 +302,7 @@ pub fn set_user_price_override(
 pub(crate) type ModelCatalogRows = Vec<(String, String, Option<ModelPrice>)>;
 
 pub(crate) fn fetch_models_dev() -> Result<ModelCatalogRows, String> {
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::network_proxy::blocking_builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())?;

@@ -7,9 +7,7 @@ use std::sync::{Mutex, OnceLock};
 static VERIFIED_WRITE_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
 pub(super) fn open_database() -> Result<Connection, String> {
-    let dir = dirs_next::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("agent-manager");
+    let dir = crate::app_paths::config_root()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("create data directory {}: {e}", dir.display()))?;
     let path = dir.join("telemetry.sqlite3");
     let conn = Connection::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
@@ -17,14 +15,49 @@ pub(super) fn open_database() -> Result<Connection, String> {
     conn.pragma_update(None, "busy_timeout", 8000)
         .map_err(|e| format!("set busy_timeout on {}: {e}", path.display()))?;
     probe_write_access(&conn, &path)?;
-    initialize_database(conn).map_err(|e| format!("initialize schema in {}: {e}", path.display()))
+    let conn = initialize_database(conn).map_err(|e| format!("initialize schema in {}: {e}", path.display()))?;
+    // This is only a read optimization; don't invalidate older clients' schema
+    // guards or make the ledger unavailable if the index cannot be created.
+    if let Err(error) = ensure_l1_session_list_index(&conn) {
+        eprintln!("[startup-perf] phase=database.l1_session_list_index status=failed: {error}");
+    }
+    Ok(conn)
+}
+
+fn ensure_l1_session_list_index(conn: &Connection) -> Result<(), String> {
+    let _phase = crate::startup::phase("database.l1_session_list_index");
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_agent_events_l1_session_list
+             ON agent_events(l1_state, id DESC)
+          WHERE conversation_state = 'full'
+            AND conversation_text IS NOT NULL AND conversation_text != '';",
+    ).map_err(|error| error.to_string())
+}
+
+/// A data-plane relay never initializes schema or recovers GUI model jobs.
+/// Busy telemetry is optional evidence; a short lock budget leaves time for
+/// the launcher to hand off (or transparently fall back) before the MCP deadline.
+pub(super) fn open_existing_for_mcp_relay() -> Result<Connection, String> {
+    let path = crate::app_paths::config_root().map_err(|_| "relay database unavailable")?.join("telemetry.sqlite3");
+    open_existing_for_mcp_relay_at(&path)
+}
+
+fn open_existing_for_mcp_relay_at(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|_| "relay database unavailable".to_string())?;
+    conn.busy_timeout(std::time::Duration::from_millis(50)).map_err(|e| e.to_string())?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(|e| e.to_string())?;
+    if version != SCHEMA_VERSION { return Err("relay schema unavailable".into()); }
+    conn.pragma_update(None, "foreign_keys", true).map_err(|e| e.to_string())?;
+    Ok(conn)
 }
 
 /// A capability can only refer to an already initialized store. Evidence reads
 /// must not migrate, probe-write, or recover unrelated model jobs on a request.
 pub(super) fn open_existing_for_evidence(budget: &crate::memory_retrieval::RecallBudget) -> Result<Connection, String> {
     budget.remaining()?;
-    let path = dirs_next::config_dir().ok_or("unavailable")?.join("agent-manager").join("telemetry.sqlite3");
+    let path = crate::app_paths::config_root().map_err(|_| "unavailable")?.join("telemetry.sqlite3");
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|_| "unavailable".to_string())?;
     conn.busy_timeout(budget.remaining()?.min(std::time::Duration::from_millis(10))).map_err(|_| "unavailable".to_string())?;
@@ -98,6 +131,34 @@ fn ensure_writable_connection(conn: &Connection, path: &std::path::Path) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_relay_open_needs_no_write_probe_or_schema_migration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("relay.sqlite3");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch(&format!(
+            "PRAGMA journal_mode=WAL; PRAGMA user_version={SCHEMA_VERSION}; \
+             CREATE TABLE untouched (value TEXT); INSERT INTO untouched VALUES ('running'); \
+             BEGIN IMMEDIATE;"
+        )).unwrap();
+        // Another process owns the writer lock. A relay must still open without
+        // DDL, write probes, migrations, or the GUI's interrupted-job recovery.
+        let relay = open_existing_for_mcp_relay_at(&path).unwrap();
+        assert_eq!(relay.query_row("SELECT value FROM untouched", [], |row| row.get::<_, String>(0)).unwrap(), "running");
+        assert_eq!(relay.pragma_query_value(None, "busy_timeout", |row| row.get::<_, i64>(0)).unwrap(), 50);
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn mcp_relay_rejects_uninitialized_database_without_creating_tables() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("uninitialized.sqlite3");
+        let existing = Connection::open(&path).unwrap();
+        assert!(open_existing_for_mcp_relay_at(&path).is_err());
+        assert_eq!(existing.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(existing.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 0);
+    }
 
     fn classification_store_on_disk(path: &std::path::Path) -> crate::telemetry_store::TelemetryStore {
         let conn = initialize_database(Connection::open(path).unwrap()).unwrap();
@@ -228,6 +289,43 @@ mod tests {
         assert_eq!(timestamp, "2026-11-06T01:00:00.000Z");
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn version_eight_upgrade_does_not_purge_historical_conversations() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        conn.execute_batch(
+            "DROP TABLE l0_purge_keys; PRAGMA user_version=8;
+             INSERT INTO agent_events(event_key, source, session_id, event_type, occurred_at, payload_json,
+                 conversation_state, conversation_text, l1_state)
+             VALUES ('old-event', 'claude', 'old-session', 'Stop', '2026-12-02T00:00:00Z', '{}', 'full', 'keep me', 'stored');
+             INSERT INTO l1_deletion_tombstones(memory_id, deleted_at) VALUES ('old-memory', '2026-12-02T00:00:00Z');",
+        ).unwrap();
+        let conn = initialize_database(conn).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM l0_purge_keys", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT conversation_text FROM agent_events WHERE event_key = 'old-event'", [],
+            |row| row.get::<_, String>(0)).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn l1_session_list_index_is_additive_and_supports_bounded_state_queries() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        ensure_l1_session_list_index(&conn).unwrap();
+        ensure_l1_session_list_index(&conn).unwrap();
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let mut plan = conn.prepare(
+            "EXPLAIN QUERY PLAN SELECT event_key, substr(conversation_text, 1, 160)
+               FROM agent_events
+              WHERE conversation_state = 'full' AND l1_state = ?1
+                AND conversation_text IS NOT NULL AND conversation_text != ''
+              ORDER BY id DESC LIMIT ?2",
+        ).unwrap();
+        let steps = plan.query_map(rusqlite::params!["pending", 200], |row| row.get::<_, String>(3))
+            .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(steps.iter().any(|step| step.contains("idx_agent_events_l1_session_list")), "{steps:?}");
+        assert!(!steps.iter().any(|step| step.contains("TEMP B-TREE")), "{steps:?}");
     }
 
     #[test]
@@ -437,7 +535,11 @@ mod tests {
 }
 
 /// Increment whenever a durable table, column, trigger or data migration changes.
-const SCHEMA_VERSION: i64 = 6;
+pub(super) const SCHEMA_VERSION: i64 = 10;
+
+pub(crate) const fn supported_schema_version() -> i64 {
+    SCHEMA_VERSION
+}
 
 /// Shared by production and isolated tests. Normal opens configure a connection
 /// and read one version number; historical repairs run only during migration.
@@ -460,7 +562,11 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
         let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
         if current > SCHEMA_VERSION { return Err("数据库已由更新的应用迁移，请更新应用".into()); }
-        if current < 1 { migrate_database_schema(&mut conn)?; }
+        if current < 1 {
+            migrate_database_schema(&mut conn)?;
+        } else if current < 8 {
+            super::cloud_usage::initialize(&conn)?;
+        }
         if current < 2 {
             super::projections::initialize(&conn)?;
             super::memory_queries::initialize(&conn)?;
@@ -485,6 +591,15 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
         if current < 6 {
             super::domain_merge::initialize(&conn)?;
             super::domain_merge::merge_duplicate_names(&conn)?;
+        }
+        if (2..8).contains(&current) {
+            super::projections::refresh_usage_timing_triggers(&conn)?;
+        }
+        if current < 9 {
+            super::conversation_purge::initialize(&conn)?;
+        }
+        if current < 10 {
+            super::memory_queries::initialize_browse(&conn)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|error| error.to_string())?;
         conn.execute_batch("COMMIT").map_err(|error| error.to_string())
@@ -1118,7 +1233,7 @@ fn add_column_if_missing(conn: &Connection, column: &str, declaration: &str) -> 
 }
 
 /// 通用幂等加列（PRD 一期给 usage_records 加定价维度用）。
-fn add_column_if_missing_in(
+pub(super) fn add_column_if_missing_in(
     conn: &Connection,
     table: &str,
     column: &str,

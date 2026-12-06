@@ -59,7 +59,7 @@ pub(crate) async fn wait_for_memory_extraction_config_change() {
 pub(crate) fn memory_extraction_config_fingerprint() -> Result<[u8; 32], String> {
     use rusqlite::OptionalExtension;
     let mirror_config = || -> Result<MemoryExtractionConfig, String> {
-        match std::fs::read_to_string(memory_extraction_config_path()) {
+        match std::fs::read_to_string(memory_extraction_config_path()?) {
             Ok(text) => serde_json::from_str(&text).map_err(|_| "记忆提取配置无法解析".into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(MemoryExtractionConfig::default()),
             Err(_) => Err("记忆提取配置无法读取".into()),
@@ -224,25 +224,16 @@ pub fn builtin_defaults(
     m
 }
 
-fn config_path() -> std::path::PathBuf {
-    dirs_next::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("agent-manager")
-        .join("llm_config.json")
+fn config_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::app_paths::data_root()?.join("llm_config.json"))
 }
 
-fn memory_extraction_config_path() -> std::path::PathBuf {
-    dirs_next::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("agent-manager")
-        .join("memory_extraction.json")
+fn memory_extraction_config_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::app_paths::data_root()?.join("memory_extraction.json"))
 }
 
-fn ollama_config_path() -> std::path::PathBuf {
-    dirs_next::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("agent-manager")
-        .join("ollama_config.json")
+fn ollama_config_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::app_paths::data_root()?.join("ollama_config.json"))
 }
 
 pub fn ollama_config() -> OllamaConfig {
@@ -251,8 +242,8 @@ pub fn ollama_config() -> OllamaConfig {
             return config;
         }
     }
-    let config = std::fs::read_to_string(ollama_config_path())
-        .ok()
+    let config = ollama_config_path().ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     if let Some(store) = crate::telemetry_store::shared_store() {
@@ -266,7 +257,7 @@ fn save_ollama_config(config: &OllamaConfig) -> Result<(), String> {
         store.app_setting_set(OLLAMA_CONFIG_SETTING_KEY, config)?;
     }
     // Compatibility mirror; SQLite is authoritative once initialized.
-    let path = ollama_config_path();
+    let path = ollama_config_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -299,14 +290,18 @@ fn normalize_memory_extraction_config(mut config: MemoryExtractionConfig) -> Mem
 
 pub fn memory_extraction_config() -> MemoryExtractionConfig {
     if let Some(store) = crate::telemetry_store::shared_store() {
-        if let Some(config) = store.app_setting_get(MEMORY_EXTRACTION_SETTING_KEY) {
+        if let Some(config) = store.app_setting_get::<MemoryExtractionConfig>(MEMORY_EXTRACTION_SETTING_KEY) {
+            let previous_id = config.provider_id.clone();
             let normalized = normalize_memory_extraction_config(config);
-            let _ = store.app_setting_set(MEMORY_EXTRACTION_SETTING_KEY, &normalized);
+            // Status polling must not turn an unchanged config read into a write.
+            if normalized.provider_id != previous_id {
+                let _ = store.app_setting_set(MEMORY_EXTRACTION_SETTING_KEY, &normalized);
+            }
             return normalized;
         }
     }
-    let config = std::fs::read_to_string(memory_extraction_config_path())
-        .ok()
+    let config = memory_extraction_config_path().ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     let config = normalize_memory_extraction_config(config);
@@ -324,7 +319,7 @@ fn save_memory_extraction_config(config: &MemoryExtractionConfig) -> Result<(), 
     }
     // Compatibility mirror for older versions; SQLite is the authoritative
     // location once it has been initialized.
-    let path = memory_extraction_config_path();
+    let path = memory_extraction_config_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -340,7 +335,8 @@ fn load_providers() -> Result<Vec<LlmProvider>, String> {
     let registry = Registry::shared()?;
     if !registry.migrated(LLM)? {
         let primary = registry.legacy_setting(LLM_PROVIDERS_SETTING_KEY)?;
-        let mirror = read_optional(&config_path())?;
+        let path = config_path()?;
+        let mirror = read_optional(&path)?;
         let chosen = primary
             .clone()
             .or_else(|| mirror.as_ref().map(|(v, _)| v.clone()))
@@ -352,7 +348,7 @@ fn load_providers() -> Result<Vec<LlmProvider>, String> {
             .as_ref()
             .map(|(v, bytes)| {
                 Ok::<Cleanup, String>(Cleanup {
-                    path: config_path(),
+                    path,
                     original: bytes.clone(),
                     sanitized: sanitized_bytes(v)?,
                 })
@@ -516,7 +512,7 @@ pub fn ollama_config_set(config: OllamaConfig) -> Result<(), String> {
 #[tauri::command]
 pub async fn test_ollama_connection(base_url: String) -> Result<OllamaTestResult, String> {
     let base = normalize_ollama_base_url(&base_url)?;
-    let client = reqwest::Client::builder()
+    let client = crate::network_proxy::builder()
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(8))
         .build()
@@ -591,33 +587,16 @@ pub fn memory_extraction_config_set(config: MemoryExtractionConfig) -> Result<()
 /// Resolve the configured provider inside the native process.  Hook requests
 /// never receive credentials from the webview.
 pub fn memory_extraction_provider() -> Result<LlmProvider, String> {
-    let id=memory_extraction_config().provider_id.ok_or("请先在设置中选择记忆提取模型")?;
-    let provider=resolve_saved_provider(&id)?;
-    if !provider.enabled || provider.api_key.trim().is_empty() {return Err("记忆提取模型未启用或缺少 API Key".into())}
-    Ok(provider)
+    let id = memory_extraction_config().provider_id.ok_or("请先在设置中选择记忆提取模型")?;
+    memory_extraction_provider_by_id(&id)
 }
 
-/// Compatibility facade. New callers should provide a trusted purpose.
-#[allow(dead_code)]
-pub async fn complete_text(
-    provider: &LlmProvider,
-    messages: &[serde_json::Value],
-) -> Result<String, String> {
-    complete_text_with_limit(provider, messages, None).await
-}
-#[allow(dead_code)]
-pub async fn complete_text_with_limit(
-    provider: &LlmProvider,
-    messages: &[serde_json::Value],
-    output_limit: Option<u32>,
-) -> Result<String, String> {
-    complete_text_for(
-        provider,
-        messages,
-        output_limit,
-        crate::llm_trace::ModelPurpose::Interactive,
-    )
-    .await
+pub(crate) fn memory_extraction_provider_by_id(id: &str) -> Result<LlmProvider, String> {
+    let provider = resolve_saved_provider(id)?;
+    if !provider.enabled || provider.api_key.trim().is_empty() {
+        return Err("记忆提取模型未启用或缺少 API Key".into());
+    }
+    Ok(provider)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -725,7 +704,7 @@ async fn send_text_request(
         // answer intact and prevents our safety filter from discarding it.
         body["reasoning_split"] = serde_json::json!(true);
     }
-    let client = reqwest::Client::builder()
+    let client = crate::network_proxy::builder()
         .connect_timeout(std::time::Duration::from_secs(20))
         .pool_max_idle_per_host(0)
         .build()
@@ -919,7 +898,9 @@ pub async fn test_llm_provider(provider: LlmProvider) -> Result<String, String> 
         return Err("API key is empty".to_string());
     }
 
-    let client = reqwest::Client::new();
+    let client = crate::network_proxy::builder()
+        .build()
+        .map_err(|error| format!("无法创建模型连接: {error}"))?;
     let url = format!(
         "{}/chat/completions",
         provider.base_url.trim_end_matches('/')
@@ -997,7 +978,7 @@ pub async fn list_llm_models(
         return Err("请先填写 API 密钥再获取模型列表".to_string());
     }
     let url = format!("{base}/models");
-    let client = reqwest::Client::builder()
+    let client = crate::network_proxy::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(20))
         .build()

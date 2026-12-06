@@ -14,7 +14,7 @@
 //!   （相对模块说明符按 profile 目录解析，无需 pnpm/package.json 改动）
 //!
 //! 插件只上报调用边界（MCP 服务名、工具名、成功/失败），绝不上报工具参数
-//! 或返回正文；数据经智管本地 HTTP（`POST /mcp/observation?source=dsh`）
+//! 或返回正文；数据经 HiveDock 本地 HTTP（`POST /mcp/observation?source=dsh`）
 //! 写入 `mcp_call_observations`，origin 为 `dsh_plugin`。
 //! `cordis.patch.yml` 被热重载，条目写入后运行中的 DSH 即时生效。
 
@@ -26,156 +26,14 @@ use sha2::{Digest, Sha256};
 /// cordis patch 条目与插件文件共用的稳定 id。
 pub(crate) const PLUGIN_ENTRY_ID: &str = "agent-manager-mcp-observe";
 const PLUGIN_FILE_NAME: &str = "agent-manager-mcp-observe.mjs";
-/// 相对模块说明符：include 层的 baseUrl 是 profile 目录。
-#[allow(dead_code)] // 遗留安装路径：保留旧插件形态作文档，迁移只用 uninstall/status
-const PLUGIN_RELATIVE_NAME: &str = "./plugins/agent-manager-mcp-observe.mjs";
 
-// ── 路径与端点 ────────────────────────────────────────────────────────────────
-
-fn profile_dir() -> Option<PathBuf> {
-    crate::agent_sources::dsh_home().map(|home| home.join("profiles").join("desktop"))
-}
+// ── 路径 ──────────────────────────────────────────────────────────────────────
 
 pub(crate) fn plugin_path() -> Option<PathBuf> {
-    profile_dir().map(|dir| dir.join("plugins").join(PLUGIN_FILE_NAME))
+    crate::dsh_mcp::desktop_profile_dir().map(|dir| dir.join("plugins").join(PLUGIN_FILE_NAME))
 }
 
-/// 插件回传地址：与记忆注入插件共用智管本地 HTTP 服务（端口 9420）。
-#[allow(dead_code)]
-pub(crate) fn endpoint() -> String {
-    format!(
-        "http://127.0.0.1:{}/mcp/observation?source=dsh",
-        crate::agent_http::AGENT_HTTP_PORT
-    )
-}
-
-// ── 插件源码 ──────────────────────────────────────────────────────────────────
-
-/// 插件 JS：ESM、零依赖（仅 Node 内置能力），由智管整份分发与升级。
-#[allow(dead_code)]
-fn plugin_source() -> &'static str {
-    r#"// Agent Manager (智管) MCP observation bridge for DeepSeek Harness.
-// Installed and updated by Agent Manager; manual edits will be overwritten.
-// Mechanism: cordis session/event listener on tool/call + tool/result.
-export const name = "agent-manager-mcp-observe";
-
-const MCP_PREFIX = "mcp__";
-
-export function apply(ctx, config) {
-  const endpoint = typeof config?.endpoint === "string" ? config.endpoint : "";
-  if (endpoint === "") return;
-  const timeoutMs = Number.isFinite(config?.timeoutMs) ? config.timeoutMs : 1500;
-  const maxInflight = Number.isFinite(config?.maxInflight) ? config.maxInflight : 8;
-  const maxPending = Number.isFinite(config?.maxPending) ? config.maxPending : 512;
-  const inflight = new Set();
-  const pending = new Map();
-
-  const post = (payload) => {
-    if (inflight.size >= maxInflight) return;
-    const task = fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
-    }).catch(() => {}).finally(() => { inflight.delete(task); });
-    inflight.add(task);
-  };
-
-  const splitToolName = (name) => {
-    if (typeof name !== "string" || !name.startsWith(MCP_PREFIX)) return undefined;
-    const rest = name.slice(MCP_PREFIX.length);
-    const index = rest.indexOf("__");
-    if (index <= 0) return undefined;
-    const server = rest.slice(0, index);
-    const tool = rest.slice(index + 2);
-    if (server === "" || tool === "") return undefined;
-    return { server, tool };
-  };
-
-  const remember = (key, value) => {
-    if (pending.size >= maxPending) {
-      const oldest = pending.keys().next().value;
-      if (oldest !== undefined) pending.delete(oldest);
-    }
-    pending.set(key, value);
-  };
-
-  const failureOf = (data) => {
-    const message = data?.message;
-    const error = data?.error;
-    const failed = message?.isError === true || (error !== undefined && error !== null);
-    if (!failed) return { status: "success" };
-    const payload = {
-      status: "failed",
-      error_category: "tool_error",
-      error_phase: "response",
-      failure_kind: "tool_error",
-    };
-    const name = error?.name;
-    if (typeof name === "string" && name !== "") payload.error_reason = name;
-    const code = error?.info?.code;
-    if (typeof code === "number" && Number.isSafeInteger(code)) payload.error_code = code;
-    return payload;
-  };
-
-  const listener = (session, event) => {
-    try {
-      const sessionId = typeof session?.id === "string"
-        ? session.id
-        : (typeof session?.header?.id === "string" ? session.header.id : "");
-      if (sessionId === "") return;
-      const surfaceOp = event?.surfaceOp;
-      if (surfaceOp !== undefined && surfaceOp !== "append") return;
-      const type = event?.type;
-      const data = event?.data;
-      if (data === undefined || data === null) return;
-      if (type === "tool/call") {
-        const parsed = splitToolName(data.name);
-        const callId = typeof data.callId === "string" ? data.callId : "";
-        if (parsed === undefined || callId === "") return;
-        remember(sessionId + ":" + callId, parsed);
-        post({
-          event: "call_start",
-          session_id: sessionId,
-          call_id: callId,
-          server: parsed.server,
-          tool: parsed.tool,
-        });
-        return;
-      }
-      if (type === "tool/result") {
-        const callId = typeof data.message?.toolCallId === "string" ? data.message.toolCallId : "";
-        if (callId === "") return;
-        const key = sessionId + ":" + callId;
-        const started = pending.get(key);
-        if (started === undefined) return;
-        pending.delete(key);
-        post({
-          event: "call_end",
-          session_id: sessionId,
-          call_id: callId,
-          server: started.server,
-          tool: started.tool,
-          ...failureOf(data),
-        });
-      }
-    } catch {}
-  };
-
-  ctx.on("session/event", listener);
-}
-"#
-}
-
-// ── patch 条目渲染与移除 ──────────────────────────────────────────────────────
-
-#[allow(dead_code)]
-fn render_entry() -> String {
-    format!(
-        "- insert:\n    - id: {PLUGIN_ENTRY_ID}\n      name: {PLUGIN_RELATIVE_NAME}\n      config:\n        endpoint: {}\n        timeoutMs: 1500\n        maxInflight: 8\n        maxPending: 512",
-        crate::dsh_mcp::yaml_quote(&endpoint()),
-    )
-}
+// ── 遗留 patch 条目移除（卸载迁移用） ─────────────────────────────────────────
 
 /// 删除含本插件 id 的顶层条目；其余内容逐字节保留。
 fn rewrite_observation_items(text: &str) -> Result<String, String> {
@@ -199,28 +57,6 @@ fn rewrite_observation_items(text: &str) -> Result<String, String> {
 }
 
 // ── 对外操作 ──────────────────────────────────────────────────────────────────
-
-/// 安装/修复观测插件：写入插件文件，并确保 patch 层恰好有一条指向它的
-/// insert 条目（幂等：先移除旧条目再追加）。
-#[allow(dead_code)]
-pub(crate) fn install() -> Result<(), String> {
-    let plugin = plugin_path()
-        .ok_or_else(|| "无法定位 DeepSeek Harness 配置目录（~/.dsh）".to_string())?;
-    let patch = crate::dsh_mcp::patch_path_or_error()?;
-    if let Some(parent) = plugin.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    crate::dsh_mcp::write_atomically(&plugin, plugin_source())?;
-    let text = match std::fs::read_to_string(&patch) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            crate::dsh_mcp::new_file_header().to_string()
-        }
-        Err(error) => return Err(format!("读取 {} 失败：{error}", patch.display())),
-    };
-    let updated = crate::dsh_mcp::append_item(rewrite_observation_items(&text)?, &render_entry());
-    crate::dsh_mcp::write_atomically(&patch, &updated)
-}
 
 /// 卸载：移除 patch 条目与插件文件。
 pub(crate) fn uninstall() -> Result<(), String> {
@@ -483,14 +319,6 @@ pub(crate) fn record_observation(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn entry_render_contains_stable_id_and_endpoint() {
-        let entry = render_entry();
-        assert!(entry.contains(&format!("id: {PLUGIN_ENTRY_ID}")));
-        assert!(entry.contains("name: ./plugins/agent-manager-mcp-observe.mjs"));
-        assert!(entry.contains("/mcp/observation?source=dsh"));
-    }
 
     #[test]
     fn call_start_parses_without_result_fields() {

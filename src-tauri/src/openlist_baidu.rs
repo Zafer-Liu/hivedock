@@ -13,12 +13,35 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-pub(super) const DAV_PATH: &str = "/dav/baidu/VibeAssistant";
+pub(super) const DAV_PATH: &str = "/dav/baidu";
 const MOUNT: &str = "/baidu";
-const FOLDER: &str = "VibeAssistant";
+const LEGACY_FOLDER: &str = "VibeAssistant";
+const HIVEDOCK_FOLDER: &str = "HiveDock";
 const DRIVER: &str = "BaiduNetdisk";
 const RENEW_API: &str = "https://api.oplist.org/baiduyun/renewapi";
-const OWNER_PREFIX: &str = "VibeAssistant/openlist-baidu/v1/";
+const OWNER_PREFIX: &str = "HiveDock/openlist-baidu/v1/";
+const LEGACY_OWNER_PREFIX: &str = "VibeAssistant/openlist-baidu/v1/";
+const BOTH_VAULTS: &str = "百度网盘同时存在旧版和 HiveDock 记忆库，同步已暂停，请先确认哪份是有效的记忆库。";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum VaultLocation {
+    Legacy,
+    HiveDock,
+}
+
+impl VaultLocation {
+    pub(super) fn folder(self) -> String {
+        match self {
+            Self::Legacy => format!("{LEGACY_FOLDER}/{}", crate::vault_remote::VAULT_FOLDER),
+            Self::HiveDock => HIVEDOCK_FOLDER.into(),
+        }
+    }
+
+    pub(super) fn file(self) -> String {
+        format!("/{}/{}", self.folder(), crate::vault_remote::VAULT_FILE)
+    }
+}
 const CONFLICT: &str = "OpenList 的 /baidu 与其他挂载冲突，请检查本机 OpenList 配置。";
 const BAD_MOUNT: &str =
     "百度网盘挂载未就绪，请检查网络或重新获取 OpenList 共享应用的刷新令牌后重试。";
@@ -31,6 +54,7 @@ const STILL_PENDING: &str =
     "仍在等待 OpenList 完成百度网盘挂载。请稍后再点「一键部署」，应用会先检查已有挂载。";
 const MAX_REPLY: u64 = 16 * 1024 * 1024;
 
+#[derive(Clone)]
 struct Api {
     client: Client,
     base: String,
@@ -251,10 +275,18 @@ struct Storage {
     policy: StoragePolicy,
 }
 
-fn owner_marker(refresh: &str) -> String {
+fn owner_marker(refresh: &str, prefix: &str) -> String {
     // OpenList rotates refresh_token in place. Remember which input authorized this mount
     // so retrying with the original input keeps the rotated credentials in the database.
-    format!("{OWNER_PREFIX}{:x}", Sha256::digest(refresh.as_bytes()))
+    format!("{prefix}{:x}", Sha256::digest(refresh.as_bytes()))
+}
+
+fn owner_prefix(remark: &str) -> Option<&'static str> {
+    [OWNER_PREFIX, LEGACY_OWNER_PREFIX].into_iter().find(|&prefix| {
+        remark.strip_prefix(prefix).is_some_and(|hash| {
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    })
 }
 
 fn owned_mount(rows: Vec<Storage>) -> Result<Option<Storage>, String> {
@@ -266,10 +298,7 @@ fn owned_mount(rows: Vec<Storage>) -> Result<Option<Storage>, String> {
         if row.mount_path == MOUNT
             && row.driver == DRIVER
             && owned.is_none()
-            && row
-                .remark
-                .strip_prefix(OWNER_PREFIX)
-                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            && owner_prefix(&row.remark).is_some()
         {
             owned = Some(row);
             continue;
@@ -375,13 +404,20 @@ fn initialized_storage(
 }
 
 fn ensure_mount(api: &Api, refresh: &str) -> Result<(), String> {
-    let marker = owner_marker(refresh);
+    let listed = listed_storage(api)?;
+    // Keep the remark format of an existing mount so the same grant keeps its
+    // rotated credentials and the mount remains recognizable to older versions.
+    let prefix = listed
+        .as_ref()
+        .and_then(|row| owner_prefix(&row.remark))
+        .unwrap_or(OWNER_PREFIX);
+    let marker = owner_marker(refresh, prefix);
     let mut body = json!(StoragePolicy::baidu());
     body["mount_path"] = json!(MOUNT);
     body["driver"] = json!(DRIVER);
     body["remark"] = json!(marker);
     body["status"] = json!("");
-    let (id, previous_marker) = if let Some(listed) = listed_storage(api)? {
+    let (id, previous_marker) = if let Some(listed) = listed {
         let id = Some(listed.id);
         let row = initialized_storage(api, id, &listed.remark, None, true)?;
         let (addition, ready) = row.plan_grant(&marker, refresh)?;
@@ -439,66 +475,121 @@ struct Entry {
     is_dir: bool,
 }
 
-fn needs_mkdir(entries: Vec<Entry>) -> Result<bool, String> {
+fn has_entry(entries: &[Entry], name: &str, is_dir: bool) -> Result<bool, String> {
     let mut found = false;
     for entry in entries {
         if entry.name.is_empty() {
             return Err(BAD_PAGE.into());
         }
-        if entry.name.eq_ignore_ascii_case(FOLDER) {
-            if entry.name != FOLDER || !entry.is_dir || found {
-                return Err(
-                    "百度网盘根目录已存在与 VibeAssistant 同名的文件或大小写冲突的条目。".into(),
-                );
+        if entry.name.eq_ignore_ascii_case(name) {
+            if entry.name != name || entry.is_dir != is_dir || found {
+                return Err(format!("百度网盘存在与 {name} 冲突的条目，无法确认记忆库位置。"));
             }
             found = true;
         }
     }
-    Ok(!found)
+    Ok(found)
 }
 
-fn ensure_folder(api: &Api) -> Result<(), String> {
-    let path = format!("{MOUNT}/{FOLDER}");
-    // Get on a mount point can succeed without contacting Baidu. Force one complete remote
-    // root listing before deciding to make a directory. PageReq.Validate maps 0 to MaxInt.
-    let root: Page<Entry> = api.call(
+fn list_folder(api: &Api, path: &str) -> Result<Vec<Entry>, String> {
+    // Get on a mount point can succeed without contacting Baidu. Use a complete,
+    // refreshed listing before treating a path as absent. PageReq maps 0 to MaxInt.
+    let page: Page<Entry> = api.call(
         "/api/fs/list",
-        Some(&json!({"path": MOUNT, "refresh": true, "page": 1, "per_page": 0})),
-        "读取百度网盘根目录",
+        Some(&json!({"path": path, "refresh": true, "page": 1, "per_page": 0})),
+        "读取百度网盘目录",
     )?;
-    if needs_mkdir(root.checked(usize::MAX)?)? {
-        api.call::<()>(
-            "/api/fs/mkdir",
-            Some(&json!({"path": path})),
-            "在百度网盘创建 VibeAssistant 目录",
-        )?;
+    page.checked(usize::MAX)
+}
+
+fn ensure_legacy_parent(api: &Api) -> Result<(), String> {
+    let mut path = MOUNT.to_string();
+    let mut entries = list_folder(api, &path)?;
+    for folder in [LEGACY_FOLDER, crate::vault_remote::VAULT_FOLDER] {
+        let exists = has_entry(&entries, folder, true)?;
+        path.push('/');
+        path.push_str(folder);
+        if !exists {
+            api.call::<()>(
+                "/api/fs/mkdir",
+                Some(&json!({"path": &path})),
+                "在百度网盘创建旧版记忆库目录",
+            )?;
+        }
+        entries = list_folder(api, &path)?;
     }
-    // Verify visibility and access at the exact sync directory, including after mkdir.
-    let target: Page<Entry> = api.call(
-        "/api/fs/list",
-        Some(&json!({"path": path, "refresh": true, "page": 1, "per_page": 1})),
-        "验证百度网盘 VibeAssistant 目录",
-    )?;
-    target.checked(1)?;
     Ok(())
 }
 
-pub(super) fn provision(
-    port: u16,
-    admin_password: &str,
-    refresh_token: &str,
-) -> Result<(), String> {
-    let refresh_token = refresh_token.trim();
-    if port == 0 || admin_password.is_empty() || refresh_token.is_empty() {
-        return Err("配置本机 OpenList 需要有效端口、管理员密码和百度网盘刷新令牌。".into());
+pub(super) struct VaultBrowser(Api);
+
+impl VaultBrowser {
+    pub(super) fn open(port: u16, password: &str) -> Result<Self, String> {
+        Ok(Self(authenticated_api(port, password)?))
     }
-    // Keep another configuration call from switching accounts between our list and mkdir.
-    static PROVISIONING: Mutex<()> = Mutex::new(());
-    let _guard = match PROVISIONING.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::Poisoned(poison)) => poison.into_inner(),
-        Err(TryLockError::WouldBlock) => return Err("百度网盘正在配置，请稍后重试。".into()),
-    };
+
+    fn checked_api(&self) -> Result<Api, String> {
+        let mut api = self.0.clone();
+        api.deadline = Instant::now() + PROVISION_TIMEOUT;
+        let listed = listed_storage(&api)?.ok_or(BAD_MOUNT)?;
+        let mount: Storage = api.call(
+            &format!("/api/admin/storage/get?id={}", listed.id),
+            None,
+            "读取百度网盘挂载",
+        )?;
+        let addition: Value = serde_json::from_str(&mount.addition).map_err(|_| BAD_MOUNT)?;
+        if mount.id != listed.id
+            || mount.mount_path != MOUNT
+            || mount.driver != DRIVER
+            || mount.remark != listed.remark
+            || mount.disabled
+            || mount.status != "work"
+            || mount.policy != StoragePolicy::baidu()
+            || addition["root_folder_path"].as_str() != Some("/")
+            || addition["only_list_video_file"].as_bool() != Some(false)
+        {
+            return Err(BAD_MOUNT.into());
+        }
+        Ok(api)
+    }
+
+    pub(super) fn active_vault(&self) -> Result<Option<VaultLocation>, String> {
+        use crate::vault_remote::{VAULT_FILE, VAULT_FOLDER};
+        let api = self.checked_api()?;
+        let root = list_folder(&api, MOUNT)?;
+        let legacy_dir = has_entry(&root, LEGACY_FOLDER, true)?;
+        let hivedock_dir = has_entry(&root, HIVEDOCK_FOLDER, true)?;
+        let legacy = legacy_dir
+            && has_entry(
+                &list_folder(&api, &format!("{MOUNT}/{LEGACY_FOLDER}"))?,
+                VAULT_FOLDER,
+                true,
+            )?
+            && has_entry(
+                &list_folder(&api, &format!("{MOUNT}/{}", VaultLocation::Legacy.folder()))?,
+                VAULT_FILE,
+                false,
+            )?;
+        let hivedock = hivedock_dir
+            && has_entry(
+                &list_folder(&api, &format!("{MOUNT}/{HIVEDOCK_FOLDER}"))?,
+                VAULT_FILE,
+                false,
+            )?;
+        match (legacy, hivedock) {
+            (true, true) => Err(BOTH_VAULTS.into()),
+            (true, false) => Ok(Some(VaultLocation::Legacy)),
+            (false, true) => Ok(Some(VaultLocation::HiveDock)),
+            (false, false) => Ok(None),
+        }
+    }
+
+    pub(super) fn prepare_legacy_create(&self) -> Result<(), String> {
+        ensure_legacy_parent(&self.checked_api()?)
+    }
+}
+
+fn authenticated_api(port: u16, admin_password: &str) -> Result<Api, String> {
     let mut api = Api {
         client: Client::builder()
             .no_proxy()
@@ -513,8 +604,28 @@ pub(super) fn provision(
         deadline: Instant::now() + PROVISION_TIMEOUT,
     };
     api.login(admin_password)?;
+    Ok(api)
+}
+
+pub(super) fn provision(
+    port: u16,
+    admin_password: &str,
+    refresh_token: &str,
+) -> Result<(), String> {
+    let refresh_token = refresh_token.trim();
+    if port == 0 || admin_password.is_empty() || refresh_token.is_empty() {
+        return Err("配置本机 OpenList 需要有效端口、管理员密码和百度网盘刷新令牌。".into());
+    }
+    static PROVISIONING: Mutex<()> = Mutex::new(());
+    let _guard = match PROVISIONING.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poison)) => poison.into_inner(),
+        Err(TryLockError::WouldBlock) => return Err("百度网盘正在配置，请稍后重试。".into()),
+    };
+    let api = authenticated_api(port, admin_password)?;
     ensure_mount(&api, refresh_token)?;
-    ensure_folder(&api)
+    list_folder(&api, MOUNT)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -567,14 +678,15 @@ mod tests {
         local["addition"] =
             json!(json!({"root_folder_path": storage, "mkdir_perm": "700"}).to_string());
         api.call::<Value>("/api/admin/storage/create", Some(&local), "创建测试存储")?;
-        ensure_folder(&api)?;
+        ensure_legacy_parent(&api)?;
         static LEASE: Mutex<()> = Mutex::new(());
         let connect = |port| {
-            WebDav::from_gateway(crate::baidu_gateway::Session {
-                url: format!("http://127.0.0.1:{port}{DAV_PATH}"),
-                password: zeroize::Zeroizing::new(password.clone()),
-                lease: LEASE.lock().unwrap(),
-            })
+            WebDav::from_gateway(
+                port,
+                VaultLocation::Legacy,
+                zeroize::Zeroizing::new(password.clone()),
+                LEASE.lock().unwrap(),
+            )
         };
         {
             let dav = connect(port)?;
@@ -697,7 +809,7 @@ mod tests {
         storage["id"] = json!(1);
         storage["mount_path"] = json!(MOUNT);
         storage["driver"] = json!(DRIVER);
-        storage["remark"] = json!(owner_marker(refresh));
+        storage["remark"] = json!(owner_marker(refresh, OWNER_PREFIX));
         storage["status"] = json!(status);
         storage["disabled"] = json!(false);
         storage["addition"] = json!(addition.to_string());
@@ -758,7 +870,7 @@ mod tests {
 
     #[test]
     fn refuses_foreign_mounts_and_virtual_children() {
-        let marker = owner_marker("test-seed");
+        let marker = owner_marker("test-seed", OWNER_PREFIX);
         assert!(owned_mount(vec![row(MOUNT, "user mount")]).is_err());
         for sibling in ["/baidu.balance2", "/baidu/VibeAssistant/another"] {
             assert!(owned_mount(vec![row(MOUNT, &marker), row(sibling, "")]).is_err());
@@ -770,7 +882,9 @@ mod tests {
 
     #[test]
     fn repeats_keep_rotated_tokens_and_new_grants_clear_old_access() {
-        let marker = owner_marker("first");
+        let marker = owner_marker("first", LEGACY_OWNER_PREFIX);
+        assert_eq!(owner_prefix(&marker), Some(LEGACY_OWNER_PREFIX));
+        assert_eq!(owner_prefix(&format!("{marker} ")), None);
         let mut existing = row(MOUNT, &marker);
         let mut saved = driver_addition("rotated");
         saved["AccessToken"] = json!("access");
@@ -778,7 +892,7 @@ mod tests {
         let (repeat, ready) = existing.plan_grant(&marker, "first").unwrap();
         assert!(ready && repeat == saved);
         let (changed, ready) = existing
-            .plan_grant(&owner_marker("second"), "second")
+            .plan_grant(&owner_marker("second", LEGACY_OWNER_PREFIX), "second")
             .unwrap();
         assert!(!ready);
         assert_eq!(changed["AccessToken"], "");
@@ -788,22 +902,26 @@ mod tests {
     }
 
     #[test]
-    fn mkdir_requires_a_complete_unambiguous_listing() {
+    fn discovery_requires_a_complete_unambiguous_listing() {
         fn check(bytes: &[u8]) -> Result<bool, String> {
             let page: Page<Entry> = decode(bytes, "list")?;
-            needs_mkdir(page.checked(usize::MAX)?)
+            has_entry(&page.checked(usize::MAX)?, LEGACY_FOLDER, true)
         }
-        assert_eq!(DAV_PATH, format!("/dav{MOUNT}/{FOLDER}"));
+        assert_eq!(DAV_PATH, format!("/dav{MOUNT}"));
+        assert_eq!(VaultLocation::Legacy.file(), "/VibeAssistant/agent-manager/vault.amv");
+        assert_eq!(VaultLocation::HiveDock.file(), "/HiveDock/vault.amv");
         assert_eq!(
             check(br#"{"code":200,"data":{"total":0,"content":null}}"#),
-            Ok(true)
+            Ok(false)
         );
-        assert_eq!(check(br#"{"code":200,"data":{"total":1,"content":[{"name":"VibeAssistant","is_dir":true}]}}"#), Ok(false));
+        assert_eq!(check(br#"{"code":200,"data":{"total":1,"content":[{"name":"VibeAssistant","is_dir":true}]}}"#), Ok(true));
         for bad in [
             br#"{"code":500,"message":"test-secret","data":null}"#.as_slice(),
             br#"{"code":200,"data":{"total":0}}"#,
             br#"{"code":200,"data":{"total":2,"content":[]}}"#,
             br#"{"code":200,"data":{"total":1,"content":[{"name":"VibeAssistant","is_dir":false}]}}"#,
+            br#"{"code":200,"data":{"total":1,"content":[{"name":"vibeassistant","is_dir":true}]}}"#,
+            br#"{"code":200,"data":{"total":2,"content":[{"name":"VibeAssistant","is_dir":true},{"name":"VibeAssistant","is_dir":true}]}}"#,
         ] {
             assert!(!check(bad).unwrap_err().contains("test-secret"));
         }

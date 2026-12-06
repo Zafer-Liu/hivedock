@@ -170,10 +170,8 @@ fn prepare_hook_context(path: &str, body: &str) -> (&'static str, String, Option
         } else {
             body.to_string()
         };
-        if let (Some(ingest), Some(backend)) = (
-            crate::memory_ingest::ingest_store(), crate::memory_backend::shared_backend(),
-        ) {
-            let _ = ingest.handle_hook(backend, &forwarded, source);
+        if let Some(ingest) = crate::memory_ingest::ingest_store() {
+            let _ = ingest.handle_hook(&forwarded, source);
         }
     }
     if per_turn {
@@ -194,7 +192,7 @@ fn prepare_hook_context(path: &str, body: &str) -> (&'static str, String, Option
     let (context, fingerprint) = crate::memory_mcp::hook_session_start_context(source);
     let summary = format!("会话启动注入 L3 长期记忆 + L2 工作记忆（{} 字符，指纹 {}）",
         context.chars().count(), crate::memory_mcp::context_fingerprint(&context));
-    // 智管在线时顺带刷新 dsh 注入插件的离线快照，保持回退内容与实时一致。
+    // HiveDock 在线时顺带刷新 dsh 注入插件的离线快照，保持回退内容与实时一致。
     if source == "dsh" && !context.trim().is_empty() {
         let _ = crate::dsh_injection::refresh_snapshot(&context);
     }
@@ -296,12 +294,10 @@ async fn route(
                 .filter(|source| matches!(*source, "claude" | "qoder" | "codex" | "workbuddy" | "gemini" | "antigravity"))
                 .unwrap_or("unknown");
             if let Some(ingest) = crate::memory_ingest::ingest_store() {
-                if let Some(backend) = crate::memory_backend::shared_backend() {
-                    return match ingest.handle_hook(backend, body, source) {
-                        Ok(resp) => ("200 OK", resp.to_string()),
-                        Err(error) => ("400 Bad Request", json!({"error": error}).to_string()),
-                    };
-                }
+                return match ingest.handle_hook(body, source) {
+                    Ok(resp) => ("200 OK", resp.to_string()),
+                    Err(error) => ("400 Bad Request", json!({"error": error}).to_string()),
+                };
             }
             (
                 "200 OK",

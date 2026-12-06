@@ -12,7 +12,6 @@
 
 use rusqlite::Connection;
 
-use crate::provider_catalog::load_providers;
 use crate::provider_catalog::catalog_lookup_by_alias;
 use crate::provider_catalog::catalog_price;
 use crate::provider_catalog::ModelPrice;
@@ -95,32 +94,6 @@ pub fn normalize_model(conn: &Connection, model: Option<&str>, source: &str) -> 
         model_id: model.to_string(),
         method: "source_default",
     }
-}
-
-/// base URL → 供应商 id（域名反查 providers.json）。
-#[allow(dead_code)]
-pub fn provider_by_gateway(base_url: &str) -> Option<String> {
-    let host = base_url
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .split('/')
-        .next()?
-    ;
-    let host = host.to_lowercase();
-    let providers = load_providers().ok()?;
-    providers
-        .iter()
-        .find(|provider: &&ProviderConfig| {
-            provider
-                .base_url
-                .trim_start_matches("https://")
-                .trim_start_matches("http://")
-                .split('/')
-                .next()
-                .map(|candidate| candidate.to_lowercase() == host)
-                .unwrap_or(false)
-        })
-        .map(|provider| provider.id.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -322,13 +295,5 @@ mod tests {
         );
         assert_eq!(priced.cost_usd, 0.0);
         assert_eq!(priced.pricing_source, "none");
-    }
-
-    #[test]
-    fn gateway_lookup_matches_by_host() {
-        // providers.json 是真实文件；内置预设必含 anthropic 官方域名。
-        if let Some(provider) = provider_by_gateway("https://api.anthropic.com/v1") {
-            assert_eq!(provider, "anthropic");
-        }
     }
 }

@@ -124,6 +124,7 @@ impl AutomaticScheduler {
         Self::enqueue_receipt(self.sessions.entry(id.to_string()).or_default(), buffer)
     }
 
+    #[cfg(test)]
     fn complete_pending(session: &mut Session) {
         if session.pending.as_ref().is_some_and(|b| b.event_key.is_some()) {
             let buffer = session.pending.take().unwrap();
@@ -131,6 +132,7 @@ impl AutomaticScheduler {
         }
     }
 
+    #[cfg(test)]
     pub fn request_all(&mut self) -> usize {
         // This is an explicit UI flush, so it may bypass automatic backoff.
         self.configuration_blocked_until = None;

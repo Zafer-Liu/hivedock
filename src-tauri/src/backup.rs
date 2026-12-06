@@ -22,10 +22,8 @@ const BACKUPS_DIR: &str = "memory-backups";
 const MANIFEST_FILENAME: &str = "manifest.json";
 const ARCHIVE_VERSION: u32 = 1;
 
-fn data_dir() -> PathBuf {
-    dirs_next::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("agent-manager")
+fn data_dir() -> Result<PathBuf, String> {
+    crate::app_paths::data_root()
 }
 
 #[derive(Serialize)]
@@ -101,7 +99,7 @@ pub fn config_export(
     dest_path: String,
     store: State<'_, TelemetryStore>,
 ) -> Result<ExportManifest, String> {
-    let dir = data_dir();
+    let dir = data_dir()?;
     let db_path = dir.join(DB_FILENAME);
 
     // Flush WAL into the main database file so the copy is consistent.
@@ -196,7 +194,7 @@ pub fn config_import(
     source_path: String,
     store: State<'_, TelemetryStore>,
 ) -> Result<ImportResult, String> {
-    let dir = data_dir();
+    let dir = data_dir()?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
     // Open the ZIP archive.

@@ -11,8 +11,10 @@
 //! 文件必然撞 429。参考 Magpie 的 `internal/davsync`：一轮同步 = 一次读 +
 //! 一次条件写，冲突在本地按对象裁决。
 
+use crate::openlist_baidu::{VaultBrowser, VaultLocation, DAV_PATH};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -101,6 +103,10 @@ pub trait Remote {
     fn kind(&self) -> RemoteKind;
     /// 读回信封；`None` 表示远端还没有文件。`Some(etag)` 是条件写的凭据。
     fn get(&self) -> Result<Option<(Vec<u8>, Option<String>)>, String>;
+    /// Record a successful decryption before using the vault for this device.
+    fn confirm_read(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// 条件写：`etag` 为 `None` 时仅在远端还不存在时才写（防止覆盖别人的库）。
     fn put(&self, data: &[u8], etag: Option<&str>) -> Result<PutOutcome, String>;
     /// 「测试连接」：只读探测，返回给用户看的一句话。
@@ -111,7 +117,7 @@ pub fn open(config: &RemoteConfig) -> Result<Box<dyn Remote>, String> {
     match config.kind {
         RemoteKind::Server => Err("自建服务端模式不走文件信封".into()),
         RemoteKind::WebDav => Ok(Box::new(WebDav::new(config)?)),
-        RemoteKind::Baidu => Ok(Box::new(WebDav::from_gateway(crate::baidu_gateway::connect()?)?)),
+        RemoteKind::Baidu => Ok(Box::new(BaiduRemote::new(crate::baidu_gateway::connect()?)?)),
         RemoteKind::S3 => Ok(Box::new(S3::new(config)?)),
     }
 }
@@ -129,7 +135,7 @@ fn request_timeout(method: &reqwest::Method) -> std::time::Duration {
 }
 
 fn client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+    crate::network_proxy::blocking_builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TRANSFER_TIMEOUT)
         .build()
@@ -186,6 +192,124 @@ fn normalize_etag(raw: &str) -> String {
     raw.trim().trim_start_matches("W/").trim_matches('"').to_string()
 }
 
+// ---------- Baidu ----------
+
+struct BaiduRemote {
+    browser: VaultBrowser,
+    dav: WebDav,
+    location: VaultLocation,
+    setup: RefCell<crate::baidu_gateway::Setup>,
+    initially_empty: bool,
+}
+
+impl BaiduRemote {
+    fn new(session: crate::baidu_gateway::Session) -> Result<Self, String> {
+        let browser = VaultBrowser::open(session.port, &session.password)?;
+        let found = browser.active_vault()?;
+        let location = match session.setup.vault_location {
+            Some(bound) if found != Some(bound) => return Err(Self::missing_vault(bound)),
+            Some(bound) => bound,
+            // Keep the established first-upload path during the rollback window.
+            None => found.unwrap_or(VaultLocation::Legacy),
+        };
+        let dav = WebDav::from_gateway(session.port, location, session.password, session.lease)?;
+        Ok(Self {
+            browser,
+            dav,
+            location,
+            setup: RefCell::new(session.setup),
+            initially_empty: found.is_none(),
+        })
+    }
+
+    fn missing_vault(location: VaultLocation) -> String {
+        format!("未能确认百度网盘记忆库 {}，同步已暂停。请检查网盘账号和文件位置。", location.file())
+    }
+
+    fn selected_vault_exists(&self) -> Result<bool, String> {
+        match self.browser.active_vault()? {
+            Some(found) if found == self.location => Ok(true),
+            None if self.initially_empty && self.setup.borrow().vault_location.is_none() => {
+                Ok(false)
+            }
+            _ => Err(Self::missing_vault(self.location)),
+        }
+    }
+
+    fn pin(&self) -> Result<(), String> {
+        let mut setup = self.setup.borrow_mut();
+        if setup.vault_location.is_none() {
+            setup.vault_location = Some(self.location);
+            if let Err(error) = crate::baidu_gateway::save_setup(&setup) {
+                setup.vault_location = None;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Remote for BaiduRemote {
+    fn kind(&self) -> RemoteKind {
+        RemoteKind::Baidu
+    }
+
+    fn get(&self) -> Result<Option<(Vec<u8>, Option<String>)>, String> {
+        let read = self.dav.get()?;
+        if read.is_none() && self.selected_vault_exists()? {
+            return Err(Self::missing_vault(self.location));
+        }
+        Ok(read)
+    }
+
+    fn confirm_read(&self) -> Result<(), String> {
+        if !self.selected_vault_exists()? {
+            return Err(Self::missing_vault(self.location));
+        }
+        self.pin()
+    }
+
+    fn put(&self, data: &[u8], etag: Option<&str>) -> Result<PutOutcome, String> {
+        if let Some(expected) = etag {
+            if !self.selected_vault_exists()? {
+                return Err(Self::missing_vault(self.location));
+            }
+            let actual = self
+                .dav
+                .gateway_version()?
+                .ok_or_else(|| Self::missing_vault(self.location))?;
+            if actual != expected {
+                return Ok(PutOutcome::Changed);
+            }
+            return self.dav.put(data, Some(expected));
+        }
+        if self.selected_vault_exists()? {
+            return Ok(PutOutcome::Changed);
+        }
+        self.browser.prepare_legacy_create()?;
+        if self.selected_vault_exists()? || self.dav.gateway_version()?.is_some() {
+            return Ok(PutOutcome::Changed);
+        }
+        let outcome = self.dav.put(data, None)?;
+        if matches!(outcome, PutOutcome::Written(_)) {
+            let read_back = self.dav.get()?;
+            if read_back.as_ref().map(|(bytes, _)| bytes.as_slice()) != Some(data) {
+                return Err("百度网盘首次上传后的回读内容与原始密文不匹配，同步已暂停。".into());
+            }
+            self.confirm_read()?;
+        }
+        Ok(outcome)
+    }
+
+    fn probe(&self) -> Result<String, String> {
+        if self.initially_empty {
+            Ok(format!("百度网盘可访问，首次同步将创建 {}", self.location.file()))
+        } else {
+            Ok(format!("百度网盘可访问，记忆库位于 {}", self.location.file()))
+        }
+    }
+}
+
 // ---------- WebDAV ----------
 
 // OpenList's DAV preconditions use its DAV:getetag property. A proxied Baidu
@@ -211,6 +335,7 @@ fn dav_property_etag(xml: &str) -> Option<String> {
 
 pub struct WebDav {
     base: String,
+    folder: String,
     user: String,
     pass: zeroize::Zeroizing<String>,
     client: reqwest::blocking::Client,
@@ -218,13 +343,27 @@ pub struct WebDav {
 }
 
 impl WebDav {
-    pub(super) fn from_gateway(session: crate::baidu_gateway::Session) -> Result<Self, String> {
-        let client = reqwest::blocking::Client::builder().no_proxy()
+    pub(super) fn from_gateway(
+        port: u16,
+        location: VaultLocation,
+        password: zeroize::Zeroizing<String>,
+        lease: std::sync::MutexGuard<'static, ()>,
+    ) -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT).timeout(TRANSFER_TIMEOUT)
-            .build().map_err(|_| "创建百度网盘本机连接失败")?;
-        Ok(Self { base: session.url, user: "admin".into(), pass: session.password,
-            client, gateway_lease: Some(session.lease) })
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(TRANSFER_TIMEOUT)
+            .build()
+            .map_err(|_| "创建百度网盘本机连接失败")?;
+        Ok(Self {
+            base: format!("http://127.0.0.1:{port}{DAV_PATH}"),
+            folder: location.folder(),
+            user: "admin".into(),
+            pass: password,
+            client,
+            gateway_lease: Some(lease),
+        })
     }
 
     fn new(config: &RemoteConfig) -> Result<Self, String> {
@@ -242,6 +381,7 @@ impl WebDav {
         }
         Ok(Self {
             base: url,
+            folder: VAULT_FOLDER.into(),
             user: config.user.clone(),
             pass: zeroize::Zeroizing::new(config.credential.clone()),
             client: client()?,
@@ -250,7 +390,7 @@ impl WebDav {
     }
 
     fn file_url(&self) -> String {
-        format!("{}/{}/{}", self.base, VAULT_FOLDER, VAULT_FILE)
+        format!("{}/{}/{}", self.base, self.folder, VAULT_FILE)
     }
 
     fn gateway_version(&self) -> Result<Option<String>, String> {
@@ -270,7 +410,7 @@ impl WebDav {
     }
 
     fn folder_url(&self) -> String {
-        format!("{}/{}/", self.base, VAULT_FOLDER)
+        format!("{}/{}/", self.base, self.folder)
     }
 
     fn send(
@@ -377,24 +517,27 @@ impl Remote for WebDav {
         let resp = self.send(reqwest::Method::GET, &self.file_url(), Vec::new(), Vec::new())?;
         let status = resp.status().as_u16();
         // 404 / 409 / 410：还没有信封。坚果云对空目录里的读回 409。
-        if matches!(status, 404 | 409 | 410) {
+        if matches!(status, 404 | 409 | 410) && gateway_version.is_none() {
             return Ok(None);
         }
         if status == 403 {
             return Err(format!(
                 "WebDAV 服务端不允许这个账号读取 {}/{}（HTTP 403）：请检查该目录是否存在、账号是否有权限",
-                VAULT_FOLDER, VAULT_FILE
+                self.folder, VAULT_FILE
             ));
         }
         if status != 200 {
             return Err(format!("读取 WebDAV 信封失败：HTTP {status}"));
         }
-        let etag = gateway_version.or_else(|| etag_of(&resp));
+        let etag = gateway_version.clone().or_else(|| etag_of(&resp));
         let started = std::time::Instant::now();
         let bytes = resp
             .bytes()
             .map_err(|error| request_error("WebDAV", "GET 读取响应体", 0, started.elapsed(), error))?
             .to_vec();
+        if gateway_version.is_some() && self.gateway_version()? != gateway_version {
+            return Err("百度网盘记忆库在读取期间发生变化，请重试同步。".into());
+        }
         Ok(Some((bytes, etag)))
     }
 
@@ -424,10 +567,8 @@ impl Remote for WebDav {
                 Ok(true) => false,
             }
         };
-        let mut made_dir = self.gateway_lease.is_some() && etag.is_none();
-        if made_dir {
-            self.mkcol()?;
-        }
+        // Baidu prepares and rechecks the selected directory before this PUT.
+        let mut made_dir = self.gateway_lease.is_some();
         let mut checked = false;
         loop {
             let resp = self.send(
@@ -442,7 +583,7 @@ impl Remote for WebDav {
                 200..=299 => {
                     match self.check_written(data.len()) {
                         Ok(()) => return Ok(PutOutcome::Written(written_etag.or_else(|| etag.map(String::from)))),
-                        Err(_) if !checked && conditional => {
+                        Err(_) if !checked && conditional && self.gateway_lease.is_none() => {
                             // 半个文件已是新版本：重试必须匹配它。拿不到新 ETag 时
                             // 绝不裸重试——那会把别人刚写下来的版本盖掉。
                             checked = true;
@@ -486,15 +627,6 @@ impl Remote for WebDav {
     }
 
     fn probe(&self) -> Result<String, String> {
-        if self.gateway_lease.is_some() {
-            // A settings check must not spend another vault-sized download.
-            let resp = self.send(reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
-                &self.base, Vec::new(), vec![("Depth", "0".into())])?;
-            return match resp.status().as_u16() {
-                200 | 207 => Ok("百度网盘的 VibeAssistant 目录可访问".into()),
-                status => Err(format!("百度网盘目录探测失败（HTTP {status}），请检查授权或重新部署")),
-            };
-        }
         match self.get()? {
             Some((bytes, _)) => Ok(format!(
                 "WebDAV 连接正常：已有信封 {} 字节",

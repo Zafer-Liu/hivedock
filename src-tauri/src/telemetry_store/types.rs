@@ -64,6 +64,16 @@ pub(super) struct TranscriptUsageRecord {
     pub(super) input_tokens: i64,
     pub(super) output_tokens: i64,
     pub(super) cached_tokens: i64,
+    pub(super) decode_ms: Option<i64>,
+    pub(super) turn_timing: Option<UsageTurnTiming>,
+}
+
+/// One complete turn, attached to its final usage observation for deduplication.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UsageTurnTiming {
+    pub completed_at: String,
+    pub duration_ms: i64,
+    pub output_tokens: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -79,6 +89,20 @@ pub struct TelemetryUsageRecord {
     pub output_tokens: i64,
     pub cached_tokens: i64,
     pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_timing: Option<UsageTurnTiming>,
+    // Older v2 ledgers accept `turn_timing` only on Codex. Use an additive
+    // field for the new sources so older peers still import their counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_turn_timing: Option<UsageTurnTiming>,
+}
+
+impl TelemetryUsageRecord {
+    pub(super) fn end_to_end_timing(&self) -> Option<&UsageTurnTiming> {
+        self.turn_timing.as_ref().or(self.agent_turn_timing.as_ref())
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -141,6 +165,11 @@ pub struct TelemetryUsageAnalytics {
     /// Full-range totals grouped by source/model for user-configured cost rules.
     pub cost_groups: Vec<TelemetryUsageCostGroup>,
     pub sources: Vec<String>,
+    pub models: Vec<String>,
+    pub output_tokens_per_second: Option<f64>,
+    pub speed_samples: i64,
+    pub end_to_end_tokens_per_second: Option<f64>,
+    pub end_to_end_speed_samples: i64,
 }
 
 #[derive(Clone, Serialize)]
@@ -200,21 +229,7 @@ pub struct MemoryConversationDetail {
     pub conversation_text: String,
 }
 
-/// A bounded L0 conversation candidate used as a keyword-recall fallback.
-/// It intentionally contains only the original user/assistant transcript,
-/// never raw tool payloads.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct ConversationSearchHit {
-    pub id: i64,
-    pub source: String,
-    pub session_id: String,
-    pub occurred_at: String,
-    pub score: f64,
-    pub preview: String,
-}
-
-/// A durable L1 item produced by Vibe Assistant itself.  Unlike the optional
+/// A durable L1 item produced by HiveDock itself.  Unlike the optional
 /// semantic engine, this store never needs to call another model after the
 /// conversation has already been extracted, so it remains available offline.
 #[derive(Clone, Serialize)]
@@ -486,7 +501,7 @@ pub struct CloudLayerSourceRef {
 
 /// Evidence gathered locally for one durable memory.  This mirrors the
 /// activity-first input to MindMemOS dreaming, but stays independent from its
-/// internal Qdrant and graph collections so Vibe Assistant can score its shared
+/// internal Qdrant and graph collections so HiveDock can score its shared
 /// library consistently across all adapters.
 #[derive(Clone)]
 pub struct MemoryImportanceCandidate {

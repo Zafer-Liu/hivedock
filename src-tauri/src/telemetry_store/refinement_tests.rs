@@ -522,6 +522,35 @@ fn deleting_an_applied_group_retires_its_current_result_and_prevents_undo_resurr
 }
 
 #[test]
+fn explicit_group_delete_clears_sources_of_an_applied_merge_but_not_shared_sources() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "a", "First original");
+    insert(&store, "b", "Second original");
+    insert(&store, "other", "Another memory from the same source as B");
+    {
+        let conn = store.conn.lock().unwrap();
+        for key in ["a", "b"] {
+            conn.execute(
+                "INSERT INTO agent_events(event_key, source, session_id, event_type, occurred_at, payload_json,
+                     conversation_state, conversation_text, l1_state)
+                 VALUES (?1, 'test', ?1, 'Stop', '2026-01-01T00:00:00Z', '{}', 'full', 'original text', 'stored')",
+                [key],
+            ).unwrap();
+        }
+        conn.execute("UPDATE local_memory_items SET source_event_key = 'b', ordinal = 1 WHERE id = 'other'", []).unwrap();
+    }
+    let (run, action) = plan(&store, &["a", "b"], "merge");
+    apply(&store, &run, &action);
+    assert!(store.conversation_detail_by_event_key("a").unwrap().is_some(), "merge is not deletion consent");
+    delete_group(&store, &run, &action, "applied").unwrap();
+    assert!(store.conversation_detail_by_event_key("a").unwrap().is_none());
+    assert!(store.conversation_detail_by_event_key("b").unwrap().is_some());
+    let memories = store.local_l1_memory_snapshot().unwrap();
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0].id, "other");
+}
+
+#[test]
 fn a_stale_confirmation_cannot_delete_a_newly_applied_result() {
     let store = TelemetryStore::in_memory();
     insert(&store, "a", "An original fact");

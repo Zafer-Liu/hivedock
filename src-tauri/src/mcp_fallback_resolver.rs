@@ -95,8 +95,7 @@ fn installed_node(manifest: &Manifest) -> Result<Value, String> {
 }
 
 fn config_root() -> Result<PathBuf, String> {
-    dirs_next::config_dir().map(|root| root.join("agent-manager"))
-        .ok_or_else(|| "Observation directory unavailable".into())
+    crate::app_paths::config_root()
 }
 
 fn qoder_has_transcripts(home: &Path) -> bool {

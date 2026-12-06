@@ -72,22 +72,19 @@ pub struct AgentSourceOverride {
     pub scan_enabled: Option<bool>,
 }
 
-fn overrides_path() -> PathBuf {
-    dirs_next::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("agent-manager")
-        .join("agent_source_paths.json")
+fn overrides_path() -> Result<PathBuf, String> {
+    Ok(crate::app_paths::config_root()?.join("agent_source_paths.json"))
 }
 
 fn read_overrides() -> HashMap<String, AgentSourceOverride> {
-    std::fs::read_to_string(overrides_path())
-        .ok()
+    overrides_path().ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
 }
 
 fn write_overrides(overrides: &HashMap<String, AgentSourceOverride>) -> Result<(), String> {
-    let path = overrides_path();
+    let path = overrides_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -571,11 +568,12 @@ pub fn agent_source_info(id: &str) -> Option<AgentSourceInfo> {
 }
 
 #[tauri::command]
-pub fn agent_sources_list() -> Vec<AgentSourceInfo> {
-    AGENT_SOURCE_IDS
-        .iter()
-        .filter_map(|id| agent_source_info(id))
-        .collect()
+pub async fn agent_sources_list() -> Result<Vec<AgentSourceInfo>, String> {
+    // Discovering configuration paths can walk transcript directories. Never do
+    // it on the desktop event loop, even when the list is refreshed manually.
+    tauri::async_runtime::spawn_blocking(|| {
+        AGENT_SOURCE_IDS.iter().filter_map(|id| agent_source_info(id)).collect()
+    }).await.map_err(|error| error.to_string())
 }
 
 /// 设置或清除某个 Agent 的跨设备路径覆盖。两个字段都传 None/空即恢复自动探测。

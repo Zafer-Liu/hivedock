@@ -13,8 +13,8 @@
 //! 插件行为与 Claude Code 的 Hook 注入语义一致：
 //! - 首个 pre-step（≈ SessionStart）注入 L3 长期记忆 + L2 工作记忆；
 //! - 后续步骤领取了新的用户输入时（≈ UserPromptSubmit）做指纹门控的 L3 注入；
-//! - 记忆正文实时来自智管 Hook Server 的 `POST /memory/context?source=dsh`
-//!   （端口 9420，注入即写入注入看板账本），智管未运行时回退本地快照；
+//! - 记忆正文实时来自 HiveDock Hook Server 的 `POST /memory/context?source=dsh`
+//!   （端口 9420，注入即写入注入看板账本），HiveDock 未运行时回退本地快照；
 //! - 客户端按内容 digest 去重：同一会话内相同内容绝不重复注入。
 //! `cordis.patch.yml` 被热重载，条目写入后运行中的 DSH 即时生效。
 
@@ -29,24 +29,19 @@ const PLUGIN_RELATIVE_NAME: &str = "./plugins/agent-manager-memory-inject.mjs";
 
 // ── 路径 ──────────────────────────────────────────────────────────────────────
 
-fn profile_dir() -> Option<PathBuf> {
-    crate::agent_sources::dsh_home()
-        .map(|home| home.join("profiles").join("desktop"))
-}
-
 pub(crate) fn plugin_path() -> Option<PathBuf> {
-    profile_dir().map(|dir| dir.join("plugins").join(PLUGIN_FILE_NAME))
+    crate::dsh_mcp::desktop_profile_dir().map(|dir| dir.join("plugins").join(PLUGIN_FILE_NAME))
 }
 
-fn snapshot_path() -> Option<PathBuf> {
-    profile_dir().map(|dir| dir.join("plugins").join(SNAPSHOT_FILE_NAME))
+pub(crate) fn snapshot_path() -> Option<PathBuf> {
+    crate::dsh_mcp::desktop_profile_dir().map(|dir| dir.join("plugins").join(SNAPSHOT_FILE_NAME))
 }
 
 // ── 插件源码 ──────────────────────────────────────────────────────────────────
 
-/// 插件 JS：ESM、零依赖（仅 Node 内置模块），由智管整份分发与升级。
+/// 插件 JS：ESM、零依赖（仅 Node 内置模块），由 HiveDock 整份分发与升级。
 fn plugin_source() -> &'static str {
-    r#"// Agent Manager (智管) shared-memory injection for DeepSeek Harness.
+    r#"// HiveDock shared-memory injection for DeepSeek Harness.
 // Installed and updated by Agent Manager; manual edits will be overwritten.
 // Mechanism mirror: dsh-agent-instructions (agent/pre-step + agent inbox).
 import { createHash } from "node:crypto";
@@ -290,7 +285,7 @@ pub(crate) fn status() -> (bool, Vec<String>) {
     )
 }
 
-/// 用最新会话启动正文刷新离线快照（智管在线服务注入时顺带写，离线时插件
+/// 用最新会话启动正文刷新离线快照（HiveDock 在线服务注入时顺带写，离线时插件
 /// 读到的就是最后一次在线内容）。
 pub(crate) fn refresh_snapshot(context: &str) -> Result<(), String> {
     let snapshot = snapshot_path().ok_or("无法定位 DeepSeek Harness 配置目录（~/.dsh）")?;

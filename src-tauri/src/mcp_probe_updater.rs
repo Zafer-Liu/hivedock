@@ -103,8 +103,8 @@ fn another_gui_writer() -> Result<bool, String> {
     let own = system.process(pid).ok_or("probe_owner_unavailable")?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .ok().and_then(|time| u64::try_from(time.as_millis()).ok()).ok_or("probe_clock_unavailable")?;
-    let owners = dirs_next::config_dir().ok_or("probe_owner_unavailable")?
-        .join("agent-manager").join("mcp-observation").join("update-owners");
+    let owners = crate::app_paths::config_root().map_err(|_| "probe_owner_unavailable")?
+        .join("mcp-observation").join("update-owners");
     std::fs::create_dir_all(&owners).map_err(|_| "probe_owner_unavailable")?;
     let owner = UpdateOwner { protocol: 1, pid: std::process::id(), started: own.start_time(), seen_at_ms: now };
     let mut temp = tempfile::NamedTempFile::new_in(&owners).map_err(|_| "probe_owner_unavailable")?;

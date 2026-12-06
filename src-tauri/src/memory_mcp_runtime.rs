@@ -21,13 +21,29 @@ const RETAINED_FALLBACKS: usize = 2;
 const STARTUP_GRACE: Duration = Duration::from_secs(30 * 60);
 const RETENTION_DIRECTORY: &str = ".retirement-grace";
 
+const CAPABILITY_SUFFIX: &str = ".schema";
+
+/// Record the database schema this published build can open. Missing or
+/// unreadable metadata is deliberately treated as unknown, never compatible.
+#[allow(dead_code)]
+pub fn record_capability(runtime: &Path, schema: i64) -> io::Result<()> {
+    let path = PathBuf::from(format!("{}{CAPABILITY_SUFFIX}", runtime.display()));
+    std::fs::write(path, schema.to_string())
+}
+
+#[allow(dead_code)]
+pub fn capability(runtime: &Path) -> Option<i64> {
+    std::fs::read_to_string(format!("{}{CAPABILITY_SUFFIX}", runtime.display()))
+        .ok()?.trim().parse().ok()
+}
+
 pub fn directory() -> io::Result<PathBuf> {
     directory_from_config(dirs_next::config_dir())
 }
 
 fn directory_from_config(config: Option<PathBuf>) -> io::Result<PathBuf> {
-    config.map(|root| root.join("agent-manager").join("mcp-runtime"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "memory runtime config directory unavailable"))
+    let base = config.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "memory runtime config directory unavailable"))?;
+    crate::app_paths::resolve_in(&base).map(|root| root.join("mcp-runtime")).map_err(io::Error::other)
 }
 
 pub fn publish(source: &Path) -> io::Result<PathBuf> {
@@ -245,7 +261,10 @@ fn cleanup_runtime_copies(root: &Path, keep: &Path, now: SystemTime) {
         // No process is stopped and no executable is overwritten. Windows
         // locks simply leave the file and marker for a later publication;
         // unlinking on Unix does not interrupt an already running process.
-        if fs::remove_file(&candidate.path).is_ok() { let _ = fs::remove_file(&marker); }
+        if fs::remove_file(&candidate.path).is_ok() {
+            let _ = fs::remove_file(format!("{}{CAPABILITY_SUFFIX}", candidate.path.display()));
+            let _ = fs::remove_file(&marker);
+        }
     }
     // Bound tiny sidecars too when an executable was removed externally.
     let Ok(markers) = fs::read_dir(&grace_root) else { return };
@@ -489,18 +508,30 @@ mod tests {
     }
 
     #[test]
+    fn capability_is_recorded_separately_from_the_runtime_bytes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let runtime = scratch.path().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        let input = source(scratch.path(), "gui", b"runtime");
+        let published = publish_in(&input, &runtime).unwrap();
+        assert_eq!(capability(&published), None);
+        record_capability(&published, 10).unwrap();
+        assert_eq!(capability(&published), Some(10));
+        assert_eq!(fs::read(&published).unwrap(), b"runtime");
+    }
+
+    #[test]
     fn publication_and_lookup_use_the_config_directory_on_every_platform() {
         let scratch = tempfile::tempdir().unwrap();
         let config = scratch.path().join("config");
         let data = scratch.path().join("data");
         let root = directory_from_config(Some(config.clone())).unwrap();
-        assert_eq!(root, config.join("agent-manager/mcp-runtime"));
+        assert_eq!(root, config.join("hivedock/mcp-runtime"));
         let input = source(scratch.path(), "gui", b"runtime");
         let selected = publish_in(&input, &root).unwrap();
         assert_selected(&root, &selected);
-        assert!(!data.join("agent-manager/mcp-runtime").exists());
+        assert!(!data.join("hivedock/mcp-runtime").exists());
         assert!(directory_from_config(None).is_err());
-        assert_eq!(directory().unwrap(), dirs_next::config_dir().unwrap().join("agent-manager/mcp-runtime"));
     }
 
     fn grace_marker(root: &Path, runtime: &Path) -> PathBuf {

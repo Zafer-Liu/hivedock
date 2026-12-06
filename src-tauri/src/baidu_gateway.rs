@@ -1,6 +1,7 @@
 //! Per-device OpenList setup. Only the selected upstream kind belongs in the
 //! portable vault settings. The tools directory and gateway login stay local.
-use crate::{openlist_baidu, openlist_runtime};
+use crate::openlist_baidu::{self, VaultLocation};
+use crate::openlist_runtime;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::ErrorKind;
@@ -19,13 +20,17 @@ const SETUP_REQUIRED: &str = "请先在本机完成百度网盘授权和一键�
 pub(crate) struct Setup {
     pub install_parent: Option<PathBuf>,
     pub ready: bool,
+    #[serde(default = "legacy_vault")]
+    pub(super) vault_location: Option<VaultLocation>,
+}
+
+fn legacy_vault() -> Option<VaultLocation> {
+    // A deployment saved before the rename always targeted the legacy path.
+    Some(VaultLocation::Legacy)
 }
 
 fn state_path() -> Result<PathBuf, String> {
-    Ok(dirs_next::data_local_dir()
-        .ok_or("无法定位本机应用数据目录")?
-        .join("agent-manager")
-        .join("baidu-gateway.json"))
+    Ok(crate::app_paths::data_local_root()?.join("baidu-gateway.json"))
 }
 
 pub(crate) fn setup() -> Result<Setup, String> {
@@ -38,7 +43,7 @@ pub(crate) fn setup() -> Result<Setup, String> {
     }
 }
 
-fn save_setup(state: &Setup) -> Result<(), String> {
+pub(super) fn save_setup(state: &Setup) -> Result<(), String> {
     let path = state_path()?;
     let dir = path.parent().ok_or("无法定位本机应用数据目录")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -87,6 +92,7 @@ pub(crate) async fn cloud_vault_baidu_deploy(
         if token.is_empty() || token.len() > 8192 || token.contains(char::is_whitespace) {
             return Err("请粘贴百度授权返回的 Refresh Token".into());
         }
+        let mut state = setup()?;
         let password = admin_password(true)?;
         let _ = progress.send("installing".into());
         openlist_runtime::install(parent)?;
@@ -94,10 +100,8 @@ pub(crate) async fn cloud_vault_baidu_deploy(
         let port = openlist_runtime::start(parent, &password)?;
         // The driver may already have switched accounts when provisioning fails.
         // Keep that instance out of scheduled sync until remote access is verified.
-        let mut state = Setup {
-            install_parent: Some(parent.to_owned()),
-            ready: false,
-        };
+        state.install_parent = Some(parent.to_owned());
+        state.ready = false;
         save_setup(&state)?;
         let _ = progress.send("mounting".into());
         openlist_baidu::provision(port, &password, token)?;
@@ -109,24 +113,42 @@ pub(crate) async fn cloud_vault_baidu_deploy(
     .map_err(|_| "百度网盘部署任务中断")?
 }
 
-pub(crate) struct Session {
-    pub url: String,
+pub(super) struct Session {
+    pub port: u16,
+    pub setup: Setup,
     pub password: Zeroizing<String>,
     pub lease: MutexGuard<'static, ()>,
 }
 
-pub(crate) fn connect() -> Result<Session, String> {
+pub(super) fn connect() -> Result<Session, String> {
     let lease = DEPLOYMENT.try_lock().map_err(|_| BUSY)?;
-    let state = setup()?;
-    let parent = state
+    let setup = setup()?;
+    let parent = setup
         .install_parent
-        .filter(|_| state.ready)
+        .as_deref()
+        .filter(|_| setup.ready)
         .ok_or(SETUP_REQUIRED)?;
     let password = admin_password(false)?;
-    let port = openlist_runtime::start(&parent, &password)?;
+    let port = openlist_runtime::start(parent, &password)?;
     Ok(Session {
-        url: format!("http://127.0.0.1:{port}{}", openlist_baidu::DAV_PATH),
+        port,
+        setup,
         password,
         lease,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgraded_deployments_stay_on_legacy_while_fresh_ones_can_discover() {
+        let legacy: Setup = serde_json::from_str(r#"{"installParent":null,"ready":true}"#).unwrap();
+        assert_eq!(legacy.vault_location, Some(VaultLocation::Legacy));
+
+        let fresh = serde_json::to_string(&Setup::default()).unwrap();
+        let fresh: Setup = serde_json::from_str(&fresh).unwrap();
+        assert_eq!(fresh.vault_location, None);
+    }
 }

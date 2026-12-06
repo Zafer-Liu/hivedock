@@ -74,16 +74,9 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
     // Compare the feed's semantic fields, excluding all local pricing metadata.
     // BEFORE snapshots distinguish an identical REPLACE from a changed insert
     // even when SQLite omits REPLACE's implicit DELETE triggers (the default).
-    usage_revision_triggers(conn, "usage_records", &["record_id"], &[
-        "record_id", "source", "session_id", "occurred_at", "model", "record_kind",
-        "input_tokens", "output_tokens", "cached_tokens", "origin",
-    ])?;
+    usage_record_revision_triggers(conn)?;
     usage_revision_triggers(conn, "session_token_usage", &["source", "session_id"], &[
         "source", "session_id", "input_tokens", "output_tokens", "cached_tokens", "origin", "refreshed_at",
-    ])?;
-    usage_revision_triggers(conn, "usage_remote_records", &["device", "record_id"], &[
-        "device", "record_id", "source", "session_id", "occurred_at", "model", "record_kind",
-        "input_tokens", "output_tokens", "cached_tokens", "origin", "updated_at",
     ])?;
     usage_revision_triggers(conn, "usage_remote_ledgers", &["device"], &["device", "revision"])?;
     usage_revision_triggers(conn, "usage_remote_totals", &["device", "day", "source"], &[
@@ -93,6 +86,27 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
         "record_id", "signature", "updated_at",
     ])?;
     event_triggers(conn)
+}
+
+fn usage_record_revision_triggers(conn: &Connection) -> Result<(), String> {
+    usage_revision_triggers(conn, "usage_records", &["record_id"], &[
+        "record_id", "source", "session_id", "occurred_at", "model", "record_kind",
+        "input_tokens", "output_tokens", "cached_tokens", "origin", "decode_ms", "turn_timing_json",
+    ])?;
+    usage_revision_triggers(conn, "usage_remote_records", &["device", "record_id"], &[
+        "device", "record_id", "source", "session_id", "occurred_at", "model", "record_kind",
+        "input_tokens", "output_tokens", "cached_tokens", "origin", "updated_at", "decode_ms", "turn_timing_json",
+    ])
+}
+
+pub(super) fn refresh_usage_timing_triggers(conn: &Connection) -> Result<(), String> {
+    for table in ["usage_records", "usage_remote_records"] {
+        conn.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS revision_{table}_before_insert;
+             DROP TRIGGER IF EXISTS revision_{table}_update;"
+        )).map_err(|e| e.to_string())?;
+    }
+    usage_record_revision_triggers(conn)
 }
 
 fn usage_revision_triggers(

@@ -240,7 +240,7 @@ mod tests {
         old_work(&conn); memory(&conn,"retained","custom:old-work",1.0);
         conn.execute_batch("DROP TABLE memory_domain_merges; PRAGMA user_version=5;").unwrap();
         let conn = schema::initialize_database(conn).unwrap();
-        assert_eq!(conn.pragma_query_value(None,"user_version",|row|row.get::<_,i64>(0)).unwrap(),6);
+        assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), schema::SCHEMA_VERSION);
         assert_eq!(resolve(&conn,"custom:old-work").unwrap().as_deref(),Some("work"));
         assert_eq!(conn.query_row("SELECT memory FROM local_memory_items WHERE id='retained'",[],|row|row.get::<_,String>(0)).unwrap(),"retained");
     }

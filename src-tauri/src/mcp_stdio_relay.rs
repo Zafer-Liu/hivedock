@@ -67,7 +67,7 @@ fn relay_failure(store: &TelemetryStore, connection_id: &str, server: Option<&st
 
 /// Run one connection; stdout is reserved exclusively for the original MCP bytes.
 pub fn run_stdio(assignment_id: &str) -> Result<(), String> {
-    let store = telemetry_result(TelemetryStore::new(), TelemetryOperation::OpenStore).map_err(|_| "Unable to open relay telemetry".to_string())?;
+    let store = telemetry_result(TelemetryStore::existing_for_mcp_relay(), TelemetryOperation::OpenStore).map_err(|_| "Unable to open relay telemetry".to_string())?;
     let connection_id = Uuid::new_v4().to_string();
     let control = control_settings().map_err(|error| {
         relay_failure(&store, &connection_id, None, "control", "relay_control", "control_invalid", "relay control settings invalid");
@@ -108,11 +108,6 @@ pub fn run_stdio(assignment_id: &str) -> Result<(), String> {
     let server_output_seen = Arc::new(AtomicBool::new(false));
     let observed_stdout = StartupOutput { reader: child_stdout, seen: Arc::clone(&server_output_seen) };
 
-    let _ = telemetry_result(store.proxy_connection_open(&connection_id, &server_name, assignment_id), TelemetryOperation::ConnectionOpen);
-    let mut runtime_lease = launch.runtime_digest.as_deref().and_then(|version|
-        TelemetryStore::probe_connection_key(&connection_id).ok().and_then(|key|
-            crate::mcp_probe_connections::ConnectionLease::new(assignment_id, &key, version).ok()));
-    if launch.runtime_digest.is_some() && runtime_lease.is_none() { eprintln!("[mcp relay] runtime tracking unavailable"); }
     let mut tracker = CallTracker::new(connection_id.clone(), server_name.clone(), store.clone());
     let (events, receiver) = mpsc::sync_channel(64);
     let (completed, completions) = mpsc::channel();
@@ -132,6 +127,15 @@ pub fn run_stdio(assignment_id: &str) -> Result<(), String> {
         let result = pump(observed_stdout, io::stdout(), events, Direction::Server, output_dropped);
         let _ = completed.send(PumpEvent::Output(result));
     });
+
+    // Start both byte pumps before optional database/file telemetry. A scanner
+    // can hold a marker close for tens of seconds without delaying initialize.
+    let _ = telemetry_result(store.proxy_connection_open(&connection_id, &server_name, assignment_id), TelemetryOperation::ConnectionOpen);
+    let _runtime_lease = launch.runtime_digest.as_deref().and_then(|version|
+        TelemetryStore::probe_connection_key(&connection_id).ok().and_then(|key|
+            crate::mcp_probe_connections::ConnectionLeaseWorker::start(
+                assignment_id.to_owned(), key, version.to_owned()).ok()));
+    if launch.runtime_digest.is_some() && _runtime_lease.is_none() { eprintln!("[mcp relay] runtime tracking unavailable"); }
 
     let mut transfer_failed = false;
     let mut termination = None;
@@ -156,7 +160,6 @@ pub fn run_stdio(assignment_id: &str) -> Result<(), String> {
         }
         if last_touch.elapsed() >= Duration::from_secs(5) {
             let _ = telemetry_result(store.proxy_connection_touch(&connection_id), TelemetryOperation::ConnectionTouch);
-            if let Some(lease) = runtime_lease.as_mut() { let _ = lease.touch(); }
             last_touch = Instant::now();
         }
         if let Some(status) = child.try_wait().map_err(|_| {

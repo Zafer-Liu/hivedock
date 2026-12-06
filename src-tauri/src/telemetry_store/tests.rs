@@ -773,6 +773,122 @@ fn codex_usage_records_turn_cumulative_snapshots_into_idempotent_deltas() {
 }
 
 #[test]
+fn codex_speed_requires_one_reported_response_in_a_completed_turn() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("timed.jsonl");
+    let start = |id: &str| json!({"type":"event_msg","payload":{"type":"task_started","turn_id":id}});
+    let model = |id: &str| json!({"type":"turn_context","payload":{"turn_id":id,"model":"model-a"}});
+    let count = |output: i64| json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":output}}}});
+    let end = |id: &str| json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":id,"duration_ms":2500,"time_to_first_token_ms":500}});
+    let rows = [
+        start("single"), model("single"), count(21), count(21), end("single"),
+        start("multi"), model("multi"), count(40), count(50), end("multi"),
+        start("aborted"), model("aborted"), count(60), end("different-turn"),
+        start("tool"), model("tool"), count(70),
+        json!({"type":"response_item","payload":{"type":"function_call"}}), end("tool"),
+        start("missing-context"), count(80), end("missing-context"),
+    ];
+    std::fs::write(&path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let records = read_codex_usage_records("timed", &path);
+    assert_eq!(records.len(), 6);
+    assert_eq!(records[0].decode_ms, Some(2000));
+    assert!(records[1..].iter().all(|row| row.decode_ms.is_none()));
+}
+
+#[test]
+fn codex_turn_timing_keeps_tool_turns_but_excludes_mixed_models() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("turns.jsonl");
+    let start = |id: &str| json!({"timestamp":"2026-08-16T08:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":id}});
+    let model = |id: &str, name: &str| json!({"type":"turn_context","payload":{"turn_id":id,"model":name}});
+    let count = |output: i64| json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":output}}}});
+    let end = |id: &str| json!({"timestamp":"2026-08-16T08:00:08Z","type":"event_msg","payload":{"type":"task_complete","turn_id":id}});
+    let rows = [
+        start("tool"), model("tool", "model-a"), count(20),
+        json!({"type":"response_item","payload":{"type":"function_call"}}), count(60), end("tool"),
+        start("mixed"), model("mixed", "model-a"), count(90), model("mixed", "model-b"), count(120), end("mixed"),
+        start("aborted"), model("aborted", "model-a"), count(150), end("different-turn"),
+    ];
+    std::fs::write(&path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let records = read_codex_usage_records("timed", &path);
+    assert_eq!(records.iter().map(|row| row.output_tokens).sum::<i64>(), 150);
+    assert_eq!(records.iter().filter(|row| row.turn_timing.is_some()).count(), 1);
+    let sample = records[1].turn_timing.as_ref().unwrap();
+    assert_eq!(sample.duration_ms, 8000);
+    assert_eq!(sample.output_tokens, 60);
+    assert_eq!(sample.completed_at, "2026-08-16T08:00:08.000Z");
+    assert!(records.iter().all(|row| row.decode_ms.is_none()));
+}
+
+fn read_native_turn_fixture(
+    source: &str, rows: &[Value],
+) -> Vec<TranscriptUsageRecord> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("turns.jsonl");
+    std::fs::write(&path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    read_transcript_usage_records(source, "session", &path)
+}
+
+#[test]
+fn claude_turn_speed_follows_only_the_completed_branch() {
+    use serde_json::json;
+    let ts = |second: u8| format!("2026-11-25T08:00:{second:02}Z");
+    let response = |uuid: &str, parent: &str, time, count| json!({
+        "type":"assistant", "uuid":uuid, "parentUuid":parent, "timestamp":ts(time),
+        "message":{"id":uuid,"model":"model-a","usage":{"input_tokens":100,"output_tokens":count}}
+    });
+    let stop = |uuid: &str, parent: &str, time, blocked| json!({
+        "type":"system","subtype":"stop_hook_summary","uuid":uuid,"parentUuid":parent,
+        "timestamp":ts(time),"preventedContinuation":blocked
+    });
+    let rows = [
+        json!({"type":"user","uuid":"u","promptId":"p","timestamp":ts(0)}),
+        response("a", "u", 2, 10),
+        response("abandoned", "u", 3, 70),
+        stop("blocked", "a", 4, true),
+        json!({"type":"user","uuid":"tool","parentUuid":"blocked","promptId":"p","sourceToolAssistantUUID":"a","timestamp":ts(5)}),
+        response("b", "tool", 6, 20),
+        json!({"type":"attachment","uuid":"attachment","parentUuid":"b"}),
+        stop("end", "attachment", 8, false),
+    ];
+    let records = read_native_turn_fixture("claude", &rows);
+    assert_eq!(records.iter().map(|row| row.output_tokens).sum::<i64>(), 100);
+    assert!(records[0..2].iter().all(|row| row.turn_timing.is_none()));
+    let sample = records[2].turn_timing.as_ref().unwrap();
+    assert_eq!((sample.output_tokens, sample.duration_ms), (30, 8000));
+}
+
+#[test]
+fn workbuddy_turn_speed_requires_a_completed_request_with_the_matching_id() {
+    use serde_json::json;
+    let ts = |second: i64| 1_780_000_000_000_i64 + second * 1000;
+    let start = |id: &str, time| json!({"type":"message","role":"user","timestamp":ts(time),
+        "providerData":{"conversationRequestId":id,"startsNewUserRequest":true}});
+    let answer = |id: &str, request: &str, time, model: &str| json!({
+        "type":"message","role":"assistant","status":"completed","id":id,"timestamp":ts(time),
+        "providerData":{"conversationRequestId":request,"requestModelName":model,
+                        "usage":{"inputTokens":100,"outputTokens":20}}
+    });
+    let tool = |id: &str, request: &str, time, model: &str| json!({
+        "type":"function_call","id":id,"timestamp":ts(time),"message":{"usage":{"output_tokens":30}},
+        "providerData":{"conversationRequestId":request,"requestModelName":model}
+    });
+    let records = read_native_turn_fixture("workbuddy", &[
+        start("ok", 0), tool("t1", "ok", 2, "m"), answer("a1", "ok", 8, "m"),
+        start("unfinished", 9), answer("a2", "unfinished", 11, "m"), tool("t2", "unfinished", 12, "m"),
+        start("mixed", 13), tool("t3", "mixed", 14, "m"), answer("a3", "mixed", 18, "other"),
+        answer("orphan", "no-start", 20, "m"),
+    ]);
+    assert_eq!(records.iter().filter(|row| row.turn_timing.is_some()).count(), 1);
+    let sample = records[1].turn_timing.as_ref().unwrap();
+    assert_eq!((sample.output_tokens, sample.duration_ms), (50, 8000));
+}
+
+#[test]
 fn minimax_transcript_usage_deduplicates_by_response_id() {
     let path = std::env::temp_dir().join(format!(
         "agent-manager-minimax-usage-{}.jsonl",
@@ -1026,6 +1142,7 @@ fn usage_feed_prefers_response_records_and_falls_back_to_session_totals() {
         .usage_analytics(
             Some("2026-08-16T08:00:00Z"),
             Some("2026-08-16T09:00:00Z"),
+            None,
             None,
             "hour",
             50,
@@ -1344,6 +1461,10 @@ fn final_adapter_usage_overwrites_one_session_instead_of_accumulating() {
     assert_eq!(usage, (140, 30, 110));
 }
 
+fn keyword_score(text: &str, query: &str, terms: &[String]) -> f64 {
+    keyword_score_prepared(text, &query.to_lowercase(), terms, &local_search_aliases(query))
+}
+
 #[test]
 fn keyword_recall_covers_cjk_and_latin_queries() {
     assert!(
@@ -1409,6 +1530,8 @@ fn pending_memory_session_list_orders_failures_first_and_hides_stored_rows() {
         ("k-failed", "failed", "[用户]\n失败会话"),
         ("k-stored", "stored", "[用户]\n已整理会话"),
         ("k-empty", "pending", ""),
+        ("k-failed-newer", "failed", "[用户]\n较新的失败会话"),
+        ("k-retrying", "retrying", "[用户]\n待重试会话"),
     ] {
         conn.execute(
                 "INSERT INTO agent_events (event_key, source, session_id, event_type, occurred_at, token_source, input_tokens, output_tokens, cached_tokens, payload_json, conversation_state, conversation_message_count, conversation_text, l1_state, l1_error_detail)
@@ -1423,11 +1546,14 @@ fn pending_memory_session_list_orders_failures_first_and_hides_stored_rows() {
         .iter()
         .map(|row| row.event_key.as_str())
         .collect::<Vec<_>>();
-    // stored 与空正文不进入面板；失败排在待整理之前。
-    assert_eq!(keys, vec!["k-failed", "k-pending"]);
+    // stored 与空正文不进入面板；按状态优先级分组，组内最新在前。
+    assert_eq!(keys, vec!["k-failed-newer", "k-failed", "k-retrying", "k-pending"]);
     assert_eq!(rows[0].error.as_deref(), Some("模型超时"));
     assert_eq!(rows[0].message_count, 3);
-    assert!(rows[1].excerpt.contains("待整理会话"));
+    assert!(rows[3].excerpt.contains("待整理会话"));
+    let capped = store.pending_memory_session_list(3).unwrap();
+    assert_eq!(capped.len(), 3);
+    assert_eq!(capped[2].event_key, "k-retrying");
     let one = store
         .conversation_by_event_key("k-pending")
         .unwrap()
@@ -1528,12 +1654,53 @@ fn dsh_plugin_usage_is_idempotent_and_matches_transcript_namespace() {
 }
 
 #[test]
+fn usage_batch_failure_keeps_prior_batch_and_rolls_back_checkpoint_and_details() {
+    let store = TelemetryStore::in_memory();
+    let before = "2026-10-28T10:00:00.000Z";
+    let after = "2026-10-29T10:00:00.000Z";
+    let update = |session: &str, key: &str, tokens: i64| {
+        let records = vec![TranscriptUsageRecord {
+            record_id: key.into(), occurred_at: Some(before.into()), model: None,
+            input_tokens: tokens, output_tokens: 0, cached_tokens: 0, decode_ms: None, turn_timing: None,
+        }];
+        TranscriptUsageUpdate { source: "codex".into(), session_id: session.into(), usage: summarize_usage_records(&records), origin: "native_transcript", records }
+    };
+    let commit = |batch: &[TranscriptUsageUpdate], stamp: &str| {
+        store.commit_usage_batch(batch, &[], stamp, stamp, &mut HashMap::new())
+    };
+    commit(&[update("b", "old-b", 2)], before).unwrap();
+    commit(&[update("a", "new-a", 10)], after).unwrap();
+    store.conn.lock().unwrap().execute_batch(
+        "CREATE TRIGGER fail_test_batch BEFORE INSERT ON usage_records WHEN NEW.record_id='fail-c'
+         BEGIN SELECT RAISE(ABORT, 'injected batch failure'); END;",
+    ).unwrap();
+    assert!(commit(&[update("b", "new-b", 20), update("c", "fail-c", 30)], after).is_err());
+    {
+        let conn = store.conn.lock().unwrap();
+        let row = |id: &str| conn.query_row(
+            "SELECT s.input_tokens,s.refreshed_at,r.record_id FROM session_token_usage s JOIN usage_records r
+             ON r.source=s.source AND r.session_id=s.session_id WHERE s.source='codex' AND s.session_id=?1", [id],
+            |r| Ok((r.get::<_,i64>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?)),
+        ).unwrap();
+        assert_eq!(row("a"), (10, after.to_owned(), "new-a".to_owned()));
+        assert_eq!(row("b"), (2, before.to_owned(), "old-b".to_owned()));
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM session_token_usage WHERE session_id='c'", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        conn.execute_batch("DROP TRIGGER fail_test_batch").unwrap();
+    }
+    commit(&[update("b", "new-b", 20), update("c", "fail-c", 30)], after).unwrap();
+    assert_eq!(store.conn.lock().unwrap().query_row("SELECT COUNT(*), SUM(input_tokens) FROM usage_records", [],
+        |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap(), (3, 60));
+}
+
+#[test]
 fn dsh_plugin_usage_replaces_transcript_record_with_same_identity() {
     let store = TelemetryStore::in_memory();
     let session = "session-019f8e90-36f5-71a2-bddf-f0fe9ee23b57";
     // 模拟转录扫描先写入同一条 assistant/message（identity=seq="42"）。
     let record_id = usage_record_id("dsh", session, "message", "42");
     let transcript_record = TranscriptUsageRecord {
+        decode_ms: None,
+        turn_timing: None,
         record_id: record_id.clone(),
         occurred_at: Some("2026-10-28T10:00:00.000Z".to_string()),
         model: Some("zhipu/glm-5.3".to_string()),

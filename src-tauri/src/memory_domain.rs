@@ -9,7 +9,6 @@ use crate::telemetry_store::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const JEV_CONFIG_SETTING_KEY: &str = "memory_domain_jev";
@@ -223,10 +222,13 @@ pub fn memory_domain_config_set(
 
 struct DecisionClient {
     config: MemoryDomainConfig,
+    /// 与决策模型配置同库读取：MCP stdio 运行时是独立进程，没有共享存储，
+    /// 这样它也遵循应用的网络代理设置。
+    proxy: crate::network_proxy::ProxyConfig,
 }
 
 impl DecisionClient {
-    fn new(config: MemoryDomainConfig) -> Result<Self, String> {
+    fn new(config: MemoryDomainConfig, store: &TelemetryStore) -> Result<Self, String> {
         if !config.enabled {
             return Err("领域决策模型未启用".into());
         }
@@ -236,15 +238,16 @@ impl DecisionClient {
         if config.provider == "ollama" && config.model.trim().is_empty() {
             return Err("请选择 Ollama 决策模型".into());
         }
-        Ok(Self { config })
+        Ok(Self { config, proxy: crate::network_proxy::load(store) })
     }
 
     fn http_client(&self, timeout_override: Option<Duration>) -> Result<reqwest::Client, String> {
         let configured = Duration::from_millis(self.config.timeout_ms);
         let timeout = timeout_override.unwrap_or(configured).min(configured);
-        let mut builder = reqwest::Client::builder().timeout(timeout);
-        // Local model traffic must stay local; cloud decisions retain the
-        // user's proxy settings, which can be required for provider access.
+        let mut builder = crate::network_proxy::apply(reqwest::Client::builder(), &self.proxy)
+            .timeout(timeout);
+        // Local model traffic must stay local in every proxy mode; cloud
+        // decisions follow the proxy mode chosen in Settings.
         let loopback = reqwest::Url::parse(&self.config.endpoint).ok().is_some_and(|url| {
             url.host_str().is_some_and(|host| host.eq_ignore_ascii_case("localhost")
                 || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
@@ -339,7 +342,7 @@ pub struct MemoryDomainTestResult {
 pub async fn memory_domain_config_test() -> Result<MemoryDomainTestResult, String> {
     let store = domain_store()?;
     let config = load_config(&store)?;
-    let client = DecisionClient::new(config)?;
+    let client = DecisionClient::new(config, &store)?;
     if client.config.provider == "ollama" {
         let value = client.ollama_chat_async(
             "The user is preparing for a job interview.".into(),
@@ -480,7 +483,7 @@ async fn classify_memory_batch_async(
     items: &[LocalMemorySnapshot],
 ) -> Result<Vec<Vec<MemoryDomainAssignment>>, String> {
     let config = load_config(store)?;
-    let client = DecisionClient::new(config.clone())?;
+    let client = DecisionClient::new(config.clone(), store)?;
     let domains = store.memory_domains()?.into_iter()
         .filter(|domain| domain.enabled && domain.id != "unclassified")
         .collect::<Vec<_>>();
@@ -615,7 +618,7 @@ pub(crate) async fn route_query_with_config_async(
         });
     }
     let config = match evaluation_config { Some(config) => config, None => load_config(store)? };
-    let client = match DecisionClient::new(config.clone()) {
+    let client = match DecisionClient::new(config.clone(), store) {
         Ok(client) => client,
         Err(error) => {
             eprintln!("[memory-domain] query routing unavailable: {error}");
@@ -698,68 +701,6 @@ pub(crate) async fn route_query_with_config_async(
     }
     Ok(DomainRoute {
         mode: "auto".into(), active_domains, probabilities, confidence, fallback: None,
-    })
-}
-
-static BACKFILL_RUNNING: AtomicBool = AtomicBool::new(false);
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct MemoryDomainBackfillResult {
-    pub processed: u32,
-    pub tagged: u32,
-    pub remaining: u32,
-    pub message: String,
-}
-
-/// Process a bounded page. Repeating the command resumes from untagged rows;
-/// no long-lived cursor or automatic whole-library upload is required.
-#[tauri::command]
-pub async fn memory_domain_backfill(max_items: Option<u32>, retag: Option<bool>) -> Result<MemoryDomainBackfillResult, String> {
-    if BACKFILL_RUNNING.swap(true, Ordering::AcqRel) {
-        return Err("已有领域分类整理任务正在运行".into());
-    }
-    let result = memory_domain_backfill_inner(
-        max_items.unwrap_or(40).clamp(1, 200),
-        retag.unwrap_or(false),
-    ).await;
-    BACKFILL_RUNNING.store(false, Ordering::Release);
-    result
-}
-
-async fn memory_domain_backfill_inner(max_items: u32, retag: bool) -> Result<MemoryDomainBackfillResult, String> {
-    let store = domain_store()?;
-    let config = load_config(&store)?;
-    DecisionClient::new(config)?;
-    let items = if retag {
-        store.local_l1_memory_snapshot()?.into_iter()
-            .filter(|item| !item.user_defined)
-            .collect::<Vec<_>>()
-    } else {
-        store.l1_memories_for_domain_classification(max_items, false)?
-    };
-    let total_candidates = items.len() as u32;
-    let total = items.len() as u32;
-    let mut processed = 0u32;
-    let mut tagged = 0u32;
-    for item in &items {
-        let mut batch = classify_memory_batch_async(&store, std::slice::from_ref(item)).await?;
-        let domains = batch.pop().ok_or("分类结果缺少当前记忆")?;
-        if save_classification_async(&store, item, &domains).await? {
-            tagged += if domains.is_empty() { 0 } else { 1 };
-            processed += 1;
-        }
-    }
-    let remaining = if retag {
-        total_candidates.saturating_sub(processed)
-    } else {
-        store.count_l1_memories_for_domain_classification(false)?
-    };
-    Ok(MemoryDomainBackfillResult {
-        processed, tagged, remaining,
-        message: if total == 0 { "没有待分类记忆".into() } else {
-            format!("已处理 {processed} 条，{tagged} 条获得领域标签")
-        },
     })
 }
 
@@ -944,24 +885,6 @@ pub async fn memory_domain_classify_snapshot_ids(
 }
 
 #[tauri::command]
-pub fn memory_domain_links(
-    store: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
-    memory_id: String,
-) -> Result<Vec<crate::telemetry_store::MemoryDomainAssignment>, String> {
-    let conn = store.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-    let mut statement = conn.prepare(
-        "SELECT domain_id, weight FROM local_memory_domains WHERE memory_id = ?1 ORDER BY weight DESC",
-    ).map_err(|e| e.to_string())?;
-    let rows = statement.query_map([memory_id.trim()], |row| {
-        Ok(crate::telemetry_store::MemoryDomainAssignment {
-            domain_id: row.get(0)?,
-            weight: row.get(1)?,
-        })
-    }).map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 pub async fn memory_domain_links_map(
     store: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<HashMap<String, Vec<String>>, String> {
@@ -1081,7 +1004,7 @@ mod tests {
     #[test]
     fn routing_cancellation_closes_the_in_flight_http_request() {
         let (endpoint, received, worker) = decision_server(None);
-        let client = DecisionClient::new(decision_config("jev", endpoint)).unwrap();
+        let client = DecisionClient::new(decision_config("jev", endpoint), &TelemetryStore::in_memory()).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let task = runtime.spawn(async move {
             client.system_one_async("test routing".into(), Map::new(), None).await
@@ -1112,7 +1035,7 @@ mod tests {
         let (endpoint, received, worker) = decision_server(Some((Duration::ZERO, json!({
             "message": { "content": "{\"domains\":[{\"id\":\"work\",\"probability\":0.9}],\"confidence\":0.9}" }
         }))));
-        let client = DecisionClient::new(decision_config("ollama", endpoint)).unwrap();
+        let client = DecisionClient::new(decision_config("ollama", endpoint), &TelemetryStore::in_memory()).unwrap();
         let response = tauri::async_runtime::block_on(client.ollama_chat_async(
             "query".into(), "Return JSON".into(), Some(Duration::from_secs(2)),
         )).unwrap();

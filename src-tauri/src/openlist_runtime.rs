@@ -121,19 +121,16 @@ fn managed_root(parent: &Path, create: bool) -> RuntimeResult<PathBuf> {
     }
     let root = parent.join(DIRECTORY);
     let created = checked_directory(&root, create)?;
-    let marker = root.join(".vibe-assistant-owner");
-    let expected = format!("Vibe Assistant managed OpenList\nlayout=1\nrelease={VERSION}\n");
+    let marker = root.join(".hivedock-owner");
+    let expected = format!("HiveDock managed OpenList\nlayout=1\nrelease={VERSION}\n");
     if !created {
-        let mut bytes = Vec::new();
-        if regular_file(&marker)? {
-            File::open(&marker)?
-                .take(expected.len() as u64 + 1)
-                .read_to_end(&mut bytes)?;
-        }
-        if bytes != expected.as_bytes() {
-            return Err(
-                "existing openlist-managed directory has no matching Vibe Assistant ownership marker".into(),
-            );
+        let current = check_owner_marker(&marker, &expected)?;
+        let legacy = check_owner_marker(
+            &root.join(".vibe-assistant-owner"),
+            &format!("Vibe Assistant managed OpenList\nlayout=1\nrelease={VERSION}\n"),
+        )?;
+        if !current && !legacy {
+            return Err("existing openlist-managed directory has no matching ownership marker".into());
         }
     }
     protect_directory(&root)?;
@@ -143,6 +140,20 @@ fn managed_root(parent: &Path, create: bool) -> RuntimeResult<PathBuf> {
         file.sync_all()?;
     }
     Ok(root)
+}
+
+fn check_owner_marker(path: &Path, expected: &str) -> RuntimeResult<bool> {
+    if !regular_file(path)? {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes != expected.as_bytes() {
+        return Err("existing openlist-managed directory has an invalid ownership marker".into());
+    }
+    Ok(true)
 }
 
 fn redirected(meta: &fs::Metadata) -> bool {
@@ -345,7 +356,7 @@ fn install_inner(parent: &Path) -> RuntimeResult<()> {
             attempt.error("unexpected GitHub release redirect")
         }
     });
-    let client = Client::builder()
+    let client = crate::network_proxy::blocking_builder()
         .https_only(true)
         .redirect(redirects)
         .referer(false)

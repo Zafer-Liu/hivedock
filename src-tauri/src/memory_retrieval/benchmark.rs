@@ -43,8 +43,7 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 fn state() -> &'static Mutex<State> { STATE.get_or_init(|| Mutex::new(State::default())) }
 fn now() -> String { chrono::Utc::now().to_rfc3339() }
 fn root() -> Result<PathBuf, String> {
-    Ok(dirs_next::config_dir().ok_or("application data directory unavailable")?
-        .join("agent-manager").join("evaluations").join("memory"))
+    Ok(crate::app_paths::config_root()?.join("evaluations").join("memory"))
 }
 fn run_path(id: &str) -> Result<PathBuf, String> {
     uuid::Uuid::parse_str(id).map_err(|_| "invalid evaluation run ID")?;
