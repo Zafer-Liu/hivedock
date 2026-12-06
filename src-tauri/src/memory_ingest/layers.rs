@@ -698,14 +698,14 @@ pub fn start_l2_l3_refresh_scheduler(app: tauri::AppHandle) {
                         Ok(Some(document)) => {
                             scheduler_log(
                                 "stored",
-                                format!("后台自动重算 L2：{}（{} 条来源）", document.created_at, document.source_count),
+                                format!("后台自动重算工作记忆：{}（{} 条来源）", document.created_at, document.source_count),
                             );
                             let _ = app.emit("memory-layers-updated", ());
                         }
                         Ok(None) => {}
                         Err(error) => {
                             next_l2_attempt = Instant::now() + REFRESH_RETRY_BACKOFF;
-                            scheduler_log("failed", format!("后台自动重算 L2 失败：{error}"));
+                            scheduler_log("failed", format!("后台自动重算工作记忆失败：{error}"));
                         }
                     }
                 }
@@ -713,13 +713,13 @@ pub fn start_l2_l3_refresh_scheduler(app: tauri::AppHandle) {
                 if now >= next_l3_attempt {
                     match refresh_l3_if_due(&store, l3_interval).await {
                         Ok(true) => {
-                            scheduler_log("stored", "后台自动重算 L3：已重建草案并自动发布".into());
+                            scheduler_log("stored", "后台自动重算长期 Profile：已重建草案并自动发布".into());
                             let _ = app.emit("memory-layers-updated", ());
                         }
                         Ok(false) => {}
                         Err(error) => {
                             next_l3_attempt = Instant::now() + REFRESH_RETRY_BACKOFF;
-                            scheduler_log("failed", format!("后台自动重算 L3 失败：{error}"));
+                            scheduler_log("failed", format!("后台自动重算长期 Profile 失败：{error}"));
                         }
                     }
                 }

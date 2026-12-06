@@ -696,7 +696,7 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
               fontSize="8.5"
               fontWeight="600"
             >
-              L0–L3 · MCP
+              Hook · MCP
             </text>
           </g>
 

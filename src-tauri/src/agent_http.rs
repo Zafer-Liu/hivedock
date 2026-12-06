@@ -178,11 +178,11 @@ fn prepare_hook_context(path: &str, body: &str) -> (&'static str, String, Option
         let injection = crate::memory_mcp::hook_prompt_context_gated(source, session_id.as_deref());
         let (response, summary, detail, commit_gate) = match injection.context {
             Some(context) => {
-                let summary = format!("每轮提问注入 L3 长期记忆（{} 字符，指纹 {}）",
+                let summary = format!("每轮提问注入长期 Profile（{} 字符，指纹 {}）",
                     context.chars().count(), injection.fingerprint);
                 (hook_inject_body(source, event, context.clone()), summary, Some(context), true)
             }
-            None => (String::new(), format!("跳过未变化的 L3 注入（指纹 {}）", injection.fingerprint), None, false),
+            None => (String::new(), format!("跳过未变化的长期 Profile 注入（指纹 {}）", injection.fingerprint), None, false),
         };
         return ("200 OK", response, Some(HookAudit {
             source: source.into(), session_id, tool_name: "prompt_inject", summary,
@@ -190,7 +190,7 @@ fn prepare_hook_context(path: &str, body: &str) -> (&'static str, String, Option
         }));
     }
     let (context, fingerprint) = crate::memory_mcp::hook_session_start_context(source);
-    let summary = format!("会话启动注入 L3 长期记忆 + L2 工作记忆（{} 字符，指纹 {}）",
+    let summary = format!("会话启动注入长期 Profile + 工作记忆（{} 字符，指纹 {}）",
         context.chars().count(), crate::memory_mcp::context_fingerprint(&context));
     // HiveDock 在线时顺带刷新 dsh 注入插件的离线快照，保持回退内容与实时一致。
     if source == "dsh" && !context.trim().is_empty() {
