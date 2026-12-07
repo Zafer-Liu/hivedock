@@ -1,0 +1,90 @@
+{
+  "branches": ["main"],
+  "tagFormat": "v${version}",
+  "plugins": [
+    [
+      "@semantic-release/commit-analyzer",
+      {
+        "preset": "conventionalcommits",
+        "releaseRules": [
+          { "type": "feat", "release": "minor" },
+          { "type": "fix", "release": "patch" },
+          { "type": "perf", "release": "patch" },
+          { "type": "revert", "release": "patch" },
+          { "type": "refactor", "release": false },
+          { "type": "docs", "release": false },
+          { "type": "style", "release": false },
+          { "type": "test", "release": false },
+          { "type": "build", "release": false },
+          { "type": "ci", "release": false },
+          { "type": "chore", "release": false }
+        ]
+      }
+    ],
+    [
+      "@semantic-release/release-notes-generator",
+      {
+        "preset": "conventionalcommits",
+        "presetConfig": {
+          "types": [
+            { "type": "feat", "section": "Features" },
+            { "type": "fix", "section": "Bug Fixes" },
+            { "type": "perf", "section": "Performance Improvements" },
+            { "type": "revert", "section": "Reverts" },
+            { "type": "refactor", "section": "Refactoring", "hidden": true },
+            { "type": "docs", "section": "Documentation", "hidden": true },
+            { "type": "style", "section": "Styles", "hidden": true },
+            { "type": "test", "section": "Tests", "hidden": true },
+            { "type": "build", "section": "Build System", "hidden": true },
+            { "type": "ci", "section": "CI", "hidden": true },
+            { "type": "chore", "section": "Chores", "hidden": true }
+          ]
+        }
+      }
+    ],
+    [
+      "@semantic-release/changelog",
+      {
+        "changelogFile": "CHANGELOG.md",
+        "changelogTitle": "# 更新日志 | Changelog\n\n本项目所有重要变更均记录在此文件中。每个版本列出其发布标签与上一标签\n之间的变更。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。\n每个版本先列中文，再列英文。\n\nAll notable changes to this project are documented in this file. Each version\nlists the changes from the interval between its release tag and the previous\none. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).\nEach version lists Chinese first, then English."
+      }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "verifyReleaseCmd": "node -e \"const fs=require('node:fs');if(process.env.SR_DRY_RUN_OUTPUT){fs.appendFileSync(process.env.SR_DRY_RUN_OUTPUT,'should_release=true\\nnext_version=${nextRelease.version}\\nnext_tag=${nextRelease.gitTag}\\n');}\"",
+        "prepareCmd": "node tools/bump-version.mjs ${nextRelease.version}",
+        "successCmd": "node -e \"const fs=require('node:fs');if(process.env.SR_RELEASE_OUTPUT){fs.appendFileSync(process.env.SR_RELEASE_OUTPUT,'release_published=true\\nrelease_version=${nextRelease.version}\\nrelease_tag=${nextRelease.gitTag}\\n');}\""
+      }
+    ],
+    [
+      "@semantic-release/git",
+      {
+        "assets": [
+          "CHANGELOG.md",
+          "package.json",
+          "package-lock.json",
+          "frontend/package.json",
+          "frontend/package-lock.json",
+          "frontend/src/App.tsx",
+          "src-tauri/tauri.conf.json",
+          "src-tauri/Cargo.toml",
+          "src-tauri/Cargo.lock",
+          "src-tauri/mcp-launcher/Cargo.toml",
+          "src-tauri/mcp-launcher/Cargo.lock"
+        ],
+        "message": "chore(release): ${nextRelease.gitTag} [skip ci]\n\n${nextRelease.notes}"
+      }
+    ],
+    [
+      "@semantic-release/github",
+      {
+        "draftRelease": true,
+        "releaseNameTemplate": "HiveDock <%= nextRelease.gitTag %>",
+        "releaseBodyTemplate": "<%= nextRelease.notes %>\n\n---\n\n## 安装说明 / Installation\n\n| 平台 | 文件 |\n|------|------|\n| Windows | `.exe` (NSIS installer) |\n| macOS Apple Silicon (M1/M2/M3) | `.dmg` (aarch64) |\n| macOS Intel | `.dmg` (x86_64) |\n| Linux | `.AppImage` / `.deb` |\n\n> **macOS 提示**：首次打开 `.dmg` 安装后，若系统提示\"无法验证开发者\"，请右键点击应用图标 → 选择\"打开\" → 确认打开即可（仅首次需要）。\n>\n> **macOS note**: If macOS says it cannot verify the developer, right-click the app → Open → confirm. This is only needed once.\n\n完整更新日志见 [CHANGELOG](https://github.com/Zafer-Liu/hivedock/blob/main/CHANGELOG.md)。",
+        "successComment": false,
+        "failComment": false
+      }
+    ]
+  ]
+}
