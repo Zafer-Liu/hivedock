@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.0.1](https://github.com/Zafer-Liu/hivedock/compare/v2.0.0...v2.0.1) (2026-12-07)
+
+### Bug Fixes
+
+* **release:** enable automated semantic-release workflow and changelog generation ([149aca6](https://github.com/Zafer-Liu/hivedock/commit/149aca6f15288cd350b6e05290029b0ecfbcbcc2))
+
 ## [v2.0.0] - 2026-12-06
 
 ### 新增
