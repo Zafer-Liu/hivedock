@@ -35,25 +35,19 @@ if (!next || !/^\d+\.\d+\.\d+$/.test(next)) {
   fail(`版本号格式应为 X.Y.Z（如 1.1.2），收到：${next ?? "(空)"}`);
 }
 
-// 当前版本以 tauri.conf.json 为真相源（安装包与更新器认的就是它）。
+// 当前版本以 tauri.conf.json 为参考展示；实际替换按各文件自身结构定位，
+// 即使某次手动修改漏掉了单个文件导致版本局部漂移，也能一键收敛到 next。
 const current = read("src-tauri/tauri.conf.json").match(
   /"version": "(\d+\.\d+\.\d+)"/,
 )?.[1];
 if (!current) fail("无法从 src-tauri/tauri.conf.json 读出当前版本号");
-if (current === next) {
-  console.log(`版本号已是 ${current}，无需修改。`);
-  process.exit(0);
-}
 
-/** 把 text 里的第 count 处字面量 from 换成 to；找不到就抛错。 */
-function replaceExact(file, text, from, to, count = 1) {
-  const hits = text.split(from).length - 1;
-  if (hits < count) {
-    throw new Error(
-      `${file} 里没有找到 ${count} 处 ${JSON.stringify(from)}（实际 ${hits} 处），可能版本状态不一致`,
-    );
+/** 按正则替换首个匹配；找不到就抛错，保证绝不静默跳过。 */
+function replaceFirst(file, text, pattern, replacement) {
+  if (!pattern.test(text)) {
+    throw new Error(`${file} 里没有找到匹配 ${pattern} 的版本字段`);
   }
-  return text.replace(from, to);
+  return text.replace(pattern, replacement);
 }
 
 // manifest 的 version 字段都在文件头部，只动第一处，不误伤依赖声明。
@@ -64,7 +58,12 @@ const manifestEdits = [
 ].map((file) => ({
   file,
   apply: (text) =>
-    replaceExact(file, text, `"version": "${current}"`, `"version": "${next}"`),
+    replaceFirst(
+      file,
+      text,
+      /"version": "\d+\.\d+\.\d+"/,
+      `"version": "${next}"`,
+    ),
 }));
 
 // Cargo.toml 的 [package] 在文件最前，同样只动第一处 version 行。
@@ -74,10 +73,10 @@ const cargoManifests = [
 ].map((file) => ({
   file,
   apply: (text) =>
-    replaceExact(
+    replaceFirst(
       file,
       text,
-      `version = "${current}"`,
+      /^version = "\d+\.\d+\.\d+"/m,
       `version = "${next}"`,
     ),
 }));
@@ -86,19 +85,25 @@ const cargoManifests = [
 const footerEdit = {
   file: "frontend/src/App.tsx",
   apply: (text) =>
-    replaceExact(
+    replaceFirst(
       "frontend/src/App.tsx",
       text,
-      `v${current}`,
-      `v${next}`,
+      /(<div className="app-sidebar-footer-meta"><span>v)\d+\.\d+\.\d+(<\/span>)/,
+      `$1${next}$2`,
     ),
 };
 
 // package-lock：JSON 解析后只改根包两个字段，再按 npm 的格式（2 空格缩进）回写。
 function editPackageLock(file, text) {
   const data = JSON.parse(text);
-  if (data.version !== current || data.packages?.[""]?.version !== current) {
-    throw new Error(`${file} 的根包版本不是 ${current}，可能版本状态不一致`);
+  if (
+    typeof data.version !== "string" ||
+    typeof data.packages?.[""]?.version !== "string"
+  ) {
+    throw new Error(`${file} 缺少根包 version 字段`);
+  }
+  if (data.version === next && data.packages[""].version === next) {
+    return text;
   }
   data.version = next;
   data.packages[""].version = next;
@@ -108,12 +113,13 @@ function editPackageLock(file, text) {
 // Cargo.lock：按从 Cargo.toml 读到的包名，只改成员自身条目。
 // lock 里可能没有成员条目（如某些构建配置），没有就跳过并提示。
 function editCargoLock(file, text, packageName) {
-  const from = `name = "${packageName}"\nversion = "${current}"`;
-  if (!text.includes(from)) {
+  const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(name = "${escaped}"\\nversion = ")\\d+\\.\\d+\\.\\d+(")`);
+  if (!pattern.test(text)) {
     console.log(`  跳过 ${file}（没有 ${packageName} 的成员条目）`);
     return text;
   }
-  return text.replace(from, `name = "${packageName}"\nversion = "${next}"`);
+  return text.replace(pattern, `$1${next}$2`);
 }
 
 const plans = [
@@ -133,7 +139,11 @@ const plans = [
 // 第一阶段：全部在内存里改完（任何一处抛错都不会进入写入）。
 const outputs = [];
 for (const plan of plans) {
-  outputs.push({ file: plan.file, text: plan.apply(read(plan.file)) });
+  const before = read(plan.file);
+  const after = plan.apply(before);
+  if (after !== before) {
+    outputs.push({ file: plan.file, text: after });
+  }
 }
 for (const [lockFile, manifest] of [
   ["src-tauri/Cargo.lock", "src-tauri/Cargo.toml"],
@@ -141,11 +151,16 @@ for (const [lockFile, manifest] of [
 ]) {
   const name = read(manifest).match(/^name = "(.+)"$/m)?.[1];
   if (!name) fail(`无法从 ${manifest} 读出包名`);
-  const text = read(lockFile);
-  outputs.push({
-    file: lockFile,
-    text: editCargoLock(lockFile, text, name),
-  });
+  const before = read(lockFile);
+  const after = editCargoLock(lockFile, before, name);
+  if (after !== before) {
+    outputs.push({ file: lockFile, text: after });
+  }
+}
+
+if (outputs.length === 0) {
+  console.log(`全部版本文件已是 ${next}，无需修改。`);
+  process.exit(0);
 }
 
 // 写盘前校验全部输出，格式错误也不能留下部分文件已升级的状态。
@@ -159,4 +174,4 @@ for (const { file, text } of outputs) {
   writeFileSync(join(root, file), text, "utf8");
   console.log(`  已更新 ${file}`);
 }
-console.log(`版本号：${current} → ${next}（共 ${outputs.length} 个文件）`);
+console.log(`版本号：${current} → ${next}（更新了 ${outputs.length} 个文件）`);
