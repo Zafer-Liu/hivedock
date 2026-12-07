@@ -62,6 +62,8 @@
       {
         "assets": [
           "CHANGELOG.md",
+          "README.md",
+          "README_ZH.md",
           "package.json",
           "package-lock.json",
           "frontend/package.json",

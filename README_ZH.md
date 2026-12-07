@@ -6,7 +6,7 @@
 
 **终结多 Agent 失忆与重复配置：用一个本地桌面应用，让 Claude Code、Codex、DeepSeek、Kimi、Copilot 等 10+ 客户端共享同一份记忆、Skills 与 MCP。**
 
-[![版本](https://img.shields.io/badge/版本-v2.0.0-blue.svg)](./CHANGELOG.md)
+[![版本](https://img.shields.io/github/v/release/Zafer-Liu/hivedock?label=%E7%89%88%E6%9C%AC&color=blue)](./CHANGELOG.md)
 [![官网主页](https://img.shields.io/badge/官网主页-HiveDock-F5A623?style=flat-square)](https://hivedock-mainpage-production.up.railway.app)
 [![帮助文档](https://img.shields.io/badge/帮助文档-15%20篇指南-D97706?style=flat-square)](https://hivedock-mainpage-production.up.railway.app/docs)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
@@ -416,7 +416,7 @@ Windows 的 `npm run dev` 会将 Cargo 构建目录设为 Medium 完整性，避
 
 ## 🗺️ 版本更新
 
-> **当前版本 `v2.0.0`** — 完整历史变更详见 **[CHANGELOG.md](./CHANGELOG.md)**
+> **当前版本 `v2.0.1`** — 完整历史变更详见 **[CHANGELOG.md](./CHANGELOG.md)** 与 **[Releases](https://github.com/Zafer-Liu/hivedock/releases/latest)**
 
 **v2.0.0 重点更新**
 

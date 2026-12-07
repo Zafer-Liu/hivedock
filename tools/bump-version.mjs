@@ -3,10 +3,11 @@
 //   node tools/bump-version.mjs 1.1.2        （命令行）
 //   bump-version.bat                          （双击后输入）
 //
-// 覆盖 10 处版本位置（与手动 bump 1.0.2→1.1.0 / 1.1.0→1.1.1 的清单一致）：
+// 覆盖 12 处版本位置（含中英文 README 当前版本声明）：
 //   package.json / frontend/package.json / src-tauri/tauri.conf.json（首个 version 字段）
 //   src-tauri/Cargo.toml / src-tauri/mcp-launcher/Cargo.toml（首个 version 行）
 //   frontend/src/App.tsx（侧栏页脚 v{版本}）
+//   README.md / README_ZH.md（当前版本声明行；顶部徽章使用动态 GitHub Release 徽章自动更新）
 //   package-lock.json / frontend/package-lock.json（根包两个 version 字段，JSON 感知）
 //   src-tauri/Cargo.lock / src-tauri/mcp-launcher/Cargo.lock（成员自身条目）
 // vault/ 走独立的 0.x 版本线，第三方依赖恰好等于旧版本号的条目，都不动。
@@ -93,6 +94,30 @@ const footerEdit = {
     ),
 };
 
+// README 当前版本行（顶部徽章为 Shields.io 动态 GitHub Release 徽章，无需改写）。
+const readmeEdits = [
+  {
+    file: "README.md",
+    apply: (text) =>
+      replaceFirst(
+        "README.md",
+        text,
+        /(> \*\*Current version `v)\d+\.\d+\.\d+(`\*\*)/,
+        `$1${next}$2`,
+      ),
+  },
+  {
+    file: "README_ZH.md",
+    apply: (text) =>
+      replaceFirst(
+        "README_ZH.md",
+        text,
+        /(> \*\*当前版本 `v)\d+\.\d+\.\d+(`\*\*)/,
+        `$1${next}$2`,
+      ),
+  },
+];
+
 // package-lock：JSON 解析后只改根包两个字段，再按 npm 的格式（2 空格缩进）回写。
 function editPackageLock(file, text) {
   const data = JSON.parse(text);
@@ -126,6 +151,7 @@ const plans = [
   ...manifestEdits,
   ...cargoManifests,
   footerEdit,
+  ...readmeEdits,
   {
     file: "package-lock.json",
     apply: (text) => editPackageLock("package-lock.json", text),

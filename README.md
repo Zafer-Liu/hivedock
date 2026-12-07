@@ -7,7 +7,7 @@
 **One shared brain & loadout for all your AI coding agents.**
 Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Kimi, Copilot, Gemini CLI & 10+ clients — locally, in one native desktop app.
 
-[![Version](https://img.shields.io/badge/Version-v2.0.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/github/v/release/Zafer-Liu/hivedock?label=Version&color=blue)](./CHANGELOG.md)
 [![Website](https://img.shields.io/badge/Website-HiveDock-F5A623?style=flat-square)](https://hivedock-mainpage-production.up.railway.app)
 [![Help Docs](https://img.shields.io/badge/Help%20Docs-15%20Guides-D97706?style=flat-square)](https://hivedock-mainpage-production.up.railway.app/docs)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
@@ -407,7 +407,7 @@ Standard endpoint: `POST http://127.0.0.1:<hook-port>/telemetry/events/{codex|wo
 
 ## 🗺️ What's New
 
-> **Current version `v2.0.0`** — see the full release history in **[CHANGELOG.md](./CHANGELOG.md)**
+> **Current version `v2.0.1`** — see the full release history in **[CHANGELOG.md](./CHANGELOG.md)** and **[Releases](https://github.com/Zafer-Liu/hivedock/releases/latest)**
 
 **v2.0.0 Highlights**
 

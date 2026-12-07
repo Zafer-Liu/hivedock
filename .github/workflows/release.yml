@@ -378,6 +378,10 @@ jobs:
     name: Publish GitHub Release
     needs: [analyze, semantic-release, release]
     if: >-
+      !failure() && !cancelled() &&
+      needs.analyze.result == 'success' &&
+      needs.semantic-release.result == 'success' &&
+      needs.release.result == 'success' &&
       needs.analyze.outputs.mode == 'auto' &&
       needs.semantic-release.outputs.release_id != ''
     runs-on: ubuntu-latest
