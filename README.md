@@ -515,13 +515,22 @@ A renamed install changes the executable path recorded in Agents' MCP configs. O
 
 ## 🤝 Contributing
 
-PRs and issues are welcome:
+PRs and issues are welcome (see full guidelines in [CONTRIBUTING.md](./CONTRIBUTING.md)):
 
 1. **Fork** the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
 3. Commit (`git commit -m 'feat: add amazing feature'`)
 4. Push (`git push origin feature/amazing-feature`)
 5. Open a **Pull Request**
+
+**Commit & PR Title Convention (effective on push/merge to `main` via Semantic Release):**
+
+- `fix: ...` / `perf: ...` / `revert: ...` → automatically releases a **Patch** version (`x.y.Z`)
+- `feat: ...` → automatically releases a **Minor** version (`x.Y.0`)
+- `feat!: ...` or body containing `BREAKING CHANGE:` → automatically releases a **Major** version (`X.0.0`)
+- `chore:` / `docs:` / `ci:` / `refactor:` / `style:` / `test:` / `build:` → **does not trigger a release**
+
+> Please follow this convention for both commit messages and PR titles (used on Squash Merge), and do not manually edit version numbers or `CHANGELOG.md`.
 
 Bugs and ideas: [Issues](https://github.com/Zafer-Liu/hivedock/issues). For a dev setup see [Build from source](#install).
 

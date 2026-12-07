@@ -520,13 +520,22 @@ taskkill /PID <PID> /F
 
 ## 🤝 参与贡献
 
-欢迎提交 PR 或 Issue：
+欢迎提交 PR 或 Issue（完整规范详见 [CONTRIBUTING.md](./CONTRIBUTING.md)）：
 
 1. **Fork** 本仓库
 2. 创建特性分支 (`git checkout -b feature/amazing-feature`)
 3. 提交更改 (`git commit -m 'feat: add amazing feature'`)
 4. 推送 (`git push origin feature/amazing-feature`)
 5. 提交 **Pull Request**
+
+**Commit 与 PR 标题规范（推送/合并到 `main` 即生效，由 Semantic Release 自动发版）：**
+
+- `fix: ...` / `perf: ...` / `revert: ...` → 自动发 **Patch** 版（`x.y.Z`）
+- `feat: ...` → 自动发 **Minor** 版（`x.Y.0`）
+- `feat!: ...` 或正文含 `BREAKING CHANGE:` → 自动发 **Major** 版（`X.0.0`）
+- `chore:` / `docs:` / `ci:` / `refactor:` / `style:` / `test:` / `build:` → **不触发发版**
+
+> Squash Merge 时将以 PR 标题作为 `main` 上的提交信息，请同步遵循上述规范；版本号与 `CHANGELOG.md` 由 CI 自动更新，无需手动修改。
 
 Bug 报告或功能建议：[Issues](https://github.com/Zafer-Liu/hivedock/issues)。开发环境搭建见[从源码构建](#安装)。
 
