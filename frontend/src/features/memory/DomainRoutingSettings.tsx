@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { useTranslation } from 'react-i18next'
-import { Brain, CheckCircle2, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { Brain, CheckCircle2, Loader2, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react'
 import { useConfirmDialog } from '../../components/ConfirmDialog'
 import { Combobox } from '../../components/Combobox'
 import { useMemoryStore } from '../../store/memoryStore'
+import {
+  ModelProxyControl,
+  normalizeModelProxy,
+  type ModelProxyConfig,
+} from '../network/ModelProxyControl'
 
 type DecisionProvider = 'jev' | 'ollama'
 
@@ -19,6 +24,7 @@ type DomainConfig = {
   tag_threshold: number
   route_threshold: number
   second_threshold: number
+  proxy: ModelProxyConfig
 }
 
 type Domain = {
@@ -40,6 +46,11 @@ type DomainDraft = {
 }
 
 const EMPTY_DOMAIN: DomainDraft = { id: null, name: '', description: '', aliases: '', enabled: true }
+
+const inputClass = 'mt-1.5 w-full min-w-0 rounded-md border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-2 text-sm text-[var(--app-text)] placeholder:text-[var(--app-secondary)]/70 focus-visible:outline-2 focus-visible:outline-[var(--app-focus)] disabled:opacity-50'
+const labelClass = 'block text-xs font-medium text-[var(--app-secondary)]'
+const primaryBtnClass = 'inline-flex items-center gap-1.5 rounded-md bg-[var(--app-accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus)] disabled:opacity-50'
+const secondaryBtnClass = 'inline-flex items-center gap-1.5 rounded-md border border-[var(--app-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-medium text-[var(--app-secondary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text)] focus-visible:outline-2 focus-visible:outline-[var(--app-focus)] disabled:opacity-50'
 
 export function DomainRoutingSettings() {
   const { t } = useTranslation()
@@ -65,7 +76,7 @@ export function DomainRoutingSettings() {
       invoke<Domain[]>('memory_domain_list'),
     ]).then(([nextConfig, nextDomains]) => {
       if (!mounted) return
-      setConfig(nextConfig)
+      setConfig({ ...nextConfig, proxy: normalizeModelProxy(nextConfig.proxy) })
       setDomains(nextDomains)
       if (nextConfig.provider === 'ollama') {
         void loadOllamaModels(nextConfig.endpoint).catch(() => {})
@@ -117,9 +128,10 @@ export function DomainRoutingSettings() {
         tag_threshold: config.tag_threshold,
         route_threshold: config.route_threshold,
         second_threshold: config.second_threshold,
+        proxy: normalizeModelProxy(config.proxy),
       },
     })
-    setConfig(saved)
+    setConfig({ ...saved, proxy: normalizeModelProxy(saved.proxy) })
     setApiKey('')
     return saved
   }
@@ -202,110 +214,210 @@ export function DomainRoutingSettings() {
   if (!config) {
     return error
       ? <p role="alert" className="rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{error}</p>
-      : <Loader2 size={15} className="animate-spin text-violet-600" />
+      : <Loader2 size={15} className="animate-spin text-[var(--app-accent)]" />
   }
   const canDecide = config.provider === 'ollama'
     ? !!config.model.trim()
     : config.has_api_key || !!apiKey.trim()
 
   return (
-    <section className="space-y-3 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900">
-      <div className="flex items-center gap-2">
-        <Brain size={15} className="text-violet-600 dark:text-violet-400" />
+    <section className="space-y-3">
+      {/* Section header outside card, matching SettingsSection & Memory Extraction */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold text-gray-800 dark:text-gray-100">{t('memory.domainTitle')}</h3>
-          <p className="mt-0.5 text-xs leading-5 text-gray-600 dark:text-gray-300">{t('memory.domainHint')}</p>
+          <div className="flex items-center gap-2">
+            <Brain size={15} className="shrink-0 text-[var(--app-accent)]" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-[var(--app-text)]">{t('memory.domainTitle')}</h3>
+          </div>
+          <p className="mt-1 text-xs leading-5 text-[var(--app-secondary)]">{t('memory.domainHint')}</p>
         </div>
-        <span className={`text-xs ${config.enabled ? 'text-green-600 dark:text-green-400' : 'text-gray-500'}`}>
+        <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+          config.enabled
+            ? 'bg-green-500/12 text-green-700 dark:text-green-400'
+            : 'border border-[var(--app-stroke)] bg-[var(--app-layer)] text-[var(--app-secondary)]'
+        }`}>
           {config.enabled ? t('memory.ingestOn') : t('memory.ingestOff')}
         </span>
       </div>
-      {config.provider === 'ollama' && <p className="rounded-md bg-amber-500/10 px-2.5 py-2 text-xs leading-5 text-amber-800 dark:text-amber-200">{t('memory.domainPrivacyOllama')}</p>}
-      <div className="grid gap-2 md:grid-cols-2">
-        <label className="text-xs text-gray-500">{t('memory.domainProvider')}
-          <select value={config.provider} onChange={(event) => changeProvider(event.target.value as DecisionProvider)} className="mt-1 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
-            <option value="jev">TypeSafe JEV · default</option>
-            <option value="ollama">Ollama · local</option>
-          </select>
-        </label>
-        <label className="text-xs text-gray-500">{t('memory.domainModel')}
-          <Combobox
-            value={config.model}
-            options={config.provider === 'ollama' ? models : []}
-            onValueChange={model => updateConfig({ model })}
-            label={t('memory.domainModel')}
-            placeholder={config.provider === 'ollama' ? t('memory.domainOllamaModelPlaceholder') : 'jev-latest'}
-            className="mt-1"
-          />
-        </label>
-        <label className="text-xs text-gray-500">{t('memory.domainEndpoint')}
-          <input value={config.endpoint} onChange={(event) => updateConfig({ endpoint: event.target.value })} className="mt-1 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100" />
-        </label>
-        <label className="text-xs text-gray-500">{t('memory.domainTimeout')}
-          <input type="number" min={250} max={120000} step={250} value={config.timeout_ms} onChange={(event) => updateConfig({ timeout_ms: Number(event.target.value) })} className="mt-1 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100" />
-        </label>
-        {config.provider === 'jev' && <label className="text-xs text-gray-500 md:col-span-2">TypeSafe API Key
-          <input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={config.has_api_key ? t('memory.domainKeyConfigured') : 'TYPESAFE_API_KEY'} autoComplete="off" className="mt-1 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100" />
-        </label>}
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="mr-2 flex items-center gap-2 text-xs text-gray-700 dark:text-gray-200">
-          <input type="checkbox" checked={config.enabled} onChange={(event) => updateConfig({ enabled: event.target.checked })} />
-          {t('memory.domainEnable')}
-        </label>
-        {config.provider === 'ollama' && <button type="button" onClick={() => {
-          setBusy('models')
-          setError(null)
-          void loadOllamaModels(config.endpoint).catch((reason) => setError(String(reason))).finally(() => setBusy(null))
-        }} disabled={busy !== null} className="text-xs text-violet-600 hover:underline disabled:opacity-50 dark:text-violet-300">{busy === 'models' ? <Loader2 size={12} className="inline animate-spin" /> : null}{t('memory.domainLoadModels')}</button>}
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => { void run('save') }} disabled={busy !== null} className="inline-flex items-center gap-1.5 rounded-md bg-violet-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50">
-          {busy === 'save' ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}{t('common.save')}
-        </button>
-        <button type="button" onClick={() => { void run('test') }} disabled={busy !== null || !config.enabled || !canDecide} className="rounded-md border border-gray-300 px-2.5 py-1.5 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700">
-          {busy === 'test' ? <Loader2 size={13} className="inline animate-spin" /> : null}{t('memory.domainTest')}
-        </button>
-      </div>
-      {error && <p role="alert" className="whitespace-pre-wrap rounded-md bg-red-500/10 px-2.5 py-2 text-xs text-red-700 dark:text-red-300">{error}</p>}
-      {notice && <p role="status" className="rounded-md bg-green-500/10 px-2.5 py-2 text-xs text-green-700 dark:text-green-300">{notice}</p>}
 
-      <div className="border-t border-gray-100 pt-3 dark:border-gray-700">
-        <div className="flex items-center justify-between">
-          <h4 className="text-xs font-medium text-gray-700 dark:text-gray-200">{t('memory.domainTopics')}</h4>
-          <button type="button" onClick={() => setDomainDraft({ ...EMPTY_DOMAIN })} disabled={busy !== null} className="inline-flex items-center gap-1 text-xs text-violet-600 hover:underline disabled:opacity-50 dark:text-violet-300"><Plus size={13} />{t('memory.domainAdd')}</button>
+      <div className="overflow-hidden rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)]">
+        {/* Enable switch row */}
+        <div className="flex items-center justify-between gap-4 border-b border-[var(--app-stroke)] px-4 py-3">
+          <span className="text-sm font-medium text-[var(--app-text)]">{t('memory.domainEnable')}</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={config.enabled}
+            aria-label={t('memory.domainEnable')}
+            disabled={busy !== null}
+            onClick={() => updateConfig({ enabled: !config.enabled })}
+            className={`relative h-5 w-9 shrink-0 overflow-hidden rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus)] disabled:opacity-50 ${config.enabled ? 'bg-[var(--app-accent)]' : 'bg-[var(--app-control-stroke)]'}`}
+          >
+            <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${config.enabled ? 'translate-x-4' : 'translate-x-0'}`} />
+          </button>
         </div>
-        <div className="mt-2 divide-y divide-gray-100 dark:divide-gray-700">
-          {domains.map((domain) => <div key={domain.id} className="flex items-center gap-2 py-2 text-xs">
-            <div className="min-w-0 flex-1">
-              <span className="text-gray-700 dark:text-gray-200">{domain.name}</span>
-              <span className="ml-2 text-gray-500">{domain.memory_count}</span>
-              {!domain.enabled && <span className="ml-2 text-gray-400">{t('memory.ingestOff')}</span>}
-              {domain.description && <p className="mt-0.5 line-clamp-1 text-gray-500" title={domain.description}>{domain.description}</p>}
+
+        {/* Model & connection settings */}
+        <div className="space-y-4 p-4">
+          {config.provider === 'ollama' && (
+            <p className="rounded-md bg-[var(--app-layer)] px-3 py-2 text-xs leading-5 text-[var(--app-secondary)]">
+              {t('memory.domainPrivacyOllama')}
+            </p>
+          )}
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className={labelClass}>{t('memory.domainProvider')}
+              <select value={config.provider} onChange={(event) => changeProvider(event.target.value as DecisionProvider)} className={inputClass}>
+                <option value="jev">TypeSafe JEV · default</option>
+                <option value="ollama">Ollama · local</option>
+              </select>
+            </label>
+            <div className="min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className={labelClass}>{t('memory.domainModel')}</span>
+                {config.provider === 'ollama' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBusy('models')
+                      setError(null)
+                      void loadOllamaModels(config.endpoint).catch((reason) => setError(String(reason))).finally(() => setBusy(null))
+                    }}
+                    disabled={busy !== null}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--app-accent)] hover:underline disabled:opacity-50"
+                  >
+                    {busy === 'models' ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={11} />}
+                    {t('memory.domainLoadModels')}
+                  </button>
+                )}
+              </div>
+              <Combobox
+                value={config.model}
+                options={config.provider === 'ollama' ? models : []}
+                onValueChange={model => updateConfig({ model })}
+                label={t('memory.domainModel')}
+                placeholder={config.provider === 'ollama' ? t('memory.domainOllamaModelPlaceholder') : 'jev-latest'}
+                className="mt-1.5"
+              />
             </div>
-            <button type="button" onClick={() => setDomainDraft({ id: domain.id, name: domain.name, description: domain.description, aliases: domain.aliases.join('，'), enabled: domain.enabled })} disabled={busy !== null} title={t('common.edit')} className="rounded p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700"><Pencil size={13} /></button>
-            <button type="button" onClick={() => { void deleteDomain(domain) }} disabled={busy !== null} title={t('common.delete')} className="rounded p-1 text-gray-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30"><Trash2 size={13} /></button>
-          </div>)}
-        </div>
-        {domainDraft && <div className="mt-3 space-y-2 border-t border-gray-100 pt-3 dark:border-gray-700">
-          <div className="grid gap-2 md:grid-cols-2">
-            <label className="text-xs text-gray-500">{t('memory.domainName')}
-              <input autoFocus value={domainDraft.name} onChange={(event) => setDomainDraft({ ...domainDraft, name: event.target.value })} className="mt-1 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm dark:border-gray-600 dark:bg-gray-800" />
+            <label className={labelClass}>{t('memory.domainEndpoint')}
+              <input value={config.endpoint} onChange={(event) => updateConfig({ endpoint: event.target.value })} className={`${inputClass} font-mono`} />
             </label>
-            <label className="text-xs text-gray-500">{t('memory.domainAliases')}
-              <input value={domainDraft.aliases} onChange={(event) => setDomainDraft({ ...domainDraft, aliases: event.target.value })} placeholder={t('memory.domainAliasesPlaceholder')} className="mt-1 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm dark:border-gray-600 dark:bg-gray-800" />
+            <label className={labelClass}>{t('memory.domainTimeout')}
+              <input type="number" min={250} max={120000} step={250} value={config.timeout_ms} onChange={(event) => updateConfig({ timeout_ms: Number(event.target.value) })} className={`${inputClass} font-mono`} />
             </label>
+            {config.provider === 'jev' && (
+              <label className={`${labelClass} md:col-span-2`}>TypeSafe API Key
+                <input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={config.has_api_key ? t('memory.domainKeyConfigured') : 'TYPESAFE_API_KEY'} autoComplete="off" className={`${inputClass} font-mono`} />
+              </label>
+            )}
           </div>
-          <label className="block text-xs text-gray-500">{t('memory.domainDescription')}
-            <textarea rows={2} value={domainDraft.description} onChange={(event) => setDomainDraft({ ...domainDraft, description: event.target.value })} className="mt-1 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm dark:border-gray-600 dark:bg-gray-800" />
-          </label>
+
+          <ModelProxyControl
+            value={normalizeModelProxy(config.proxy)}
+            onChange={(proxy) => updateConfig({ proxy })}
+            disabled={busy !== null}
+          />
+
           <div className="flex flex-wrap items-center gap-2">
-            <label className="mr-2 flex items-center gap-2 text-xs text-gray-700 dark:text-gray-200"><input type="checkbox" checked={domainDraft.enabled} onChange={(event) => setDomainDraft({ ...domainDraft, enabled: event.target.checked })} />{t('memory.domainEnabled')}</label>
-            <button type="button" onClick={() => { void saveDomain() }} disabled={busy !== null || !domainDraft.name.trim()} className="inline-flex items-center gap-1 rounded-md bg-violet-600 px-2.5 py-1.5 text-xs text-white disabled:opacity-50">{busy === 'domain' ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}{t('common.save')}</button>
-            <button type="button" onClick={() => setDomainDraft(null)} disabled={busy !== null} className="inline-flex items-center gap-1 rounded-md border border-gray-300 px-2.5 py-1.5 text-xs dark:border-gray-600"><X size={12} />{t('common.cancel')}</button>
+            <button type="button" onClick={() => { void run('save') }} disabled={busy !== null} className={primaryBtnClass}>
+              {busy === 'save' ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+              {t('common.save')}
+            </button>
+            <button type="button" onClick={() => { void run('test') }} disabled={busy !== null || !config.enabled || !canDecide} className={secondaryBtnClass}>
+              {busy === 'test' ? <Loader2 size={13} className="animate-spin" /> : null}
+              {t('memory.domainTest')}
+            </button>
           </div>
-        </div>}
-        {confirmDialog}
+
+          {error && <p role="alert" className="whitespace-pre-wrap rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">{error}</p>}
+          {notice && <p role="status" className="rounded-md bg-green-500/10 px-3 py-2 text-xs text-green-700 dark:text-green-400">{notice}</p>}
+        </div>
+
+        {/* Topics list */}
+        <div className="border-t border-[var(--app-stroke)]">
+          <div className="flex items-center justify-between gap-3 bg-[var(--app-layer)] px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <h4 className="text-xs font-medium text-[var(--app-secondary)]">{t('memory.domainTopics')}</h4>
+              <span className="rounded-full border border-[var(--app-stroke)] bg-[var(--app-surface)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--app-secondary)]">
+                {domains.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDomainDraft({ ...EMPTY_DOMAIN })}
+              disabled={busy !== null}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--app-accent)] hover:bg-[var(--app-hover)] disabled:opacity-50"
+            >
+              <Plus size={13} />{t('memory.domainAdd')}
+            </button>
+          </div>
+          <div className="divide-y divide-[var(--app-stroke)]">
+            {domains.map((domain) => (
+              <div key={domain.id} className="flex items-center gap-3 px-4 py-2.5 text-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-[var(--app-text)]">{domain.name}</span>
+                    <span className="font-mono tabular-nums text-[var(--app-secondary)]">{domain.memory_count}</span>
+                    {!domain.enabled && <span className="rounded bg-[var(--app-layer)] px-1.5 py-0.5 text-[11px] text-[var(--app-secondary)]">{t('memory.ingestOff')}</span>}
+                  </div>
+                  {domain.description && <p className="mt-0.5 line-clamp-1 text-[var(--app-secondary)]" title={domain.description}>{domain.description}</p>}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setDomainDraft({ id: domain.id, name: domain.name, description: domain.description, aliases: domain.aliases.join('，'), enabled: domain.enabled })}
+                    disabled={busy !== null}
+                    title={t('common.edit')}
+                    aria-label={`${t('common.edit')} ${domain.name}`}
+                    className="rounded-md p-1.5 text-[var(--app-secondary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]"
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { void deleteDomain(domain) }}
+                    disabled={busy !== null}
+                    title={t('common.delete')}
+                    aria-label={`${t('common.delete')} ${domain.name}`}
+                    className="rounded-md p-1.5 text-[var(--app-secondary)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          {domainDraft && (
+            <div className="space-y-3 border-t border-[var(--app-stroke)] bg-[var(--app-layer)] p-4">
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className={labelClass}>{t('memory.domainName')}
+                  <input autoFocus value={domainDraft.name} onChange={(event) => setDomainDraft({ ...domainDraft, name: event.target.value })} className={inputClass} />
+                </label>
+                <label className={labelClass}>{t('memory.domainAliases')}
+                  <input value={domainDraft.aliases} onChange={(event) => setDomainDraft({ ...domainDraft, aliases: event.target.value })} placeholder={t('memory.domainAliasesPlaceholder')} className={inputClass} />
+                </label>
+              </div>
+              <label className={labelClass}>{t('memory.domainDescription')}
+                <textarea rows={2} value={domainDraft.description} onChange={(event) => setDomainDraft({ ...domainDraft, description: event.target.value })} className={inputClass} />
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="mr-2 flex items-center gap-2 text-xs text-[var(--app-text)]">
+                  <input type="checkbox" checked={domainDraft.enabled} onChange={(event) => setDomainDraft({ ...domainDraft, enabled: event.target.checked })} className="h-3.5 w-3.5 accent-[var(--app-accent)]" />
+                  {t('memory.domainEnabled')}
+                </label>
+                <button type="button" onClick={() => { void saveDomain() }} disabled={busy !== null || !domainDraft.name.trim()} className={primaryBtnClass}>
+                  {busy === 'domain' ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
+                  {t('common.save')}
+                </button>
+                <button type="button" onClick={() => setDomainDraft(null)} disabled={busy !== null} className={secondaryBtnClass}>
+                  <X size={12} />{t('common.cancel')}
+                </button>
+              </div>
+            </div>
+          )}
+          {confirmDialog}
+        </div>
       </div>
     </section>
   )

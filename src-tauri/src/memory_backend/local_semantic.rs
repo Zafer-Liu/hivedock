@@ -60,6 +60,10 @@ const REMOTE_MAX_BATCH_CHARS: usize = 24000;
 const DEFAULT_USER_AGENT: &str = "orange-embedding-client/1.0";
 static RUNTIME_START_LOCK: Mutex<()> = Mutex::new(());
 
+fn default_semantic_proxy() -> crate::network_proxy::ModelProxyConfig {
+    crate::network_proxy::ModelProxyConfig::direct()
+}
+
 #[derive(Deserialize, Serialize)]
 struct Config {
     base_url: String,
@@ -74,6 +78,11 @@ struct Config {
     /// other reserved headers are rejected; the API key is applied separately.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     headers: Option<BTreeMap<String, String>>,
+    /// Per-model outbound proxy override for remote embedding services.
+    /// Defaults to Direct to preserve the privacy-by-default behavior; loopback
+    /// endpoints always connect directly regardless of this setting.
+    #[serde(default = "default_semantic_proxy")]
+    proxy: crate::network_proxy::ModelProxyConfig,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -160,6 +169,11 @@ impl Config {
             config.headers = (!cleaned.is_empty()).then_some(cleaned);
         }
         config.base_url = url.as_str().trim_end_matches('/').to_string();
+        if remote && config.proxy.mode == crate::network_proxy::ModelProxyMode::Custom {
+            let checked = config.proxy.resolve_for_request(None)?;
+            config.proxy.url = checked.url;
+            config.proxy.username = checked.username;
+        }
         Ok(config)
     }
 
@@ -213,17 +227,58 @@ impl Config {
         Ok(map)
     }
 
-    /// Public view for get/set responses: never contains the API key, only a
-    /// boolean marker so the UI can render "key stored" state.
+    /// Public view for get/set responses: never contains the API key or proxy
+    /// password, only boolean markers so the UI can render saved state.
     fn public_value(&self) -> Result<Value, String> {
         let mut value = serde_json::to_value(self)
             .map_err(|_| "could not serialize embedding configuration".to_string())?;
         if let Some(object) = value.as_object_mut() {
             object.remove("api_key");
             object.insert("has_api_key".into(), Value::Bool(self.api_key.is_some()));
+            if let Ok(proxy) = serde_json::to_value(self.proxy.redacted()) {
+                object.insert("proxy".into(), proxy);
+            }
         }
         Ok(value)
     }
+}
+
+fn stored_proxy(stored: Option<&Value>) -> Option<crate::network_proxy::ModelProxyConfig> {
+    stored
+        .and_then(|value| value.get("proxy"))
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
+pub(super) fn prepare_proxy_for_storage(incoming: Value, stored: Option<&Value>) -> Result<Value, String> {
+    let Value::Object(mut incoming_map) = incoming else { return Ok(incoming) };
+    let prev = stored_proxy(stored);
+    let proxy: crate::network_proxy::ModelProxyConfig = match incoming_map.get("proxy") {
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|_| "语义检索代理配置格式无效".to_string())?,
+        None => prev.clone().unwrap_or_else(default_semantic_proxy),
+    };
+    let prepared = proxy.prepare_for_storage(prev.as_ref())?;
+    incoming_map.insert(
+        "proxy".into(),
+        serde_json::to_value(prepared).map_err(|_| "无法序列化代理配置".to_string())?,
+    );
+    Ok(Value::Object(incoming_map))
+}
+
+pub(super) fn resolve_proxy_for_request(incoming: Value, stored: Option<&Value>) -> Result<Value, String> {
+    let Value::Object(mut incoming_map) = incoming else { return Ok(incoming) };
+    let prev = stored_proxy(stored);
+    let proxy: crate::network_proxy::ModelProxyConfig = match incoming_map.get("proxy") {
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|_| "语义检索代理配置格式无效".to_string())?,
+        None => prev.clone().unwrap_or_else(default_semantic_proxy),
+    };
+    let resolved = proxy.resolve_for_request(prev.as_ref())?;
+    incoming_map.insert(
+        "proxy".into(),
+        serde_json::to_value(resolved).map_err(|_| "无法序列化代理配置".to_string())?,
+    );
+    Ok(Value::Object(incoming_map))
 }
 
 /// Merge secret-preserving semantics for `memory_semantic_config_set`:
@@ -262,7 +317,7 @@ pub(super) fn public_config(value: Value) -> Result<Value, String> {
 /// Explicit connection test uses no memories, cache, settings writes or runtime.
 pub(super) fn test_config(value: Value) -> Result<Value, String> {
     let config = Config::parse(value)?;
-    let client = build_client()?;
+    let client = build_client(&config)?;
     let started = Instant::now();
     let vector = embed(&client, &config, &["Local embedding connection test."], None)?.remove(0);
     Ok(serde_json::json!({
@@ -272,14 +327,26 @@ pub(super) fn test_config(value: Value) -> Result<Value, String> {
     }))
 }
 
-fn build_client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        // Privacy default: never route memory text through a system proxy,
-        // even for the remote service. Redirects stay disabled so a
-        // compromised or misconfigured endpoint cannot bounce the request
-        // (and its Authorization header) to another origin.
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+fn blocking_client_builder(config: &Config) -> reqwest::blocking::ClientBuilder {
+    let builder = if config.is_remote() {
+        crate::network_proxy::blocking_builder_for_model(&config.proxy)
+    } else {
+        reqwest::blocking::Client::builder().no_proxy()
+    };
+    builder.redirect(reqwest::redirect::Policy::none())
+}
+
+fn async_client_builder(config: &Config) -> reqwest::ClientBuilder {
+    let builder = if config.is_remote() {
+        crate::network_proxy::builder_for_model(&config.proxy)
+    } else {
+        reqwest::Client::builder().no_proxy()
+    };
+    builder.redirect(reqwest::redirect::Policy::none())
+}
+
+fn build_client(config: &Config) -> Result<reqwest::blocking::Client, String> {
+    blocking_client_builder(config)
         // Through proxy tunnels (fake-IP TUN) the TLS handshake alone can
         // take 5s+ to reach the remote service; 5s was cutting it off every
         // time. 15s covers slow routes without hanging on dead endpoints.
@@ -936,7 +1003,7 @@ fn ensure_indexed_in_cache(
         }
         if client.is_none() {
             ensure_runtime(config, conn)?;
-            client = Some(build_client()?);
+            client = Some(build_client(config)?);
         }
         // Startup is another cooperative boundary: if it consumed the time
         // budget or a search arrived meanwhile, release before sending HTTP.
@@ -1362,7 +1429,7 @@ fn embed_query_with_budget(
 ) -> Result<Vec<f32>, String> {
     tauri::async_runtime::block_on(async {
         let remaining = budget.remaining()?;
-        let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        let client = async_client_builder(config)
             .connect_timeout(remaining.min(connect_limit)).timeout(remaining)
             .build().map_err(|_| "could not initialize embedding client".to_string())?;
         let input = if config.is_remote() { prepare_remote_text(query) } else { query.to_string() };
@@ -1463,7 +1530,7 @@ pub(super) fn embed_texts(value: Value, texts: Vec<String>) -> Result<Value, Str
     let started = Instant::now();
     let (conn, cache_path) = open_cache()?;
     let foreground = ForegroundRequest::register(&cache_path, &config)?;
-    let client = build_client()?;
+    let client = build_client(&config)?;
     let headers = config.request_headers()?;
     let mut vectors = Vec::with_capacity(inputs.len());
     let mut dimension = None;

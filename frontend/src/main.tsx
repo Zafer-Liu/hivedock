@@ -6,7 +6,7 @@ import App from './App.tsx'
 import { ThemeProvider, applyThemeToDocument, getInitialTheme } from './theme.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary'
 
-// Apply the initial theme (saved choice, else OS preference) before first render to avoid flash
+// Apply the initial theme (saved choice, else 'hive-light') before first render to avoid flash
 applyThemeToDocument(getInitialTheme())
 
 createRoot(document.getElementById('root')!).render(

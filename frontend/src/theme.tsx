@@ -39,15 +39,13 @@ const ThemeCtx = createContext<ThemeContextValue>({
 
 /**
  * A stored choice always wins (including existing users' saved 'light' / 'dark').
- * Only when nothing is stored does a fresh install follow the OS colour scheme
- * using the signature HiveDock palette.
+ * When nothing is stored, a fresh install always starts in the signature
+ * 'hive-light' theme regardless of the OS colour scheme.
  */
 export function getInitialTheme(): Theme {
   const stored = localStorage.getItem('theme')
   if (isValidTheme(stored)) return stored
-  const prefersDark = typeof window !== 'undefined' && typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  return prefersDark ? 'hive-dark' : 'hive-light'
+  return 'hive-light'
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {

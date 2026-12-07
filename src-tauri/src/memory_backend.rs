@@ -145,6 +145,8 @@ pub fn memory_semantic_config_set(
     let stored = semantic_config_read_raw(&telemetry)?;
     let merged = config
         .map(|value| local_semantic::merge_api_key(value, stored.as_ref()))
+        .map(|value| local_semantic::prepare_proxy_for_storage(value, stored.as_ref()))
+        .transpose()?
         .map(local_semantic::validate_config)
         .transpose()?;
     // JSON null explicitly disables this route. No HTTP or process side effects.
@@ -162,6 +164,7 @@ pub async fn memory_semantic_test(
     // re-entering the key.
     let stored = semantic_config_read_raw(&telemetry)?;
     let config = local_semantic::merge_api_key(config, stored.as_ref());
+    let config = local_semantic::resolve_proxy_for_request(config, stored.as_ref())?;
     tokio::task::spawn_blocking(move || local_semantic::test_config(config))
         .await.map_err(|_| "embedding connection test task failed".to_string())?
 }

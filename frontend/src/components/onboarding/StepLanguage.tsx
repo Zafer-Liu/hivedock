@@ -17,7 +17,7 @@ export function StepLanguage({ onNext }: { onNext: () => void }) {
       <p className="mt-2 text-sm leading-6 text-gray-600 dark:text-gray-300">{t('onboarding.language.hint')}</p>
       <div role="radiogroup" aria-label="选择语言 / Choose your language" className="mt-5 grid gap-3 sm:grid-cols-2">
         {LANGUAGES.map(({ code, label }) => (
-          <label key={code} className="flex cursor-pointer items-center gap-3 rounded-xl border border-gray-200 p-4 transition-colors hover:bg-gray-50 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blue-500 dark:border-gray-700 dark:hover:bg-gray-800 dark:has-[:checked]:bg-blue-500/10">
+          <label key={code} className="relative flex cursor-pointer items-center gap-3 rounded-xl border border-gray-200 p-4 transition-colors hover:bg-gray-50 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blue-500 dark:border-gray-700 dark:hover:bg-gray-800 dark:has-[:checked]:bg-blue-500/10">
             <input type="radio" name="onboarding-language" value={code} checked={current === code} onChange={() => setLanguage(code)} className="sr-only" />
             <span className="min-w-0 flex-1">
               <span lang={HTML_LANG[code]} className="block text-base font-semibold text-gray-900 dark:text-gray-100">{label}</span>

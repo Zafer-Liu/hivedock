@@ -28,7 +28,7 @@ export function Settings({ section, onOpenOnboarding }: {
   }
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-[var(--app-canvas)]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-[var(--app-canvas)]">
       <div className="app-page-fluid py-6 lg:py-8 space-y-8">
       {/* Page header */}
       <div className="flex flex-wrap items-start justify-between gap-4">

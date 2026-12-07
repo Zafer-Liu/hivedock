@@ -152,6 +152,8 @@ pub struct LlmProvider {
     pub enabled: bool,
     pub context_window: Option<u32>,
     pub max_output_tokens: Option<u32>,
+    #[serde(default)]
+    pub proxy: crate::network_proxy::ModelProxyConfig,
     #[serde(skip)]
     pub identity: Option<crate::model_registry::ModelIdentity>,
 }
@@ -386,6 +388,7 @@ fn load_providers() -> Result<Vec<LlmProvider>, String> {
                 enabled: false,
                 context_window: Some(ctx),
                 max_output_tokens: Some(max_out),
+                proxy: crate::network_proxy::ModelProxyConfig::default(),
                 identity: None,
             };
             registry.save(
@@ -425,6 +428,7 @@ fn masked_provider(
 ) -> LlmProviderView {
     let has_api_key = identity.credential_id.is_some();
     provider.api_key.clear();
+    provider.proxy = provider.proxy.redacted();
     LlmProviderView {
         provider,
         has_api_key,
@@ -456,16 +460,22 @@ fn validate_model_url(raw: &str) -> Result<(), String> {
 }
 fn resolve_draft(mut provider: LlmProvider) -> Result<LlmProvider, String> {
     validate_model_url(&provider.base_url)?;
+    let saved = resolve_saved_provider(&provider.id).ok();
     if provider.api_key.is_empty() {
-        let saved = resolve_saved_provider(&provider.id)?;
+        let saved = saved
+            .as_ref()
+            .ok_or_else(|| "API key is empty".to_string())?;
         if saved.base_url.trim_end_matches('/') != provider.base_url.trim_end_matches('/') {
             return Err("更改模型地址后请重新填写 Key，避免将已有凭证发送到新地址".into());
         }
         if provider.model == saved.model {
-            provider.identity = saved.identity;
+            provider.identity = saved.identity.clone();
         }
-        provider.api_key = saved.api_key;
+        provider.api_key = saved.api_key.clone();
     }
+    provider.proxy = provider
+        .proxy
+        .resolve_for_request(saved.as_ref().map(|item| &item.proxy))?;
     Ok(provider)
 }
 /// Remove retired built-in provider records from persisted settings. They were
@@ -704,7 +714,7 @@ async fn send_text_request(
         // answer intact and prevents our safety filter from discarding it.
         body["reasoning_split"] = serde_json::json!(true);
     }
-    let client = crate::network_proxy::builder()
+    let client = crate::network_proxy::builder_for_model(&provider.proxy)
         .connect_timeout(std::time::Duration::from_secs(20))
         .pool_max_idle_per_host(0)
         .build()
@@ -845,8 +855,9 @@ fn save_llm_provider_impl(provider: LlmProviderInput) -> Result<(), String> {
     validate_model_url(&provider.base_url)?;
     provider.base_url = provider.base_url.trim().trim_end_matches('/').to_string();
     let registry = crate::model_registry::Registry::shared()?;
+    let previous = old.iter().find(|p| p.id == provider.id);
     if provider.api_key.is_empty() && !input.clear_key {
-        if let Some(previous) = old.iter().find(|p| p.id == provider.id) {
+        if let Some(previous) = previous {
             if previous.base_url.trim_end_matches('/') != provider.base_url
                 && registry
                     .identity(crate::model_registry::LLM, &provider.id)?
@@ -857,6 +868,9 @@ fn save_llm_provider_impl(provider: LlmProviderInput) -> Result<(), String> {
             }
         }
     }
+    provider.proxy = provider
+        .proxy
+        .prepare_for_storage(previous.map(|p| &p.proxy))?;
     let secret = if input.clear_key {
         Some("")
     } else if provider.api_key.is_empty() {
@@ -898,7 +912,7 @@ pub async fn test_llm_provider(provider: LlmProvider) -> Result<String, String> 
         return Err("API key is empty".to_string());
     }
 
-    let client = crate::network_proxy::builder()
+    let client = crate::network_proxy::builder_for_model(&provider.proxy)
         .build()
         .map_err(|error| format!("无法创建模型连接: {error}"))?;
     let url = format!(
@@ -955,20 +969,35 @@ pub async fn list_llm_models(
     base_url: String,
     api_key: String,
     provider_id: Option<String>,
+    proxy: Option<crate::network_proxy::ModelProxyConfig>,
 ) -> Result<Vec<String>, String> {
     validate_model_url(&base_url)?;
+    let saved = provider_id
+        .as_deref()
+        .and_then(|id| resolve_saved_provider(id).ok());
     let api_key = if api_key.is_empty() {
-        let provider = resolve_saved_provider(
-            provider_id
-                .as_deref()
-                .ok_or("请选择已保存的模型连接，或填写新 Key")?,
-        )?;
+        let provider = match saved.as_ref() {
+            Some(provider) => provider,
+            None => {
+                return Err(provider_id
+                    .as_deref()
+                    .map(|_| "未能读取已保存的模型连接".to_string())
+                    .unwrap_or_else(|| "请选择已保存的模型连接，或填写新 Key".to_string()))
+            }
+        };
         if provider.base_url.trim_end_matches('/') != base_url.trim_end_matches('/') {
             return Err("模型地址已更改，请填写新 Key".into());
         }
-        provider.api_key
+        provider.api_key.clone()
     } else {
         api_key
+    };
+    let resolved_proxy = match proxy {
+        Some(draft) => draft.resolve_for_request(saved.as_ref().map(|p| &p.proxy))?,
+        None => saved
+            .as_ref()
+            .map(|p| p.proxy.clone())
+            .unwrap_or_default(),
     };
     let base = base_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -978,7 +1007,7 @@ pub async fn list_llm_models(
         return Err("请先填写 API 密钥再获取模型列表".to_string());
     }
     let url = format!("{base}/models");
-    let client = crate::network_proxy::builder()
+    let client = crate::network_proxy::builder_for_model(&resolved_proxy)
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(20))
         .build()
@@ -1078,7 +1107,7 @@ mod tests {
         let provider = |id: &str, is_custom: bool| LlmProvider {
             id: id.to_string(), name: id.to_string(), base_url: String::new(), model: String::new(),
             api_key: String::new(), is_custom, enabled: false, context_window: None,
-            max_output_tokens: None, identity:None,
+            max_output_tokens: None, proxy: crate::network_proxy::ModelProxyConfig::default(), identity: None,
         };
         let mut providers = vec![
             provider("deepseek", false),
@@ -1184,7 +1213,9 @@ mod request_evidence_tests {
                 is_custom: true,
                 enabled: true,
                 context_window: None,
-                max_output_tokens: Some(256), identity:None,
+                max_output_tokens: Some(256),
+                proxy: crate::network_proxy::ModelProxyConfig::default(),
+                identity: None,
             },
             handle,
         )

@@ -137,7 +137,7 @@ export function ProxySettings() {
         <div className="mt-1.5 inline-flex max-w-full flex-wrap rounded-md bg-[var(--app-layer)] p-0.5">
           {MODES.map(mode => {
             const active = draft.mode === mode
-            return <label key={mode} className="block cursor-pointer">
+            return <label key={mode} className="relative block cursor-pointer">
               <input
                 type="radio"
                 name={`${id}-mode`}

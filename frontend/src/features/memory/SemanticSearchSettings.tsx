@@ -3,6 +3,14 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { useTranslation } from 'react-i18next'
 import { Loader2, Info, Database, RefreshCw } from 'lucide-react'
+import {
+  DIRECT_MODEL_PROXY,
+  ModelProxyControl,
+  isModelProxyEqual,
+  normalizeModelProxy,
+  validateModelProxyUrl,
+  type ModelProxyConfig,
+} from '../network/ModelProxyControl'
 
 type Runtime = {
   command: string
@@ -16,6 +24,7 @@ type Config = {
   api_key?: string | null
   has_api_key?: boolean
   runtime?: Runtime | null
+  proxy?: ModelProxyConfig
   [key: string]: unknown
 }
 type Mode = 'local' | 'remote'
@@ -27,13 +36,14 @@ type Draft = {
   apiKey: string
   clearApiKey: boolean
   hasApiKey: boolean
+  proxy: ModelProxyConfig
   runtimeEnabled: boolean
   command: string
   args: string
   env: string
 }
 type TestResult = { dimension: number; model: string; latency_ms: number }
-type Field = 'baseUrl' | 'model' | 'apiKey' | 'command' | 'args' | 'env'
+type Field = 'baseUrl' | 'model' | 'apiKey' | 'proxy' | 'command' | 'args' | 'env'
 type Errors = Partial<Record<Field, string>>
 
 const LOCAL_DEFAULT_URL = 'http://127.0.0.1:7997/v1'
@@ -60,6 +70,7 @@ function toDraft(config: Config | null): Draft {
     apiKey: '',
     clearApiKey: false,
     hasApiKey: config?.has_api_key === true,
+    proxy: normalizeModelProxy(config?.proxy, 'direct'),
     runtimeEnabled: config?.runtime != null,
     command: config?.runtime?.command ?? '',
     args: JSON.stringify(config?.runtime?.args ?? [], null, 2),
@@ -164,6 +175,10 @@ export function SemanticSearchSettings() {
       }
     }
     if (!draft.model.trim()) invalid.model = 'modelRequired'
+    if (draft.mode === 'remote' && draft.proxy.mode === 'custom') {
+      const proxyErr = validateModelProxyUrl(draft.proxy.url)
+      if (proxyErr) invalid.proxy = proxyErr
+    }
     let runtime: Runtime | undefined
     if (draft.mode === 'local' && draft.runtimeEnabled) {
       if (!draft.command.trim()) invalid.command = 'commandRequired'
@@ -200,6 +215,7 @@ export function SemanticSearchSettings() {
       delete config.api_key
     }
     delete config.has_api_key
+    config.proxy = draft.mode === 'remote' ? draft.proxy : { ...DIRECT_MODEL_PROXY }
     if (runtime) config.runtime = runtime
     else delete config.runtime
     return config
@@ -249,6 +265,7 @@ export function SemanticSearchSettings() {
       || draft.model !== baseline.model
       || draft.apiKey.trim() !== ''
       || draft.clearApiKey
+      || (draft.mode === 'remote' && !isModelProxyEqual(draft.proxy, baseline.proxy))
       || draft.runtimeEnabled !== baseline.runtimeEnabled
       || (draft.runtimeEnabled && (draft.command !== baseline.command || draft.args !== baseline.args || draft.env !== baseline.env))
     ))
@@ -370,6 +387,14 @@ export function SemanticSearchSettings() {
             </div>
           )}
         </div>
+        {draft.mode === 'remote' && (
+          <ModelProxyControl
+            value={draft.proxy}
+            onChange={proxy => edit({ proxy })}
+            disabled={saving}
+            error={errors.proxy ? t(`settings.networkProxy.errors.${errors.proxy}`) : null}
+          />
+        )}
         <div className="rounded-md bg-[var(--app-layer)] px-3 py-2">
           <p id={`${id}-urlHint`} className={hintClass}>{t(draft.mode === 'local' ? 'settings.semanticSearch.urlHint' : 'settings.semanticSearch.urlHintRemote')}</p>
         </div>

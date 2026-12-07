@@ -43,6 +43,146 @@ pub enum ProxyMode {
     Custom,
 }
 
+/// 单个模型连接的代理模式：跟随全局代理 / 直连 / 自定义代理。
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProxyMode {
+    #[default]
+    Global,
+    Direct,
+    Custom,
+}
+
+/// 单个模型连接的代理覆盖设置。
+/// - `global`：沿用全局代理（设置 → 常规 → 网络代理）。
+/// - `direct`：始终直连，忽略全局与系统代理。
+/// - `custom`：经由指定的 HTTP / HTTPS / SOCKS5 代理（支持可选用户名与密码）。
+///   密码落盘时使用 AES-256-GCM 加密，对外视图不回显明文。
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ModelProxyConfig {
+    #[serde(default)]
+    pub mode: ModelProxyMode,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub has_password: bool,
+    #[serde(default, skip_serializing)]
+    pub clear_password: bool,
+}
+
+impl ModelProxyConfig {
+    pub fn direct() -> Self {
+        Self {
+            mode: ModelProxyMode::Direct,
+            ..Self::default()
+        }
+    }
+
+    /// 供前端展示的脱敏视图：清除密码明文/密文，仅保留 `has_password` 标记。
+    pub fn redacted(&self) -> Self {
+        Self {
+            mode: self.mode,
+            url: self.url.clone(),
+            username: self.username.clone(),
+            password: String::new(),
+            has_password: self.has_password || !self.password.is_empty(),
+            clear_password: false,
+        }
+    }
+
+    fn resolve_plain_password(&self, previous: Option<&Self>, normalized_url: &str) -> String {
+        if self.clear_password {
+            return String::new();
+        }
+        if !self.password.is_empty() {
+            return crate::llm::decrypt_api_key(&self.password);
+        }
+        let Some(prev) = previous else {
+            return String::new();
+        };
+        if prev.password.is_empty() {
+            return String::new();
+        }
+        // 更换自定义代理地址时不把旧代理的密码悄悄带到新地址。
+        if self.mode == ModelProxyMode::Custom
+            && !prev.url.trim().is_empty()
+            && prev.url.trim().trim_end_matches('/') != normalized_url.trim_end_matches('/')
+        {
+            return String::new();
+        }
+        crate::llm::decrypt_api_key(&prev.password)
+    }
+
+    /// 校验并整理为可落盘的配置（密码加密保存）。
+    pub fn prepare_for_storage(&self, previous: Option<&Self>) -> Result<Self, String> {
+        let mut url = self.url.trim().to_string();
+        let username = self.username.trim().to_string();
+        if self.mode == ModelProxyMode::Custom {
+            url = validate_model_proxy_url(&url)?;
+        }
+        let plain_password = self.resolve_plain_password(previous, &url);
+        let (password, has_password) = if plain_password.is_empty() {
+            (String::new(), false)
+        } else {
+            (crate::llm::encrypt_api_key(&plain_password)?, true)
+        };
+        Ok(Self {
+            mode: self.mode,
+            url,
+            username,
+            password,
+            has_password,
+            clear_password: false,
+        })
+    }
+
+    /// 校验并解析为发起请求时使用的配置（未填密码时沿用已保存密码）。
+    pub fn resolve_for_request(&self, previous: Option<&Self>) -> Result<Self, String> {
+        let mut url = self.url.trim().to_string();
+        let username = self.username.trim().to_string();
+        if self.mode == ModelProxyMode::Custom {
+            url = validate_model_proxy_url(&url)?;
+        }
+        let password = self.resolve_plain_password(previous, &url);
+        let has_password = !password.is_empty();
+        Ok(Self {
+            mode: self.mode,
+            url,
+            username,
+            password,
+            has_password,
+            clear_password: false,
+        })
+    }
+}
+
+fn validate_model_proxy_url(raw: &str) -> Result<String, String> {
+    match proxy_url(raw) {
+        Ok(url) => Ok(url.as_str().trim_end_matches('/').to_string()),
+        Err("proxy_url_required") => Err("请填写自定义代理地址".into()),
+        Err("proxy_url_scheme") => {
+            Err("代理仅支持 http://、https://、socks5:// 或 socks5h://".into())
+        }
+        Err("proxy_url_credentials") => {
+            Err("请不要在代理地址中填写用户名和密码，请使用下方的用户名和密码输入框".into())
+        }
+        Err(_) => Err("自定义代理地址无效，请使用 http://、https:// 或 socks5:// 格式".into()),
+    }
+}
+
+/// 云端同步导出模型配置时清除本机代理密码，避免跨设备上传凭据或不可解的本机密文。
+pub fn strip_model_proxy_password(value: &mut serde_json::Value) {
+    if let Some(proxy) = value.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+        proxy.insert("password".into(), serde_json::Value::String(String::new()));
+        proxy.insert("has_password".into(), serde_json::Value::Bool(false));
+    }
+}
+
 /// 一份代理配置，整体以 JSON 存在 app_settings。
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ProxyConfig {
@@ -226,6 +366,18 @@ pub fn blocking_builder() -> reqwest::blocking::ClientBuilder {
     apply_blocking(reqwest::blocking::Client::builder(), &current())
 }
 
+/// 按单个模型代理覆盖 + 全局代理构建异步客户端。
+pub fn builder_for_model(model_proxy: &ModelProxyConfig) -> reqwest::ClientBuilder {
+    apply_model(reqwest::Client::builder(), model_proxy, &current())
+}
+
+/// 按单个模型代理覆盖 + 全局代理构建阻塞客户端。
+pub fn blocking_builder_for_model(
+    model_proxy: &ModelProxyConfig,
+) -> reqwest::blocking::ClientBuilder {
+    apply_model_blocking(reqwest::blocking::Client::builder(), model_proxy, &current())
+}
+
 enum Policy {
     /// 保持 reqwest 默认的代理解析。
     Default,
@@ -248,6 +400,17 @@ fn policy(config: &ProxyConfig) -> Policy {
     }
 }
 
+fn model_policy(model_proxy: &ModelProxyConfig, global: &ProxyConfig) -> Policy {
+    match model_proxy.mode {
+        ModelProxyMode::Global => policy(global),
+        ModelProxyMode::Direct => Policy::Direct,
+        ModelProxyMode::Custom => match custom_model_route(model_proxy) {
+            Some(route) => Policy::Proxy(route.proxy()),
+            None => Policy::Direct,
+        },
+    }
+}
+
 /// 把代理策略装到客户端构建器上。
 pub fn apply(builder: reqwest::ClientBuilder, config: &ProxyConfig) -> reqwest::ClientBuilder {
     match policy(config) {
@@ -263,6 +426,32 @@ pub fn apply_blocking(
     config: &ProxyConfig,
 ) -> reqwest::blocking::ClientBuilder {
     match policy(config) {
+        Policy::Default => builder,
+        Policy::Direct => builder.no_proxy(),
+        Policy::Proxy(proxy) => builder.proxy(proxy),
+    }
+}
+
+/// 按单个模型代理覆盖装配异步客户端。
+pub fn apply_model(
+    builder: reqwest::ClientBuilder,
+    model_proxy: &ModelProxyConfig,
+    global: &ProxyConfig,
+) -> reqwest::ClientBuilder {
+    match model_policy(model_proxy, global) {
+        Policy::Default => builder,
+        Policy::Direct => builder.no_proxy(),
+        Policy::Proxy(proxy) => builder.proxy(proxy),
+    }
+}
+
+/// [`apply_model`] 的阻塞客户端版本。
+pub fn apply_model_blocking(
+    builder: reqwest::blocking::ClientBuilder,
+    model_proxy: &ModelProxyConfig,
+    global: &ProxyConfig,
+) -> reqwest::blocking::ClientBuilder {
+    match model_policy(model_proxy, global) {
         Policy::Default => builder,
         Policy::Direct => builder.no_proxy(),
         Policy::Proxy(proxy) => builder.proxy(proxy),
@@ -320,6 +509,19 @@ fn is_loopback(host: &str) -> bool {
 fn custom_route(config: &ProxyConfig) -> Option<Route> {
     let target = proxy_url(&config.url).ok()?;
     Route::complete(Some(target.clone()), Some(target), &config.bypass)
+}
+
+fn custom_model_route(config: &ModelProxyConfig) -> Option<Route> {
+    let mut target = proxy_url(&config.url).ok()?;
+    let username = config.username.trim();
+    let password = crate::llm::decrypt_api_key(&config.password);
+    if !username.is_empty() || !password.is_empty() {
+        target.set_username(username).ok()?;
+        target
+            .set_password((!password.is_empty()).then_some(password.as_str()))
+            .ok()?;
+    }
+    Route::complete(Some(target.clone()), Some(target), "")
 }
 
 /// 系统代理线路：环境变量优先，系统设置补位。只有 HTTP 与 HTTPS 都能确定目标
@@ -1068,5 +1270,149 @@ mod tests {
                 .build()
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn model_proxy_encrypts_preserves_clears_and_redacts_password() {
+        let initial = ModelProxyConfig {
+            mode: ModelProxyMode::Custom,
+            url: "127.0.0.1:59189".into(),
+            username: "alice".into(),
+            password: "secret-pass".into(),
+            has_password: false,
+            clear_password: false,
+        };
+        let stored = initial.prepare_for_storage(None).unwrap();
+        assert_eq!(stored.url, "http://127.0.0.1:59189");
+        assert!(stored.password.starts_with("v2:"));
+        assert_ne!(stored.password, "secret-pass");
+        assert!(stored.has_password);
+
+        let public = stored.redacted();
+        assert!(public.password.is_empty());
+        assert!(public.has_password);
+
+        // Blank password on same URL keeps stored password.
+        let kept = public.prepare_for_storage(Some(&stored)).unwrap();
+        assert_eq!(
+            crate::llm::decrypt_api_key(&kept.password),
+            "secret-pass"
+        );
+        assert!(kept.has_password);
+
+        // Changing proxy URL without entering a new password does not leak old password.
+        let moved = ModelProxyConfig {
+            url: "http://127.0.0.1:59999".into(),
+            ..public.clone()
+        }
+        .prepare_for_storage(Some(&stored))
+        .unwrap();
+        assert!(moved.password.is_empty());
+        assert!(!moved.has_password);
+
+        // Explicit clear removes stored password.
+        let cleared = ModelProxyConfig {
+            clear_password: true,
+            ..public
+        }
+        .prepare_for_storage(Some(&stored))
+        .unwrap();
+        assert!(cleared.password.is_empty());
+        assert!(!cleared.has_password);
+    }
+
+    #[test]
+    fn model_proxy_validation_and_route_bypass_loopback() {
+        let bad_creds = ModelProxyConfig {
+            mode: ModelProxyMode::Custom,
+            url: "http://user:pass@127.0.0.1:8080".into(),
+            ..ModelProxyConfig::default()
+        };
+        assert!(bad_creds.prepare_for_storage(None).is_err());
+
+        let custom = ModelProxyConfig {
+            mode: ModelProxyMode::Custom,
+            url: "socks5://127.0.0.1:59189".into(),
+            username: "bob".into(),
+            password: "pw".into(),
+            has_password: false,
+            clear_password: false,
+        }
+        .prepare_for_storage(None)
+        .unwrap();
+        let route = custom_model_route(&custom).unwrap();
+        assert_eq!(route.target(&url("http://127.0.0.1:11434/api/chat")), None);
+        assert_eq!(route.target(&url("http://localhost:11434/api/chat")), None);
+        let remote_proxy = route.target(&url("https://api.example.com/v1/chat/completions")).unwrap();
+        assert_eq!(remote_proxy.scheme(), "socks5");
+        assert_eq!(remote_proxy.username(), "bob");
+        assert_eq!(remote_proxy.password(), Some("pw"));
+
+        let mut exported = serde_json::json!({ "id": "m1", "proxy": custom });
+        strip_model_proxy_password(&mut exported);
+        assert_eq!(exported["proxy"]["password"], "");
+        assert_eq!(exported["proxy"]["has_password"], false);
+    }
+
+    #[tokio::test]
+    async fn model_proxy_custom_http_sends_basic_auth_and_overrides_global_direct() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let global = config(ProxyMode::Direct, "", "");
+        let model_proxy = ModelProxyConfig {
+            mode: ModelProxyMode::Custom,
+            url: format!("http://{proxy_addr}"),
+            username: "alice".into(),
+            password: "secret".into(),
+            has_password: false,
+            clear_password: false,
+        }
+        .prepare_for_storage(None)
+        .unwrap();
+        let client = apply_model(reqwest::Client::builder(), &model_proxy, &global)
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+
+        let proxy = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut headers = Vec::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push(line);
+            }
+            assert!(headers[0].starts_with("GET http://model-target.invalid/v1/models HTTP/1.1"));
+            // "alice:secret" in base64 is "YWxpY2U6c2VjcmV0".
+            assert!(
+                headers.iter().any(|h| h.to_ascii_lowercase().starts_with("proxy-authorization: basic ywxpy2u6c2vjcmv0")),
+                "expected Proxy-Authorization header, got: {headers:?}"
+            );
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        };
+        let request = async {
+            let response = client
+                .get("http://model-target.invalid/v1/models")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.text().await.unwrap(), "ok");
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(proxy, request);
+        })
+        .await
+        .unwrap();
     }
 }

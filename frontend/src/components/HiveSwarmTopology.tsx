@@ -49,9 +49,9 @@ interface ActiveBee {
   wingPhase: number
 }
 
-const VIEW_WIDTH = 660
-const CENTER_X = 330
-const NODE_HALF_W = 74
+const MIN_VIEW_WIDTH = 660
+const MAX_VIEW_WIDTH = 1680
+const BASE_NODE_HALF_W = 74
 const NODE_H = 30
 const HUB_HALF_W = 60
 const MAX_CONCURRENT_BEES = 8
@@ -129,6 +129,8 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
   onOpenInjection?: () => void
 }) {
   const { t } = useTranslation()
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const [stageWidth, setStageWidth] = useState<number>(MIN_VIEW_WIDTH)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [lastActivity, setLastActivity] = useState<{ label: string; direction: BeeDirection; detail?: string } | null>(null)
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
@@ -145,7 +147,34 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
     return () => mq.removeEventListener('change', onChange)
   }, [])
 
-  const { layouts, viewHeight, centerY } = useMemo(() => {
+  const hasClients = clients.length > 0
+  useEffect(() => {
+    if (!hasClients) return
+    const el = stageRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const update = (rawWidth: number) => {
+      const next = Math.round(rawWidth)
+      if (next > 0) {
+        setStageWidth((prev) => (Math.abs(prev - next) >= 2 ? next : prev))
+      }
+    }
+    update(el.clientWidth)
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) update(entry.contentRect.width)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [hasClients])
+
+  const { layouts, viewWidth, viewHeight, centerX, centerY, nodeHalfW } = useMemo(() => {
+    const vw = Math.max(MIN_VIEW_WIDTH, Math.min(stageWidth, MAX_VIEW_WIDTH))
+    const cx = vw / 2
+    const extraW = Math.max(0, vw - MIN_VIEW_WIDTH)
+    const halfW = Math.round(BASE_NODE_HALF_W + Math.min(30, extraW * 0.045))
+    const edgePad = Math.round(20 + Math.min(84, extraW * 0.095))
+    const arcMax = Math.round(14 + Math.min(18, extraW * 0.022))
+
     const leftCount = Math.ceil(clients.length / 2)
     const rightCount = clients.length - leftCount
     const rows = Math.max(leftCount, rightCount, 3)
@@ -160,11 +189,13 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
       return slice.map((client, idx) => {
         const y = startY + idx * rowStep
         const norm = slice.length > 1 ? (idx / (slice.length - 1)) * 2 - 1 : 0
-        const arcOffset = Math.round((1 - norm * norm) * 14)
-        const x = isLeft ? 94 - arcOffset : VIEW_WIDTH - 94 + arcOffset
-        const x0 = isLeft ? x + NODE_HALF_W : x - NODE_HALF_W
-        const x3 = isLeft ? CENTER_X - HUB_HALF_W : CENTER_X + HUB_HALF_W
-        const ctrl = isLeft ? 62 : -62
+        const arcOffset = Math.round((1 - norm * norm) * arcMax)
+        const baseX = isLeft ? edgePad + halfW + arcMax : vw - edgePad - halfW - arcMax
+        const x = isLeft ? baseX - arcOffset : baseX + arcOffset
+        const x0 = isLeft ? x + halfW : x - halfW
+        const x3 = isLeft ? cx - HUB_HALF_W : cx + HUB_HALF_W
+        const curveSpan = Math.max(60, Math.abs(x3 - x0))
+        const ctrl = Math.round(curveSpan * 0.46) * (isLeft ? 1 : -1)
         const curve: CubicBezier = {
           x0,
           y0: y,
@@ -184,10 +215,13 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
     const rightLayouts = computeColumn(clients.slice(leftCount), false)
     return {
       layouts: [...leftLayouts, ...rightLayouts],
+      viewWidth: vw,
       viewHeight: height,
+      centerX: cx,
       centerY: cy,
+      nodeHalfW: halfW,
     }
-  }, [clients])
+  }, [clients, stageWidth])
 
   const effectiveSelectedId = useMemo(
     () => (selectedId && clients.some((c) => c.id === selectedId) ? selectedId : null),
@@ -365,7 +399,9 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
         const cargoColor = bee.direction === 'collect' ? '#f59e0b' : '#10b981'
         cargoRefs.current[i]?.setAttribute('fill', cargoColor)
 
-        const offsets = [0.055, 0.11, 0.165]
+        const curveSpan = Math.max(100, Math.abs(curve.x3 - curve.x0))
+        const trailStep = 0.055 * Math.min(1, 130 / curveSpan)
+        const offsets = [trailStep, trailStep * 2, trailStep * 3]
         for (let k = 0; k < offsets.length; k++) {
           const trailEl = trailRefs.current[i]?.[k]
           if (!trailEl) continue
@@ -584,21 +620,23 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
 
       {/* Live Bee Foraging & Distribution SVG Canvas */}
       <div className="px-2 py-2.5 sm:px-4">
+        <div ref={stageRef} className="w-full">
         <svg
-          viewBox={`0 0 ${VIEW_WIDTH} ${viewHeight}`}
-          className="mx-auto block h-auto w-full max-w-[780px] select-none"
+          viewBox={`0 0 ${viewWidth} ${viewHeight}`}
+          className="mx-auto block h-auto w-full select-none"
+          style={{ maxWidth: `${MAX_VIEW_WIDTH}px` }}
           role="img"
           aria-label={t('memory.swarm.ariaLabel')}
         >
           {/* Subtle decorative honeycomb lattice around central hub */}
           <g stroke="var(--app-stroke)" strokeWidth="1" fill="none" opacity="0.9">
             {[
-              [CENTER_X, centerY - 68],
-              [CENTER_X - 52, centerY - 36],
-              [CENTER_X + 52, centerY - 36],
-              [CENTER_X - 52, centerY + 36],
-              [CENTER_X + 52, centerY + 36],
-              [CENTER_X, centerY + 68],
+              [centerX, centerY - 68],
+              [centerX - 52, centerY - 36],
+              [centerX + 52, centerY - 36],
+              [centerX - 52, centerY + 36],
+              [centerX + 52, centerY + 36],
+              [centerX, centerY + 68],
             ].map(([cx, cy], idx) => (
               <polygon
                 key={idx}
@@ -648,7 +686,7 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
             ))}
 
           {/* Central HiveDock Hub */}
-          <g transform={`translate(${CENTER_X}, ${centerY})`}>
+          <g transform={`translate(${centerX}, ${centerY})`}>
             <polygon
               ref={hiveRippleRef}
               points="0,-68 59,-34 59,34 0,68 -59,34 -59,-34"
@@ -706,7 +744,8 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
             const isSelected = client.id === effectiveSelectedId
             const isLiveActive = resolvedActiveSourceIds.has(client.id)
             const hasAny = client.captureReady || client.distributeReady
-            const portX = isLeft ? NODE_HALF_W : -NODE_HALF_W
+            const portX = isLeft ? nodeHalfW : -nodeHalfW
+            const maxLabelChars = nodeHalfW >= 92 ? 24 : 18
             return (
               <g
                 key={client.id}
@@ -725,9 +764,9 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
                 style={{ cursor: 'pointer' }}
               >
                 <rect
-                  x={-NODE_HALF_W}
+                  x={-nodeHalfW}
                   y={-NODE_H / 2}
-                  width={NODE_HALF_W * 2}
+                  width={nodeHalfW * 2}
                   height={NODE_H}
                   rx="7"
                   fill={isSelected ? '#f59e0b' : 'var(--app-surface)'}
@@ -744,7 +783,7 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
                   opacity={isSelected || isLiveActive || hasAny ? 1 : 0.72}
                 />
                 <circle
-                  cx={-NODE_HALF_W + 10}
+                  cx={-nodeHalfW + 10}
                   cy="-4"
                   r="2.4"
                   fill={
@@ -758,7 +797,7 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
                   }
                 />
                 <circle
-                  cx={-NODE_HALF_W + 10}
+                  cx={-nodeHalfW + 10}
                   cy="4"
                   r="2.4"
                   fill={
@@ -779,7 +818,7 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
                   fontSize="10.5"
                   fontWeight={isSelected ? '700' : '600'}
                 >
-                  {client.label.length > 18 ? `${client.label.slice(0, 17)}…` : client.label}
+                  {client.label.length > maxLabelChars ? `${client.label.slice(0, maxLabelChars - 1)}…` : client.label}
                 </text>
 
                 {/* Arrival / Departure halo at docking port */}
@@ -854,6 +893,7 @@ export const HiveSwarmTopology = memo(function HiveSwarmTopology({
               </g>
             ))}
         </svg>
+        </div>
       </div>
 
       {/* Selected Client Live Inspector Strip */}

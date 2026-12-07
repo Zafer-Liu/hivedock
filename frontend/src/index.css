@@ -9,6 +9,13 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 body {
   margin: 0;
   font-family: var(--font-sans);
@@ -16,7 +23,8 @@ body {
 }
 
 #root {
-  height: 100vh;
+  position: relative;
+  height: 100%;
   overflow: hidden;
 }
 

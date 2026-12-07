@@ -1004,29 +1004,128 @@ struct SharedContextDocuments {
     l2: Option<String>,
     l3: Option<String>,
     user_defined_l3: String,
+    /// 记忆库主题标签（已过滤、截断，保持存储顺序），用于提示主动召回。
+    memory_topics: Vec<String>,
+    /// 超出注入上限、未逐个列出的主题数。
+    hidden_memory_topics: usize,
+}
+
+/// 每轮注入最多列出的主题数；只列名称，自定义标签的 `custom:<uuid>` id
+/// 太长，需要按领域检索时由 Agent 调 list_memory_domains 获取。
+const MEMORY_TOPIC_INJECTION_LIMIT: usize = 12;
+const MEMORY_TOPIC_NAME_MAX_CHARS: usize = 40;
+
+/// 从记忆领域中提取可注入的主题名称。
+///
+/// 与自动路由保持同一口径：只取启用且已有记忆的领域，排除兜底性质的
+/// general / unclassified。超出上限时按记忆数取前 N 个，但输出仍按存储
+/// 顺序排列：记忆计数的日常变化不会让列表反复重排，从而不打破每轮注入
+/// 的指纹门控；只有主题集合本身变化时才会重新注入。
+fn memory_topic_names(
+    domains: &[crate::telemetry_store::MemoryDomain],
+) -> (Vec<String>, usize) {
+    let mut ranked = domains
+        .iter()
+        .enumerate()
+        .filter(|(_, domain)| {
+            domain.enabled
+                && domain.memory_count > 0
+                && !matches!(domain.id.as_str(), "general" | "unclassified")
+        })
+        .collect::<Vec<_>>();
+    let hidden = ranked.len().saturating_sub(MEMORY_TOPIC_INJECTION_LIMIT);
+    ranked.sort_by(|(left_index, left), (right_index, right)| {
+        right
+            .memory_count
+            .cmp(&left.memory_count)
+            .then(left_index.cmp(right_index))
+    });
+    ranked.truncate(MEMORY_TOPIC_INJECTION_LIMIT);
+    ranked.sort_by_key(|(index, _)| *index);
+    let names = ranked
+        .into_iter()
+        .filter_map(|(_, domain)| injectable_topic_name(&domain.name))
+        .collect();
+    (names, hidden)
+}
+
+/// 主题名可由用户或模型生成：折叠空白与控制字符，避免换行改写注入结构，
+/// 并限制单个名称长度。
+fn injectable_topic_name(name: &str) -> Option<String> {
+    let compact = name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    if compact.is_empty() {
+        return None;
+    }
+    if compact.chars().count() <= MEMORY_TOPIC_NAME_MAX_CHARS {
+        return Some(compact);
+    }
+    let mut truncated = compact
+        .chars()
+        .take(MEMORY_TOPIC_NAME_MAX_CHARS - 1)
+        .collect::<String>();
+    truncated.push('…');
+    Some(truncated)
+}
+
+/// 记忆库主题与主动召回提示：注入时现拼，不写入 L3 正文，因此 L3 草案
+/// 重新生成不会丢失它，主题变化也无需重新发布 L3。
+fn render_memory_library_hint(topics: &[String], hidden: usize) -> String {
+    let mut section = String::from("\n\n## Memory library\n");
+    if !topics.is_empty() {
+        section.push_str(
+            "- Past experience in the shared memory library is grouped under these topics: ",
+        );
+        section.push_str(&topics.join(", "));
+        if hidden > 0 {
+            section.push_str(&format!(", and {hidden} more (see list_memory_domains)"));
+        }
+        section.push_str(".\n");
+    }
+    section.push_str("- Follow the user's instructions. When the current task relates to ");
+    section.push_str(if topics.is_empty() {
+        "earlier work"
+    } else {
+        "one of these topics or to earlier work"
+    });
+    section.push_str(", call recall_memory with a focused query to reuse past decisions, conventions and lessons; skip it for self-contained requests.");
+    section
 }
 
 fn load_shared_context_documents() -> Option<SharedContextDocuments> {
     crate::telemetry_store::TelemetryStore::new()
         .ok()
-        .map(|store| SharedContextDocuments {
-            l2: store
-                .active_memory_layer_document("l2")
-                .ok()
-                .flatten()
-                .map(|item| item.content),
-            l3: store
-                .active_memory_layer_document("l3")
-                .ok()
-                .flatten()
-                .map(|item| item.content),
-            user_defined_l3: store
-                .user_defined_l1_memories_for_scope("l3")
-                .unwrap_or_default()
-                .iter()
-                .map(|item| format!("- {}", item.memory))
-                .collect::<Vec<_>>()
-                .join("\n"),
+        .map(|store| {
+            let (memory_topics, hidden_memory_topics) = store
+                .memory_domains()
+                .map(|domains| memory_topic_names(&domains))
+                .unwrap_or_default();
+            SharedContextDocuments {
+                l2: store
+                    .active_memory_layer_document("l2")
+                    .ok()
+                    .flatten()
+                    .map(|item| item.content),
+                l3: store
+                    .active_memory_layer_document("l3")
+                    .ok()
+                    .flatten()
+                    .map(|item| item.content),
+                user_defined_l3: store
+                    .user_defined_l1_memories_for_scope("l3")
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|item| format!("- {}", item.memory))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                memory_topics,
+                hidden_memory_topics,
+            }
         })
 }
 
@@ -1068,6 +1167,11 @@ fn render_shared_context(
                 MEMORY_LAYER_INJECTION_TOKENS,
             ));
         }
+        // 随长期层一起注入：主题集合有上限且名称已截断，无需再走预算截断。
+        instructions.push_str(&render_memory_library_hint(
+            &context.memory_topics,
+            context.hidden_memory_topics,
+        ));
     }
 
     if matches!(
@@ -1398,7 +1502,7 @@ pub fn run_stdio() -> Result<(), String> {
 mod tests {
     use super::{
         context_fingerprint, handle_request, hook_commit_prompt_fingerprint,
-        hook_prompt_context_gated,
+        hook_prompt_context_gated, memory_topic_names,
         render_shared_context, truncate_injection, with_l3_mcp_hint,
         SharedContextDocuments, SharedContextScope, L3_MCP_HINT_MARKER,
     };
@@ -1674,6 +1778,8 @@ mod tests {
             l2: Some("L2_ONLY_MARKER".to_string()),
             l3: Some("## Preferences\n- L3_ONLY_MARKER".to_string()),
             user_defined_l3: "- MANUAL_L3_ONLY_MARKER".to_string(),
+            memory_topics: Vec::new(),
+            hidden_memory_topics: 0,
         };
 
         // SessionStart 注入完整稳定层：L3 + 手动长期条目 + L2。
@@ -1692,6 +1798,85 @@ mod tests {
         assert!(full.contains("L2_ONLY_MARKER"));
         assert!(full.contains("L3_ONLY_MARKER"));
         assert!(full.contains("MANUAL_L3_ONLY_MARKER"));
+    }
+
+    fn topic_domain(id: &str, name: &str, enabled: bool, memory_count: i64) -> crate::telemetry_store::MemoryDomain {
+        crate::telemetry_store::MemoryDomain {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: "custom".to_string(),
+            description: String::new(),
+            aliases: Vec::new(),
+            enabled,
+            memory_count,
+        }
+    }
+
+    #[test]
+    fn memory_topics_follow_routing_scope_and_keep_store_order() {
+        let domains = vec![
+            topic_domain("general", "通用", true, 40),
+            topic_domain("work", "工作", true, 3),
+            topic_domain("study", "学习", true, 0),
+            topic_domain("life", "生活", false, 9),
+            topic_domain("custom:a", "写作\n规范", true, 12),
+            topic_domain("unclassified", "未分类", true, 50),
+        ];
+        // 只保留启用且有记忆的主题；general / unclassified 与路由口径一致被排除；
+        // 名称中的换行被折叠，不会改写注入结构。
+        let (names, hidden) = memory_topic_names(&domains);
+        assert_eq!(names, vec!["工作".to_string(), "写作 规范".to_string()]);
+        assert_eq!(hidden, 0);
+    }
+
+    #[test]
+    fn memory_topics_cap_by_count_without_reordering() {
+        let limit = super::MEMORY_TOPIC_INJECTION_LIMIT;
+        let mut domains = (0..limit + 2)
+            .map(|index| topic_domain(&format!("custom:{index}"), &format!("T{index}"), true, 10))
+            .collect::<Vec<_>>();
+        // 排在最前的两个主题记忆最少，超限时被折叠；其余仍按存储顺序输出。
+        domains[0].memory_count = 1;
+        domains[1].memory_count = 2;
+        let (names, hidden) = memory_topic_names(&domains);
+        assert_eq!(hidden, 2);
+        assert_eq!(names.len(), limit);
+        assert_eq!(names.first().map(String::as_str), Some("T2"));
+        assert_eq!(names.last().map(String::as_str), Some(format!("T{}", limit + 1).as_str()));
+
+        let long = "长".repeat(super::MEMORY_TOPIC_NAME_MAX_CHARS + 5);
+        let trimmed = super::injectable_topic_name(&long).unwrap();
+        assert_eq!(trimmed.chars().count(), super::MEMORY_TOPIC_NAME_MAX_CHARS);
+        assert!(trimmed.ends_with('…'));
+        assert!(super::injectable_topic_name(" \n\t ").is_none());
+    }
+
+    #[test]
+    fn memory_library_hint_is_injected_with_long_term_layer() {
+        let mut context = SharedContextDocuments {
+            l2: Some("L2_ONLY_MARKER".to_string()),
+            l3: None,
+            user_defined_l3: String::new(),
+            memory_topics: vec!["工作".to_string(), "写作规范".to_string()],
+            hidden_memory_topics: 3,
+        };
+        for scope in [SharedContextScope::Prompt, SharedContextScope::SessionStart, SharedContextScope::Full] {
+            let rendered = render_shared_context(scope, Some(&context));
+            assert!(rendered.contains("## Memory library"));
+            assert!(rendered.contains("工作, 写作规范, and 3 more (see list_memory_domains)"));
+            assert!(rendered.contains("call recall_memory with a focused query"));
+        }
+
+        // 未设置主题标签时只保留通用的主动召回提示。
+        context.memory_topics.clear();
+        context.hidden_memory_topics = 0;
+        let fallback = render_shared_context(SharedContextScope::Prompt, Some(&context));
+        assert!(fallback.contains("## Memory library"));
+        assert!(!fallback.contains("grouped under these topics"));
+        assert!(fallback.contains("relates to earlier work, call recall_memory"));
+
+        // 读不到记忆库时不臆造主题提示。
+        assert!(!render_shared_context(SharedContextScope::Prompt, None).contains("## Memory library"));
     }
 
     #[test]

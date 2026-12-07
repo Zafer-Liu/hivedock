@@ -253,7 +253,7 @@ mod tests {
         let provider = llm::LlmProvider {
             id: "fixture".into(), name: "fixture".into(), model: "GLM-fixture".into(),
             base_url: "http://127.0.0.1:1/v1".into(), api_key: String::new(),
-            is_custom: true, enabled: true, context_window: None, max_output_tokens: None, identity: None,
+            is_custom: true, enabled: true, context_window: None, max_output_tokens: None, proxy: crate::network_proxy::ModelProxyConfig::default(), identity: None,
         };
         let mut budget = BatchBudget::new();
         let result = send(&provider, &[], Duration::from_secs(1), &AtomicBool::new(true), &mut budget).await;
@@ -286,7 +286,7 @@ mod tests {
         let provider = |model: &str, base_url: &str| llm::LlmProvider {
             id: "fixture".into(), name: "fixture".into(), model: model.into(), base_url: base_url.into(),
             api_key: String::new(), is_custom: true, enabled: true,
-            context_window: None, max_output_tokens: Some(8192), identity: None,
+            context_window: None, max_output_tokens: Some(8192), proxy: crate::network_proxy::ModelProxyConfig::default(), identity: None,
         };
         for candidate in [
             provider("GLM-5.3", "https://proxy.invalid/v1"),

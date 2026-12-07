@@ -37,8 +37,7 @@ pub(crate) fn prepare(
     for batch in batches {
         budget.remaining()?;
         let timeout = budget.remaining()?.min(Duration::from_secs(120));
-        let client = reqwest::blocking::Client::builder().no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = blocking_client_builder(&config)
             .connect_timeout(timeout.min(Duration::from_secs(15))).timeout(timeout)
             .build().map_err(|_| "evaluation embedding client unavailable".to_string())?;
         let texts: Vec<_> = batch.iter().map(|&offset| inputs[offset]).collect();

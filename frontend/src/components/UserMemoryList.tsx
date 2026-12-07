@@ -71,7 +71,7 @@ export function UserMemoryList({ accent, scope, memories }: { accent: 'sky' | 'v
   }
 
   return (
-    <div className="mt-3 space-y-1.5">
+    <div className="space-y-1.5">
       {confirmDialog}
       <p className={`text-xs font-medium ${accentText}`}>{t('memory.customMemoryList', { count: customMemories.length })}</p>
       {error && <p className="rounded border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-700 dark:border-red-900/70 dark:bg-red-950/30 dark:text-red-300">{error}</p>}

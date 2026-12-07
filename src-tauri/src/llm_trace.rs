@@ -357,6 +357,7 @@ mod tests {
             enabled: true,
             context_window: None,
             max_output_tokens: None,
+            proxy: crate::network_proxy::ModelProxyConfig::default(),
             identity: None,
         }
     }
@@ -503,7 +504,7 @@ mod tests {
 mod historical_compatibility_tests {
     use super::*;
     fn provider() -> LlmProvider {
-        LlmProvider { id: "fixed".into(), name: "fixed".into(), base_url: "http://localhost/v1".into(), model: "fixed-model".into(), api_key: "fixture-key".into(), is_custom: true, enabled: true, context_window: None, max_output_tokens: None, identity: None }
+        LlmProvider { id: "fixed".into(), name: "fixed".into(), base_url: "http://localhost/v1".into(), model: "fixed-model".into(), api_key: "fixture-key".into(), is_custom: true, enabled: true, context_window: None, max_output_tokens: None, proxy: crate::network_proxy::ModelProxyConfig::default(), identity: None }
     }
     #[test]
     fn old_dispatch_records_still_decode_without_loading_removed_policy_or_cost_types() {

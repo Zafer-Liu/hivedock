@@ -5,7 +5,7 @@ fn response(items: Vec<(usize, Vec<f32>)>) -> EmbeddingResponse {
 }
 
 fn local_config() -> Config {
-    Config { base_url: "http://127.0.0.1:7997/v1".into(), model: "bge-m3".into(), runtime: None, api_key: None, headers: None }
+    Config { base_url: "http://127.0.0.1:7997/v1".into(), model: "bge-m3".into(), runtime: None, api_key: None, headers: None, proxy: default_semantic_proxy() }
 }
 
 #[test]

@@ -207,6 +207,7 @@ fn split_api_key(config: &Value) -> (Value, Option<String>) {
     if let Some(obj) = document.as_object_mut() {
         obj.insert("api_key".into(), Value::String(String::new()));
     }
+    crate::network_proxy::strip_model_proxy_password(&mut document);
     (document, key)
 }
 
@@ -220,11 +221,12 @@ pub fn export_model_config(
     let mut providers = Vec::new();
     let mut current_ids: Vec<(String, String, i64)> = Vec::new();
     for namespace in [LLM, CATALOG] {
-        for document in registry.metadata_documents(namespace)? {
+        for mut document in registry.metadata_documents(namespace)? {
             let legacy_id = document["id"].as_str().unwrap_or_default().to_string();
             if legacy_id.is_empty() {
                 continue;
             }
+            crate::network_proxy::strip_model_proxy_password(&mut document);
             let identity = registry.identity(namespace, &legacy_id)?;
             let (_, _, secret) = registry.resolve(namespace, &legacy_id)?;
             let secret = secret.to_string();

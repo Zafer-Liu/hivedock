@@ -10,8 +10,8 @@ import { normalizeL2Document } from '../../lib/thinking'
 import { formatLocalDateTime as localTime } from '../../lib/dateTime'
 import type { MemoryItem, MemoryLayerDocument } from '../../types/memory'
 
-// L2 正文与 L3 文档列表使用同一套内部滚动，标题和顶部操作不参与滚动。
-const MEMORY_CONTENT_SCROLL_CLASS = 'max-h-80 min-w-0 max-w-full overflow-y-auto overscroll-contain pr-1'
+// L2 与 L3 卡片共用同一套 flex-1 内部滚动容器，保证左右内部框起止高度完全对齐、无双滚动条。
+const MEMORY_CONTENT_SCROLL_CLASS = 'mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain border-t pt-3 pr-1'
 
 function looksLikeModelAnalysis(content: string) {
   const opening = content.trim().slice(0, 180).toLowerCase()
@@ -260,8 +260,8 @@ export const MemoryLayerCards = memo(function MemoryLayerCards({
     <>
       {/* L2 / L3 层级记忆：明确与 L1 清洗分开，只有已发布 L3 才会注入 Agent。 */}
       <section className="order-30 grid auto-rows-fr items-stretch gap-3 xl:grid-cols-2">
-        <article className="min-w-0 max-h-[36rem] overflow-y-auto overscroll-contain rounded-xl border border-sky-200 bg-sky-50/40 p-4 dark:border-sky-900/70 dark:bg-sky-950/20">
-          <div className="flex items-start gap-2">
+        <article className="flex min-w-0 max-h-[36rem] flex-col overflow-hidden rounded-xl border border-sky-200 bg-sky-50/40 p-4 dark:border-sky-900/70 dark:bg-sky-950/20">
+          <div className="flex shrink-0 items-start gap-2">
             <div className="mt-0.5 rounded-md bg-sky-500/10 p-1.5 text-sky-600 dark:text-sky-300"><FileText size={14} /></div>
             <div className="min-w-0 flex-1 min-h-[62px]"><h2 className="text-sm font-semibold text-gray-800 dark:text-gray-100">{t('memory.l2Title')}</h2><p className="mt-0.5 text-xs leading-5 text-gray-500 dark:text-gray-400 line-clamp-2" title={t('memory.l2Hint')}>{t('memory.l2Hint')}</p></div>
             <button onClick={() => { void handleL2Consolidation() }} disabled={consolidatingL2} className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-sky-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50">{consolidatingL2 ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}{consolidatingL2 ? t('memory.l2Generating') : t('memory.l2Generate')}</button>
@@ -270,7 +270,7 @@ export const MemoryLayerCards = memo(function MemoryLayerCards({
           {l2ConsolidationSuccess && <InlineActionSuccess text={t('memory.l2ConsolidationSucceeded', { message: l2ConsolidationSuccess })} />}
           {/* 用户自定义添加：与右侧 L3 卡片同位置（操作按钮底下），共用同一份
               表单内容与提交状态；写入的条目会在 L2 巩固时强制并入证据。 */}
-          <div className="mt-3 rounded-md border border-sky-200 bg-white/70 px-3 py-2.5 dark:border-sky-900/70 dark:bg-gray-900/30">
+          <div className="mt-3 shrink-0 rounded-md border border-sky-200 bg-white/70 px-3 py-2.5 dark:border-sky-900/70 dark:bg-gray-900/30">
             <button
               type="button"
               onClick={() => setL2UserMemoryOpen((open) => !open)}
@@ -316,59 +316,57 @@ export const MemoryLayerCards = memo(function MemoryLayerCards({
           {userMemoryErrors.l2 && <InlineActionError text={t('memory.workMemoryAddFailed', { error: userMemoryErrors.l2 })} />}
           {userMemorySuccesses.l2 && <InlineActionSuccess text={userMemorySuccesses.l2} />}
           <MemorySectionStatus status={memoryLoadState.l2} onRetry={() => { void loadMemoryLayers(true).catch(() => {}) }} />
-          <UserMemoryList accent="sky" scope="l2" memories={customMemories} />
-          {customStatus === 'error' && <MemorySectionStatus status="error" onRetry={onRetryCustom} />}
-          {l2Documents.find((document) => document.state === 'published') ? (() => {
-            const document = l2Documents.find((item) => item.state === 'published')!
-            const content = normalizeL2Document(document.content)
-            const repairedLegacyContent = content !== document.content.trim()
-            const hasAnalysisPreamble = looksLikeModelAnalysis(content)
-            return <div className="mt-3 flex min-h-0 flex-1 flex-col border-t border-sky-200/70 pt-3 dark:border-sky-900/70">
-              {/* 已发布区块与右侧 L3 文档行同构：同一套底纹卡片 +
-                  绿色状态标签 + 灰色元信息行，两卡格式统一。
-                  content-visibility：滚出视口时跳过子树布局与绘制，
-                  降低滚动成本。 */}
-              <div className="min-w-0 flex-1 rounded-md bg-white/70 px-2.5 py-2 dark:bg-gray-900/30 [content-visibility:auto] [contain-intrinsic-size:auto_320px]">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                  <span className="text-green-600 dark:text-green-300">{t('memory.l2Published')}</span>
-                  <span className="min-w-0 text-gray-500 dark:text-gray-400">{t('memory.l2SourceLine', { count: document.source_count, tokens: document.token_estimate, time: localTime(document.created_at) })}</span>
-                  <LayerWindow document={document} />
-                  <button type="button" onClick={() => { setEditingL2(true); setEditingL2Content(content) }} disabled={savingL2 || consolidatingL2} className="ml-auto inline-flex shrink-0 items-center gap-1 rounded border border-gray-300 px-2 py-0.5 font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"><Pencil size={12} />{t('memory.l2Edit')}</button>
-                </div>
-                {editingL2 ? (
-                  <div className="mt-2 space-y-1.5">
-                    <textarea
-                      value={editingL2Content}
-                      onChange={(e) => setEditingL2Content(e.target.value)}
-                      rows={12}
-                      className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-2.5 py-2 font-mono text-xs leading-5 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-sky-500"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button type="button" onClick={() => { void handleL2Save(document) }} disabled={savingL2 || !editingL2Content.trim()} className="inline-flex items-center gap-1 rounded border border-sky-300 px-2 py-0.5 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-700 dark:text-sky-200">{savingL2 ? <Loader2 size={12} className="animate-spin" /> : null}{savingL2 ? t('memory.l3Saving') : t('memory.l3Save')}</button>
-                      <button type="button" onClick={() => { setEditingL2(false); setEditingL2Content('') }} disabled={savingL2} className="rounded border border-gray-300 px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700">{t('memory.l3Cancel')}</button>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">{t('memory.l2SaveOverwriteHint')}</p>
+          <div id="l2-published-content" role="region" aria-label={t('memory.l2Title')} tabIndex={0} className={`${MEMORY_CONTENT_SCROLL_CLASS} border-sky-200/70 dark:border-sky-900/70`}>
+            <UserMemoryList accent="sky" scope="l2" memories={customMemories} />
+            {customStatus === 'error' && <MemorySectionStatus status="error" onRetry={onRetryCustom} />}
+            {l2Documents.find((document) => document.state === 'published') ? (() => {
+              const document = l2Documents.find((item) => item.state === 'published')!
+              const content = normalizeL2Document(document.content)
+              const repairedLegacyContent = content !== document.content.trim()
+              const hasAnalysisPreamble = looksLikeModelAnalysis(content)
+              return (
+                <div className="min-w-0 rounded-md bg-white/70 px-2.5 py-2 dark:bg-gray-900/30 [content-visibility:auto] [contain-intrinsic-size:auto_320px]">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    <span className="text-green-600 dark:text-green-300">{t('memory.l2Published')}</span>
+                    <span className="min-w-0 text-gray-500 dark:text-gray-400">{t('memory.l2SourceLine', { count: document.source_count, tokens: document.token_estimate, time: localTime(document.created_at) })}</span>
+                    <LayerWindow document={document} />
+                    <button type="button" onClick={() => { setEditingL2(true); setEditingL2Content(content) }} disabled={savingL2 || consolidatingL2} className="ml-auto inline-flex shrink-0 items-center gap-1 rounded border border-gray-300 px-2 py-0.5 font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"><Pencil size={12} />{t('memory.l2Edit')}</button>
+                  </div>
+                  {editingL2 ? (
+                    <div className="mt-2 space-y-1.5">
+                      <textarea
+                        value={editingL2Content}
+                        onChange={(e) => setEditingL2Content(e.target.value)}
+                        rows={12}
+                        className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-2.5 py-2 font-mono text-xs leading-5 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                      />
+                      <div className="flex items-center gap-2">
+                        <button type="button" onClick={() => { void handleL2Save(document) }} disabled={savingL2 || !editingL2Content.trim()} className="inline-flex items-center gap-1 rounded border border-sky-300 px-2 py-0.5 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-700 dark:text-sky-200">{savingL2 ? <Loader2 size={12} className="animate-spin" /> : null}{savingL2 ? t('memory.l3Saving') : t('memory.l3Save')}</button>
+                        <button type="button" onClick={() => { setEditingL2(false); setEditingL2Content('') }} disabled={savingL2} className="rounded border border-gray-300 px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700">{t('memory.l3Cancel')}</button>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">{t('memory.l2SaveOverwriteHint')}</p>
+                      </div>
                     </div>
-                  </div>
-                ) : (<>
-                  {repairedLegacyContent && <p className="mt-2 rounded-md border border-sky-200 bg-sky-100/60 px-2.5 py-2 text-xs leading-5 text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">{t('memory.l2LegacyHidden')}</p>}
-                  {hasAnalysisPreamble && <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs leading-5 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">{t('memory.l2PreambleWarn')}</p>}
-                  <div id="l2-published-content" role="region" aria-label={t('memory.l2Title')} tabIndex={0} className={`mt-2 ${MEMORY_CONTENT_SCROLL_CLASS}`}>
-                    <MemoryMarkdown content={content} unwrapDocumentFence />
-                  </div>
-                </>)}
-              </div>
-            </div>
-          })() : memoryLoadState.l2 === 'ready' && <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">{t('memory.l2Empty')}</p>}
+                  ) : (<>
+                    {repairedLegacyContent && <p className="mt-2 rounded-md border border-sky-200 bg-sky-100/60 px-2.5 py-2 text-xs leading-5 text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">{t('memory.l2LegacyHidden')}</p>}
+                    {hasAnalysisPreamble && <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs leading-5 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">{t('memory.l2PreambleWarn')}</p>}
+                    <div className="mt-2 min-w-0">
+                      <MemoryMarkdown content={content} unwrapDocumentFence />
+                    </div>
+                  </>)}
+                </div>
+              )
+            })() : memoryLoadState.l2 === 'ready' && <p className="text-xs text-gray-500 dark:text-gray-400">{t('memory.l2Empty')}</p>}
+          </div>
         </article>
-        <article className="min-w-0 max-h-[36rem] overflow-y-auto overscroll-contain rounded-xl border border-violet-200 bg-violet-50/40 p-4 dark:border-violet-900/70 dark:bg-violet-950/20">
-          <div className="flex items-start gap-2">
+        <article className="flex min-w-0 max-h-[36rem] flex-col overflow-hidden rounded-xl border border-violet-200 bg-violet-50/40 p-4 dark:border-violet-900/70 dark:bg-violet-950/20">
+          <div className="flex shrink-0 items-start gap-2">
             <div className="mt-0.5 rounded-md bg-violet-500/10 p-1.5 text-violet-600 dark:text-violet-300"><Brain size={14} /></div>
             <div className="min-w-0 flex-1 min-h-[62px]"><h2 className="text-sm font-semibold text-gray-800 dark:text-gray-100">{t('memory.l3Title')}</h2><p className="mt-0.5 text-xs leading-5 text-gray-500 dark:text-gray-400 line-clamp-2" title={t('memory.l3Hint')}>{t('memory.l3Hint')}</p></div>
             <button onClick={() => { void handleL3Draft() }} disabled={draftingL3 || !l2Documents.some((document) => document.state === 'published')} className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-violet-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50">{draftingL3 ? <Loader2 size={13} className="animate-spin" /> : <Pencil size={13} />}{draftingL3 ? t('memory.l3Drafting') : t('memory.l3CreateDraft')}</button>
           </div>
           {/* 用户自定义添加：放在「创建草案」底下。写入 user_defined 长期
               记忆，自动整理不会删改，并随 L2/L3 整理与注入一起下发给 Agent。 */}
-          <div className="mt-3 rounded-md border border-violet-200 bg-white/70 px-3 py-2.5 dark:border-violet-900/70 dark:bg-gray-900/30">
+          <div className="mt-3 shrink-0 rounded-md border border-violet-200 bg-white/70 px-3 py-2.5 dark:border-violet-900/70 dark:bg-gray-900/30">
             <button
               type="button"
               onClick={() => setUserMemoryOpen((open) => !open)}
@@ -415,7 +413,7 @@ export const MemoryLayerCards = memo(function MemoryLayerCards({
           {userMemorySuccesses.l3 && <InlineActionSuccess text={userMemorySuccesses.l3} />}
           {l3DraftError && <div role="alert" className="mt-3 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs leading-5 text-red-800 dark:border-red-900/70 dark:bg-red-950/30 dark:text-red-200"><span className="font-medium">{t('memory.l3DraftFailedTitle')}</span>{l3DraftError}</div>}
           <MemorySectionStatus status={memoryLoadState.l3} onRetry={() => { void loadMemoryLayers(true).catch(() => {}) }} />
-          <div id="l3-documents-content" role="region" aria-label={t('memory.l3Title')} tabIndex={0} className={`mt-3 space-y-2 border-t border-violet-200/70 pt-3 dark:border-violet-900/70 ${MEMORY_CONTENT_SCROLL_CLASS}`}><UserMemoryList accent="violet" scope="l3" memories={customMemories} />{customStatus === 'error' && <MemorySectionStatus status="error" onRetry={onRetryCustom} />}{visibleL3Documents.slice(0, 2).map((document) => {
+          <div id="l3-documents-content" role="region" aria-label={t('memory.l3Title')} tabIndex={0} className={`${MEMORY_CONTENT_SCROLL_CLASS} border-violet-200/70 dark:border-violet-900/70`}><UserMemoryList accent="violet" scope="l3" memories={customMemories} />{customStatus === 'error' && <MemorySectionStatus status="error" onRetry={onRetryCustom} />}{visibleL3Documents.slice(0, 2).map((document) => {
             return <div key={document.id} className="min-w-0 rounded-md bg-white/70 px-2.5 py-2 dark:bg-gray-900/30 [content-visibility:auto] [contain-intrinsic-size:auto_320px]">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                 <span className={document.state === 'published' ? 'text-green-600 dark:text-green-300' : document.state === 'archived' ? 'text-gray-500 dark:text-gray-400' : 'text-amber-700 dark:text-amber-300'}>{document.state === 'published' ? t('memory.l3Published') : document.state === 'archived' ? t('memory.l3Archived') : t('memory.l3Draft')}</span>

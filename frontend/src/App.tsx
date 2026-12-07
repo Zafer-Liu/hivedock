@@ -180,7 +180,7 @@ export default function App() {
 
   return (
     <RecoveryNavigationContext.Provider value={openRecoveryTarget}>
-    <div className="fluent-app flex h-screen overflow-hidden">
+    <div className="fluent-app relative flex h-full overflow-hidden">
       <a className="fluent-skip-link" href="#workspace-main">{t('shell.skipToContent')}</a>
 
       {/* ── Sidebar ─────────────────────────────────────── */}
