@@ -416,7 +416,7 @@ Windows 的 `npm run dev` 会将 Cargo 构建目录设为 Medium 完整性，避
 
 ## 🗺️ 版本更新
 
-> **当前版本 `v2.0.1`** — 完整历史变更详见 **[CHANGELOG.md](./CHANGELOG.md)** 与 **[Releases](https://github.com/Zafer-Liu/hivedock/releases/latest)**
+> **当前版本 `v2.1.0`** — 完整历史变更详见 **[CHANGELOG.md](./CHANGELOG.md)** 与 **[Releases](https://github.com/Zafer-Liu/hivedock/releases/latest)**
 
 **v2.0.0 重点更新**
 

@@ -9,6 +9,16 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.1.0](https://github.com/Zafer-Liu/hivedock/compare/v2.0.1...v2.1.0) (2026-12-08)
+
+### Features
+
+* **plaza:** add Hive Plaza for publishing, acquiring and official Skills ([f50f123](https://github.com/Zafer-Liu/hivedock/commit/f50f123789f25199809f0b2bad4809600bce7b6d))
+
+### Bug Fixes
+
+* **plaza:** require at least one topic when installing a card ([8952f7a](https://github.com/Zafer-Liu/hivedock/commit/8952f7aad9c7f8fc02a77b2d73f5f8f28972b304))
+
 ## [2.0.1](https://github.com/Zafer-Liu/hivedock/compare/v2.0.0...v2.0.1) (2026-12-07)
 
 ### Bug Fixes
