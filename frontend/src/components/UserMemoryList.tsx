@@ -3,18 +3,19 @@ import { useTranslation } from 'react-i18next'
 import { Loader2, Pencil, Trash2 } from 'lucide-react'
 import { useMemoryFields } from '../store/memoryStore'
 import type { MemoryItem } from '../types/memory'
+import { PLAZA_MEMORY_ID_PREFIX } from '../types/plaza'
 import { useConfirmDialog } from './ConfirmDialog'
 
 /**
  * L2 工作记忆与 L3 长期 Profile 卡片各自显示归属本层的 user_defined 条目
  * （id 前缀 local-user-l2: / local-user-l3:，旧版 local-user: 归入 l3），
- * 支持内联编辑与删除。
+ * 支持内联编辑与删除。广场获取的记忆（plaza:）不属于任何注入层，不在此列出。
  */
 export function UserMemoryList({ accent, scope, memories }: { accent: 'sky' | 'violet'; scope: 'l2' | 'l3'; memories: MemoryItem[] }) {
   const { t } = useTranslation()
   const { updateMemory, deleteMemory } = useMemoryFields('updateMemory', 'deleteMemory')
   const customMemories = useMemo(() => memories.filter((memory) => {
-    if (!memory.user_defined) return false
+    if (!memory.user_defined || memory.id.startsWith(PLAZA_MEMORY_ID_PREFIX)) return false
     return scope === 'l2'
       ? memory.id.startsWith('local-user-l2:')
       : !memory.id.startsWith('local-user-l2:')

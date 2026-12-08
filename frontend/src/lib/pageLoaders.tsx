@@ -11,7 +11,6 @@ export const EnvManager = lazy(() => import('../pages/EnvManager').then(module =
 export const Settings = lazy(() => import('../pages/Settings').then(module => ({ default: module.Settings })))
 export const SkillLibrary = lazy(loadSkillLibrary)
 export const PublishedSkills = lazy(() => import('../pages/PublishedSkills').then(module => ({ default: module.PublishedSkills })))
-export const SkillMarketplace = lazy(() => import('../pages/SkillMarketplace').then(module => ({ default: module.SkillMarketplace })))
 export const McpLibrary = lazy(() => import('../pages/McpLibrary').then(module => ({ default: module.McpLibrary })))
 export const UsageAnalytics = lazy(() => import('../pages/UsageAnalytics').then(module => ({ default: module.UsageAnalytics })))
 export const PendingMemories = lazy(() => import('../pages/PendingMemories').then(module => ({ default: module.PendingMemories })))
@@ -19,6 +18,7 @@ export const OrganizedConversations = lazy(() => import('../pages/OrganizedConve
 export const MemoryInjection = lazy(() => import('../pages/MemoryInjection').then(module => ({ default: module.MemoryInjection })))
 export const MemoryCapture = lazy(() => import('../pages/MemoryCapture').then(module => ({ default: module.MemoryCapture })))
 export const MemoryBrainGraph = lazy(() => import('../pages/MemoryBrainGraph').then(module => ({ default: module.MemoryBrainGraph })))
+export const HivePlaza = lazy(() => import('../pages/HivePlaza').then(module => ({ default: module.HivePlaza })))
 
 /** Keep each retained page's loading and error state inside its own subtree. */
 export function PageLoadBoundary({ children }: { children: ReactNode }) {

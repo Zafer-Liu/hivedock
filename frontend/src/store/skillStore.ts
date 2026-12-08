@@ -2,7 +2,7 @@ import { skillApi } from '../api/skill'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 
-import type { SkillAdoptResult, SkillDocument, SkillDriftFile, SkillItem, SkillPublishedDrift, SkillSyncPreview } from '../types/skill'
+import type { SkillAdoptResult, SkillDocument, SkillDriftFile, SkillItem, SkillPublishedDrift, SkillSyncPreview, SkillUninstallReport } from '../types/skill'
 
 interface SkillStore {
   skills: SkillItem[]
@@ -24,6 +24,7 @@ interface SkillStore {
   publishSkill: (source: string, name: string, assignedAgents: string[]) => Promise<SkillItem>
   rollbackSkillLatest: (source: string, name: string) => Promise<SkillItem>
   deleteSkill: (source: string, name: string) => Promise<void>
+  uninstallSkill: (source: string, name: string) => Promise<SkillUninstallReport>
 }
 
 export const useSkillStore = create<SkillStore>((set, get) => {
@@ -179,6 +180,13 @@ export const useSkillStore = create<SkillStore>((set, get) => {
 
     async deleteSkill(source, name) {
       await mutate(() => skillApi.skillDelete({ source, name }), () => {
+        set({ skills: get().skills.filter((item) => !(item.source === source && item.name === name)) })
+      })
+    },
+
+    /** 卸载已发布技能：连同各 Agent 目录里未改动的部署副本一起移除，返回处理结果。 */
+    async uninstallSkill(source, name) {
+      return mutate(() => skillApi.skillUninstall({ source, name }), () => {
         set({ skills: get().skills.filter((item) => !(item.source === source && item.name === name)) })
       })
     },

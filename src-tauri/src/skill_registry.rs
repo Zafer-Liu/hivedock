@@ -24,7 +24,8 @@ pub struct SkillItem {
     /// Skill 目录内打包发布的全部文件（相对路径，含 SKILL.md）。
     pub files: Vec<String>,
     /// 技能性质：builtin（厂商内置）/ plugin（agent 插件市场安装）/
-    /// local（用户本地或 HiveDock 部署）/ marketplace（技能市场导入）。
+    /// local（用户本地或 HiveDock 部署）/ marketplace（技能市场导入）/
+    /// plaza（从蜂巢广场获取）。
     /// 旧缓存与旧 manifest 无此字段时按 local 处理，重新扫描后回填。
     #[serde(default = "default_skill_origin")]
     pub origin: String,
@@ -86,10 +87,16 @@ fn shared_root() -> Result<PathBuf, String> {
     Ok(crate::app_paths::config_root()?.join("shared-skills"))
 }
 
+/// 共享库里可读取、部署与回滚的命名空间：各 Agent 来源、技能市场，
+/// 以及蜂巢广场（`plaza`）。
 fn is_managed_skill_source(source: &str) -> bool {
     crate::agent_sources::is_supported_source(source)
         || matches!(source, "market-openai" | "market-anthropic")
+        || source == PLAZA_SKILL_SOURCE
 }
+
+/// 蜂巢广场获取的技能在共享库中的命名空间。
+pub const PLAZA_SKILL_SOURCE: &str = "plaza";
 
 fn manifest_path(skill_path: &Path) -> PathBuf {
     skill_path
@@ -153,6 +160,9 @@ fn path_components(path: &Path) -> Vec<&str> {
 /// 空间只看 source 前缀且必须最先判定：市场技能落库后再读取时，路径已
 /// 换成共享库路径，路径启发式会失效。
 fn classify_origin(source: &str, path: &Path) -> &'static str {
+    if source == PLAZA_SKILL_SOURCE {
+        return "plaza";
+    }
     if source.starts_with("market-") {
         return "marketplace";
     }
@@ -646,6 +656,27 @@ fn skill_scan_impl(app: &tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
         Some(skills) => skills,
         None => shared_skills()?,
     };
+    // 已发布并装备到某个 Agent 的共享 Skill，会以副本形式出现在该 Agent 的目录
+    // 里。扫描时不再把它回导成该 Agent 名下的独立技能，否则同一个技能会在库里
+    // 出现两份：一份是共享库条目（已装备），一份是「本地」副本（未装备）。
+    // 按内容哈希判断；用户在客户端里改过的副本哈希不同，仍会作为独立技能导入。
+    let mut deployed: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    for item in &catalog {
+        if item.status != "published" {
+            continue;
+        }
+        for agent in &item.assigned_agents {
+            // 自己就是来源名空间时，目录即共享库本身，不是部署副本。
+            if agent == &item.source {
+                continue;
+            }
+            deployed
+                .entry(agent.clone())
+                .or_default()
+                .insert(item.hash.clone());
+        }
+    }
     let sources = scan_roots();
     let source_count = sources.len();
     for (index, (source, roots)) in sources.into_iter().enumerate() {
@@ -705,6 +736,13 @@ fn skill_scan_impl(app: &tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
                     continue;
                 }
             };
+            // 共享库部署到本 Agent 的副本，见上面 deployed 的说明。
+            if deployed
+                .get(source)
+                .is_some_and(|hashes| hashes.contains(&skill.hash))
+            {
+                continue;
+            }
             if !seen_names.insert(skill.name.clone()) {
                 continue;
             }
@@ -778,6 +816,71 @@ fn skill_scan_impl(app: &tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
 
 /// Catalog read shared by the IPC command and the stdio MCP server (which is
 /// fully synchronous and must not call async commands).
+/// 把蜂巢广场卡片打包为本机技能（`plaza` 命名空间）。
+/// 卡片正文是完整文档，直接作为技能说明；同名再次获取时覆盖。
+///
+/// `requested_name` 来自获取对话框。用户填了名字就原样使用，但必须是目录名
+/// 可用的形式——不静默改名，否则用户看到的和落到磁盘上的会不一致；没填时
+/// 按卡片标题推导，标题里没有可用字符则退回卡片 id。
+pub fn install_plaza_skill(
+    card_id: &str,
+    title: &str,
+    summary: &str,
+    body: &str,
+    requested_name: Option<&str>,
+) -> Result<String, String> {
+    let name = match requested_name.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => {
+            if safe_name(raw) != raw {
+                return Err(
+                    "技能名只能包含英文字母、数字、- 和 _，最长 80 个字符，且不能以 - 开头或结尾"
+                        .into(),
+                );
+            }
+            raw.to_string()
+        }
+        None => {
+            let from_title = safe_name(title);
+            if from_title.is_empty() {
+                safe_name(card_id)
+            } else {
+                from_title
+            }
+        }
+    };
+    if name.is_empty() {
+        return Err("请为技能填写名称".into());
+    }
+    let root = shared_root()?.join(PLAZA_SKILL_SOURCE);
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let dir = root.join(&name);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let description = if summary.trim().is_empty() { title.trim() } else { summary.trim() };
+    let description = description.replace('\r', " ").replace('\n', " ").trim().to_string();
+    let title = title.trim();
+    let content = format!(
+        "---
+name: {name}
+description: {description}
+---
+
+# {title}
+
+{}
+",
+        body.trim()
+    );
+    let path = dir.join("SKILL.md");
+    std::fs::write(&path, content).map_err(|error| error.to_string())?;
+    let hash = dir_hash(&dir)?;
+    // 来源写入 manifest：共享库重读时据此恢复「蜂巢广场」标记。
+    let mut manifest = default_manifest(&hash);
+    manifest.origin = PLAZA_SKILL_SOURCE.into();
+    write_manifest(&path, &manifest)?;
+    refresh_skill_cache()?;
+    Ok(name)
+}
+
 pub fn skill_list_impl() -> Result<Vec<SkillItem>, String> {
     if let Some(store) = crate::telemetry_store::shared_store() {
         if let Some(skills) = store.app_setting_get(SKILL_CATALOG_SETTING_KEY) {
@@ -1389,15 +1492,12 @@ pub async fn skill_rollback_latest(source: String, name: String) -> Result<Skill
     Ok(item)
 }
 
-/// 删除共享库中的一个 Skill：整个目录（SKILL.md、附属脚本、manifest、
-/// 历史快照）从 shared-skills 中移除。已同步到目标 Agent 的副本不受影响。
-#[tauri::command]
-pub async fn skill_delete(source: String, name: String) -> Result<(), String> {
-    let path = managed_skill_path(&source, &name)?;
+/// 从共享库移除技能目录，并同步清理列表缓存。不触碰各 Agent 目录中的副本。
+fn delete_shared_skill_dir(source: &str, name: &str) -> Result<(), String> {
+    let path = managed_skill_path(source, name)?;
     let skill_dir = path.parent().unwrap_or(&path).to_path_buf();
     std::fs::remove_dir_all(&skill_dir)
         .map_err(|e| format!("删除 {} 失败：{e}", skill_dir.display()))?;
-    // 缓存同步移除该条目，避免 skill_list 仍返回已删除的 Skill。
     if let Some(store) = crate::telemetry_store::shared_store() {
         if let Some(mut skills) = store.app_setting_get::<Vec<SkillItem>>(SKILL_CATALOG_SETTING_KEY)
         {
@@ -1409,6 +1509,67 @@ pub async fn skill_delete(source: String, name: String) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// 删除共享库中的一个 Skill：整个目录（SKILL.md、附属脚本、manifest、
+/// 历史快照）从 shared-skills 中移除。已同步到目标 Agent 的副本不受影响。
+#[tauri::command]
+pub async fn skill_delete(source: String, name: String) -> Result<(), String> {
+    delete_shared_skill_dir(&source, &name)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SkillKeptCopy {
+    pub target: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SkillUninstallReport {
+    /// 已移除副本的 Agent。
+    pub removed_from: Vec<String>,
+    /// 未移除的副本及原因。
+    pub kept: Vec<SkillKeptCopy>,
+}
+
+/// 卸载已发布技能：先从各 Agent 的技能目录移除由共享库部署且未被改动的副本，
+/// 再从共享库删除。只删除内容与共享库一致的副本——Agent 自己的同名技能或
+/// 用户在客户端里改过的副本一律保留，并在结果里说明。
+#[tauri::command]
+pub async fn skill_uninstall(source: String, name: String) -> Result<SkillUninstallReport, String> {
+    let path = managed_skill_path(&source, &name)?;
+    let skill_dir = path.parent().unwrap_or(&path).to_path_buf();
+    // 装备关系保存在 manifest 里，必须连同 manifest 一起读取。
+    let item = managed_skill_item(&source, &name)?;
+    let mut report = SkillUninstallReport { removed_from: Vec::new(), kept: Vec::new() };
+    // 检查所有支持的客户端而不只是当前装备的：取消装备只会改装备关系，
+    // 之前部署的副本仍留在客户端目录里。
+    for target in crate::agent_sources::AGENT_SOURCE_IDS {
+        // 技能的来源 Agent 目录里是用户自己的原件，不是部署副本。
+        if *target == source {
+            continue;
+        }
+        // 未安装或未配置的客户端没有技能目录，直接跳过。
+        let Ok(root) = target_root(target) else { continue };
+        let dest = root.join(&item.name);
+        if !dest.join("SKILL.md").exists() {
+            continue;
+        }
+        let unchanged = dir_hash(&dest).map(|hash| hash == item.hash).unwrap_or(false);
+        if dest == skill_dir || !unchanged {
+            report.kept.push(SkillKeptCopy {
+                target: target.to_string(),
+                reason: "副本内容与共享库不一致，已保留".into(),
+            });
+            continue;
+        }
+        std::fs::remove_dir_all(&dest).map_err(|e| format!("移除 {target} 中的副本失败：{e}"))?;
+        report.removed_from.push(target.to_string());
+    }
+    delete_shared_skill_dir(&source, &name)?;
+    Ok(report)
 }
 
 fn build_preview(target: &str) -> Result<SkillSyncPreview, String> {
@@ -1518,6 +1679,8 @@ mod origin_tests {
 
         let market = fixture(r"C:\tmp\download\docx\SKILL.md");
         assert_eq!(classify_origin("market-anthropic", &market), "marketplace");
+        assert_eq!(classify_origin(PLAZA_SKILL_SOURCE, &market), "plaza");
+        assert!(is_managed_skill_source(PLAZA_SKILL_SOURCE));
     }
 
     #[test]

@@ -12,7 +12,7 @@ export interface SkillItem {
   /** 技能性质：builtin（厂商内置）/ plugin（插件市场安装）/ local（本地
    *  自建或 HiveDock 部署）/ marketplace（技能市场导入）。旧数据缺省
    *  时按 local 处理。 */
-  origin?: 'builtin' | 'plugin' | 'local' | 'marketplace'
+  origin?: 'builtin' | 'plugin' | 'local' | 'marketplace' | 'plaza'
 }
 
 export interface SkillSyncPreview {
@@ -61,26 +61,48 @@ export interface SkillAdoptResult {
   skipped: string[]
 }
 
+/** 官方仓库里的一个技能目录；`id` 形如 `<来源>:<目录路径>`，预览与安装都用它定位。 */
+export interface MarketplaceSkillRef {
+  id: string
+  name: string
+  path: string
+  url: string
+  file_count: number
+}
+
+/** 官方技能目录的一张卡片：单个技能，或一组技能的合集（OpenAI 官方插件）。 */
 export interface MarketplaceSkill {
   id: string
   source: 'openai' | 'anthropic'
   source_label: string
+  kind: 'plugin' | 'skill'
   name: string
   description: string
+  category: string | null
   repository_url: string
   skill_url: string
-  revision: string
-  files: string[]
+  skills: MarketplaceSkillRef[]
 }
 
 export interface MarketplaceCatalog {
   items: MarketplaceSkill[]
-  fetched_at: string
+  fetched_at: string | null
   from_cache: boolean
-  warning: string | null
+  /** 每个来源单独报告的加载问题；为空表示全部来源都正常。 */
+  warnings: string[]
 }
 
 export interface MarketplaceSkillPreview {
-  item: MarketplaceSkill
+  skill: MarketplaceSkillRef
   content: string
+  /** 写入共享库时使用的名称：SKILL.md 的 name，缺失或非法时用目录名。 */
+  install_name: string
+  installed: boolean
+  files: string[]
+}
+
+/** 卸载已发布技能的结果：移除了哪些 Agent 的副本，哪些副本被保留及原因。 */
+export interface SkillUninstallReport {
+  removed_from: string[]
+  kept: Array<{ target: string; reason: string }>
 }

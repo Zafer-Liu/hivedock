@@ -71,6 +71,8 @@ pub(super) fn select_l3_l1_evidence(
 ) -> Vec<crate::telemetry_store::LocalMemorySnapshot> {
     items
         .into_iter()
+        // 广场获取的规范是别人的经验，按需召回即可；写进 L3 会变成每轮常驻注入。
+        .filter(|item| !crate::telemetry_store::is_plaza_memory_id(&item.id))
         .filter(|item| {
             matches!(
                 item.memory_type.as_str(),

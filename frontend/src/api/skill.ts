@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { SkillAdoptResult, SkillDocument, SkillDriftFile, SkillItem, SkillPublishedDrift, SkillSyncPreview } from '../types/skill'
+import type { SkillAdoptResult, SkillDocument, SkillDriftFile, SkillItem, SkillPublishedDrift, SkillSyncPreview, SkillUninstallReport } from '../types/skill'
 
 export const skillApi = {
   skillScan: () => invoke<SkillItem[]>('skill_scan'),
@@ -18,4 +18,5 @@ export const skillApi = {
   skillPublish: (args: { source: string; name: string; assignedAgents: string[] }) => invoke<SkillItem>('skill_publish', args),
   skillRollbackLatest: (args: { source: string; name: string }) => invoke<SkillItem>('skill_rollback_latest', args),
   skillDelete: (args: { source: string; name: string }) => invoke<void>('skill_delete', args),
+  skillUninstall: (args: { source: string; name: string }) => invoke<SkillUninstallReport>('skill_uninstall', args),
 }

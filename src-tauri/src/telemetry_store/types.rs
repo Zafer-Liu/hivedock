@@ -290,11 +290,25 @@ pub(crate) fn normalize_l1_memory_type(value: &str) -> &'static str {
     }
 }
 
+/// 蜂巢广场获取的记忆：id 为 `plaza:<card_id>:<序号>`，以 user_defined=1 保存，
+/// 因此自动整理、精炼、重提取与分类都会跳过；归属层级为 `plaza`，不进入
+/// L2/L3 注入，只通过 recall_memory 按需召回。
+pub(crate) const PLAZA_MEMORY_ID_PREFIX: &str = "plaza:";
+/// 广场获取的内置来源标签：只标记来源，不参与主题提示、自动路由与自动打标。
+pub(crate) const PLAZA_DOMAIN_ID: &str = "square_acquisition";
+
+pub(crate) fn is_plaza_memory_id(id: &str) -> bool {
+    id.starts_with(PLAZA_MEMORY_ID_PREFIX)
+}
+
 /// 用户自定义记忆的归属层级：按 id 前缀判定，`local-user-l2:` 属于
-/// 工作记忆；`local-user-l3:` 与旧版 `local-user:` 属于长期 Profile。
+/// 工作记忆；`plaza:` 是广场获取的记忆，不属于任何注入层；`local-user-l3:`
+/// 与旧版 `local-user:` 属于长期 Profile。
 pub(crate) fn user_defined_memory_scope(id: &str) -> &'static str {
     if id.starts_with("local-user-l2:") {
         "l2"
+    } else if is_plaza_memory_id(id) {
+        "plaza"
     } else {
         "l3"
     }

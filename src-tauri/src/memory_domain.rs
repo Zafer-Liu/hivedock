@@ -703,8 +703,10 @@ async fn classify_memory_batch_async(
 ) -> Result<Vec<Vec<MemoryDomainAssignment>>, String> {
     let config = load_config(store)?;
     let client = DecisionClient::new(config.clone(), store)?;
+    // 「广场获取」是来源标签，只由安装广场卡片时写入，不能被决策模型打到普通记忆上。
     let domains = store.memory_domains()?.into_iter()
-        .filter(|domain| domain.enabled && domain.id != "unclassified")
+        .filter(|domain| domain.enabled && domain.id != "unclassified"
+            && domain.id != crate::telemetry_store::PLAZA_DOMAIN_ID)
         .collect::<Vec<_>>();
     if domains.is_empty() {
         return Err("没有可用于决策模型打标的领域".into());
@@ -952,7 +954,8 @@ pub(crate) async fn route_query_with_config_async(
         }
     };
     let domains = store.memory_domains()?.into_iter()
-        .filter(|domain| domain.enabled && !matches!(domain.id.as_str(), "general" | "unclassified"))
+        .filter(|domain| domain.enabled && !matches!(domain.id.as_str(), "general" | "unclassified")
+            && domain.id != crate::telemetry_store::PLAZA_DOMAIN_ID)
         .collect::<Vec<_>>();
     if domains.is_empty() {
         return Ok(DomainRoute::global("auto", Some("no_domains")));
@@ -1026,6 +1029,9 @@ pub fn memory_domain_upsert(input: MemoryDomainUpsertInput) -> Result<MemoryDoma
 pub fn memory_domain_delete(id: String) -> Result<(), String> {
     if id.trim().is_empty() {
         return Err("主题 ID 不能为空".into());
+    }
+    if id.trim() == crate::telemetry_store::PLAZA_DOMAIN_ID {
+        return Err("「广场获取」标签用于集中管理广场获取的记忆，不能删除；请在蜂巢广场卸载对应卡片".into());
     }
     domain_store()?.delete_memory_domain(id.trim())
 }

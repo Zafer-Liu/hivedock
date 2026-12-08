@@ -348,7 +348,12 @@ impl TelemetryStore {
     }
 
     pub fn cloud_user_defined_l1_memories(&self) -> Result<Vec<CloudL1Memory>, String> {
-        let items = self.user_defined_l1_memories()?;
+        // 广场获取的记忆跨设备一致性由广场「获取清单」负责；经云端记忆库导入会
+        // 改写其来源与 source_event_key，失去整卡卸载与重装的归属，因此不上传。
+        let items = self.user_defined_l1_memories()?
+            .into_iter()
+            .filter(|item| !super::is_plaza_memory_id(&item.id))
+            .collect::<Vec<_>>();
         let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
         with_cloud_domains(&conn, items)
     }

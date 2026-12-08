@@ -15,6 +15,9 @@ mod dsh_mcp;
 mod dsh_observe;
 mod dsh_transcript;
 mod equipment_profiles;
+mod hive_plaza;
+mod hive_plaza_cards;
+mod hive_plaza_documents;
 mod llm;
 mod llm_trace;
 mod model_registry;
@@ -365,6 +368,7 @@ pub fn run() {
             skill_publish,
             skill_rollback_latest,
             skill_delete,
+            skill_uninstall,
             skill_drift_detail,
             skill_published_drift,
             skill_adopt_local,
@@ -372,6 +376,31 @@ pub fn run() {
             skill_marketplace::skill_marketplace_list,
             skill_marketplace::skill_marketplace_preview,
             skill_marketplace::skill_marketplace_install,
+            // 蜂巢广场账号（复用 AI 时刻账号密码登录）
+            hive_plaza::hive_plaza_account,
+            hive_plaza::hive_plaza_login,
+            hive_plaza::hive_plaza_verify,
+            hive_plaza::hive_plaza_logout,
+            hive_plaza::hive_plaza_set_server,
+            hive_plaza::hive_plaza_online_catalog,
+            hive_plaza::hive_plaza_online_publish,
+            hive_plaza::hive_plaza_online_delete,
+            hive_plaza::hive_plaza_online_like,
+            hive_plaza::hive_plaza_online_favorite,
+            hive_plaza::hive_plaza_online_comments,
+            hive_plaza::hive_plaza_online_comment,
+            hive_plaza::hive_plaza_online_comment_delete,
+            hive_plaza_cards::hive_plaza_card_preview,
+            hive_plaza_cards::hive_plaza_card_install,
+            hive_plaza_cards::hive_plaza_card_list,
+            hive_plaza_cards::hive_plaza_published_list,
+            hive_plaza_cards::hive_plaza_card_uninstall,
+            hive_plaza_cards::hive_plaza_card_save,
+            hive_plaza_cards::hive_plaza_card_split,
+            hive_plaza_cards::hive_plaza_install_skill,
+            hive_plaza_cards::hive_plaza_card_canonicalize,
+            hive_plaza_cards::hive_plaza_card_export,
+            hive_plaza_documents::hive_plaza_document_import,
             // MCP registry (MCP 库)
             mcp_registry::mcp_catalog_list,
             mcp_registry::mcp_catalog_migration_report,

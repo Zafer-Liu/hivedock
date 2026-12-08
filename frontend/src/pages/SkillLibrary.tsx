@@ -18,26 +18,28 @@ type ScanProgress = { source: string; sourceIndex: number; sourceCount: number; 
 
 
 
-// ── 技能性质（origin）：区分厂商内置、插件市场安装、本地自建与市场导入 ──
+// ── 技能性质（origin）：区分厂商内置、插件市场安装、本地自建、市场导入与蜂巢广场获取 ──
 
-type SkillOrigin = 'builtin' | 'plugin' | 'local' | 'marketplace'
+type SkillOrigin = 'builtin' | 'plugin' | 'local' | 'marketplace' | 'plaza'
 type OriginFilter = 'all' | SkillOrigin
 
-/** 列表排序权重：本地/市场（用户自己的）在前，插件与内置在后。 */
-const ORIGIN_ORDER: Record<SkillOrigin, number> = { local: 0, marketplace: 1, plugin: 2, builtin: 3 }
+/** 列表排序权重：本地/广场/市场（用户自己添加的）在前，插件与内置在后。 */
+const ORIGIN_ORDER: Record<SkillOrigin, number> = { local: 0, plaza: 1, marketplace: 2, plugin: 3, builtin: 4 }
 
 const originOf = (skill: SkillItem): SkillOrigin =>
-  skill.origin === 'builtin' || skill.origin === 'plugin' || skill.origin === 'marketplace' ? skill.origin : 'local'
+  skill.origin === 'builtin' || skill.origin === 'plugin' || skill.origin === 'marketplace' || skill.origin === 'plaza' ? skill.origin : 'local'
 
 /** 非本地性质的行内徽标样式；本地是默认语境不加徽标，保持行紧凑。 */
 const ORIGIN_BADGE: Record<Exclude<SkillOrigin, 'local'>, string> = {
   marketplace: 'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-300',
+  plaza: 'bg-amber-500/15 text-amber-700 dark:bg-amber-500/15 dark:text-amber-200',
   plugin: 'bg-sky-500/10 text-sky-600 dark:bg-sky-500/15 dark:text-sky-300',
   builtin: 'bg-gray-200/70 text-gray-500 dark:bg-gray-700/60 dark:text-gray-400',
 }
 
 const ORIGIN_LABEL_KEY: Record<SkillOrigin, string> = {
   local: 'skills.originLocal',
+  plaza: 'skills.originPlaza',
   marketplace: 'skills.originMarketplace',
   plugin: 'skills.originPlugin',
   builtin: 'skills.originBuiltin',
@@ -486,6 +488,7 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
         >
           <option value="all">{t('skills.originAll')}</option>
           <option value="local">{t('skills.originLocal')}</option>
+          <option value="plaza">{t('skills.originPlaza')}</option>
           <option value="marketplace">{t('skills.originMarketplace')}</option>
           <option value="plugin">{t('skills.originPlugin')}</option>
           <option value="builtin">{t('skills.originBuiltin')}</option>

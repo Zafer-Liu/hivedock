@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Pencil, Star, Trash2 } from 'lucide-react'
 import type { MemoryImportance, MemoryItem } from '../types/memory'
+import { PLAZA_MEMORY_ID_PREFIX } from '../types/plaza'
 import { MemoryMarkdown } from './MemoryMarkdown'
 import { formatLocalDateTime } from '../lib/dateTime'
 
@@ -41,7 +42,9 @@ export const MemoryItemCard = memo(function MemoryItemCard({
         </div>
       </div>
       <div className="mt-0.5 flex flex-wrap items-center gap-2">
-        {m.user_defined && <span className="text-xs px-1.5 rounded bg-violet-600/15 font-medium text-violet-700 dark:text-violet-300" title={t('memory.userDefinedPlaceholder')}>{t('memory.userDefinedBadge')}</span>}
+        {m.user_defined && (m.id.startsWith(PLAZA_MEMORY_ID_PREFIX)
+          ? <span className="text-xs px-1.5 rounded bg-amber-500/15 font-medium text-amber-800 dark:text-amber-200" title={t('plaza.memoryBadgeTitle')}>{t('plaza.memoryBadge')}</span>
+          : <span className="text-xs px-1.5 rounded bg-violet-600/15 font-medium text-violet-700 dark:text-violet-300" title={t('memory.userDefinedPlaceholder')}>{t('memory.userDefinedBadge')}</span>)}
         {m.memory_type && <span className="text-xs px-1.5 rounded bg-violet-500/10 text-violet-600 dark:text-violet-400">{t(`memory.type.${m.memory_type}`, { defaultValue: m.memory_type })}</span>}
         {m.durability && <span className={`text-xs px-1.5 rounded ${m.durability === 'long_term' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : m.durability === 'short_term' ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300' : 'bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-200'}`}>{t(`memory.durability${m.durability === 'long_term' ? 'LongTerm' : m.durability === 'short_term' ? 'ShortTerm' : 'Session'}`)}</span>}
         {(m.domains ?? []).map((domain) => <span key={domain.id} className="text-xs px-1.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" title={domain.description || domain.name}>{domain.name}</span>)}

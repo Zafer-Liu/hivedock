@@ -634,6 +634,36 @@ fn detected_system_proxy() -> Option<String> {
         .or_else(|| platform_proxy().map(|proxy| proxy.display))
 }
 
+/// 当前 HTTPS 请求经由的代理，形如 `socks5://127.0.0.1:7897`，用于向用户说明
+/// 某个请求走的是哪条线路；直连时为 None。与 [`policy`] 的判定一致，只取
+/// 协议、主机与端口，不带凭据。
+pub(crate) fn https_proxy_display() -> Option<String> {
+    let config = current();
+    match config.mode {
+        ProxyMode::Direct => None,
+        ProxyMode::Custom => custom_route(&config).map(|route| proxy_display(&route.https)),
+        ProxyMode::System => match system_route() {
+            Some(route) => Some(proxy_display(&route.https)),
+            // 没有完整线路时由 reqwest 读环境变量，HTTPS 请求只会用这两类。
+            None => first_env(&["HTTPS_PROXY", "https_proxy"])
+                .or_else(|| first_env(&["ALL_PROXY", "all_proxy"]))
+                .and_then(|value| parse_proxy_address(&value))
+                .map(|url| proxy_display(&url)),
+        },
+    }
+}
+
+/// `协议://主机:端口`。自定义地址本身不含凭据，环境变量里的凭据也不带出来。
+fn proxy_display(url: &Url) -> String {
+    let authority = match (url.host_str(), url.port_or_known_default()) {
+        (Some(host), Some(port)) => format!("{host}:{port}"),
+        (Some(host), None) => host.to_string(),
+        // 没有主机的地址不会成为线路；保险起见不输出原始文本。
+        _ => String::new(),
+    };
+    format!("{}://{authority}", url.scheme())
+}
+
 // ── 网络诊断页使用的检测 ──────────────────────────────────────────────────
 
 /// 检测系统代理：优先环境变量（HTTPS_PROXY/ALL_PROXY），再查系统代理设置。
@@ -1039,6 +1069,25 @@ mod tests {
         for invalid in ["", "   ", "://", "http://", "mailto:x", "file:///run/proxy.sock"] {
             assert_eq!(parsed(invalid), None, "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn proxy_display_keeps_only_scheme_host_and_port() {
+        assert_eq!(
+            proxy_display(&url("socks5://127.0.0.1:7897")),
+            "socks5://127.0.0.1:7897"
+        );
+        assert_eq!(
+            proxy_display(&url("http://127.0.0.1:7688/")),
+            "http://127.0.0.1:7688"
+        );
+        // 环境变量里可以带凭据，展示给用户时不能带出来。
+        let with_credentials = parse_proxy_address("http://user:secret@proxy.example:8080")
+            .expect("proxy address with credentials parses");
+        assert_eq!(
+            proxy_display(&with_credentials),
+            "http://proxy.example:8080"
+        );
     }
 
     #[test]

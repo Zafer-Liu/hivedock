@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
 
 type ProxyMode = 'direct' | 'system' | 'custom'
-type ProxyConfig = { mode: ProxyMode; url: string; bypass: string }
+type ProxyConfig = { mode: ProxyMode; url: string }
 type ProxySettingsView = ProxyConfig & { system_proxy: string | null }
 type ProxyTestResult = { exit_ip: string | null; latency_ms: number }
 type Operation = 'test' | 'save'
@@ -47,7 +47,7 @@ export function ProxySettings() {
       const view = await invoke<ProxySettingsView>('network_proxy_get')
       if (!alive.current || sequence !== loadSequence.current) return
       setSaved(view)
-      setDraft({ mode: view.mode, url: view.url, bypass: view.bypass })
+      setDraft({ mode: view.mode, url: view.url })
     } catch {
       if (alive.current && sequence === loadSequence.current) setLoadFailed(true)
     } finally {
@@ -76,12 +76,11 @@ export function ProxySettings() {
 
   async function run(kind: Operation) {
     if (busy.current || !draft || !saved) return
-    // 非自定义方式沿用已保存的地址与绕过列表，切回自定义时无需重填。
+    // 非自定义方式沿用已保存的地址，切回自定义时无需重填。
     const custom = draft.mode === 'custom'
     const config: ProxyConfig = {
       mode: draft.mode,
       url: custom ? draft.url : saved.url,
-      bypass: custom ? draft.bypass : saved.bypass,
     }
     busy.current = true
     const version = revision.current
@@ -99,7 +98,7 @@ export function ProxySettings() {
         const stored = await invoke<ProxySettingsView>('network_proxy_set', { config })
         if (alive.current && version === revision.current) {
           setSaved(stored)
-          setDraft({ mode: stored.mode, url: stored.url, bypass: stored.bypass })
+          setDraft({ mode: stored.mode, url: stored.url })
           setFeedback('saved')
         }
       }
@@ -125,7 +124,7 @@ export function ProxySettings() {
   if (loadFailed || !draft || !saved) return <div role="alert" className="space-y-2 text-xs text-red-600 dark:text-red-400"><p>{t('settings.networkProxy.loadFailed')}</p><button type="button" onClick={() => { void load() }} className={secondaryClass}>{t('recovery.retry')}</button></div>
 
   const custom = draft.mode === 'custom'
-  const dirty = draft.mode !== saved.mode || draft.url !== saved.url || draft.bypass !== saved.bypass
+  const dirty = draft.mode !== saved.mode || draft.url !== saved.url
   const working = operation !== null
 
   return <div className="space-y-4">
@@ -178,21 +177,6 @@ export function ProxySettings() {
           {urlError && <p id={`${id}-url-error`} className={errorClass}>{t(`settings.networkProxy.errors.${urlError}`)}</p>}
           <p id={`${id}-url-hint`} className={hintClass}>{t('settings.networkProxy.urlHint')}</p>
         </div>
-        <div className="min-w-0 space-y-1.5">
-          <label htmlFor={`${id}-bypass`} className={labelClass}>{t('settings.networkProxy.bypass')}</label>
-          <input
-            id={`${id}-bypass`}
-            type="text"
-            value={draft.bypass}
-            onChange={event => { edit({ bypass: event.target.value }) }}
-            placeholder={t('settings.networkProxy.bypassPlaceholder')}
-            spellCheck={false}
-            autoComplete="off"
-            aria-describedby={`${id}-bypass-hint`}
-            className={inputClass}
-          />
-          <p id={`${id}-bypass-hint`} className={hintClass}>{t('settings.networkProxy.bypassHint')}</p>
-        </div>
       </>}
     </fieldset>
 
@@ -222,6 +206,5 @@ export function ProxySettings() {
       {feedback === 'testTimeout' && <p role="alert" className={errorClass}>{t('settings.networkProxy.testTimeout')}</p>}
       {feedback === 'actionFailed' && <p role="alert" className="break-words text-xs leading-5 text-red-600 dark:text-red-400">{t('settings.networkProxy.actionFailed', { error: detail })}</p>}
     </div>
-    <p className={hintClass}>{t('settings.networkProxy.scopeHint')}</p>
   </div>
 }

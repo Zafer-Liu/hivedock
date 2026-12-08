@@ -341,10 +341,12 @@ pub fn mcp_config_path(id: &str) -> Option<PathBuf> {
 
 /// 该 Agent 的配置主目录，补齐 default_config_home 未覆盖的 codex/claude/workbuddy。
 fn resolved_config_home(id: &str) -> Option<PathBuf> {
-    // Antigravity 例外：其 config_home 指向 ~/.gemini/config（只放 MCP/hooks
-    // 配置），Skill 的用户层仍在 ~/.gemini/skills，不随 config 目录走。
+    // Antigravity 例外：config_home 指向 ~/.gemini/config（只放 MCP 配置），
+    // 而 Skill 有自己的用户层 ~/.gemini/antigravity/skills，与内置层
+    // ~/.gemini/antigravity/builtin/skills 并列。~/.gemini/skills 是 Gemini CLI
+    // 的目录，Antigravity 不读它。
     if id == "antigravity" {
-        return home().map(|home| home.join(".gemini"));
+        return home().map(|home| home.join(".gemini").join("antigravity"));
     }
     if let Some(home) = config_home(id) {
         return Some(home);
@@ -362,7 +364,8 @@ fn resolved_config_home(id: &str) -> Option<PathBuf> {
         "zcode" => home.join(".zcode"),
         // dsh 的 default_config_home 已覆盖；此处兜底默认 ~/.dsh。
         "dsh" => dsh_home().unwrap_or_else(|| home.join(".dsh")),
-        "gemini" | "antigravity" => home.join(".gemini"),
+        // antigravity 在上面的例外分支里返回，不会走到这里。
+        "gemini" => home.join(".gemini"),
         _ => return None,
     })
 }
@@ -398,10 +401,10 @@ pub fn skill_scan_roots(id: &str) -> Vec<PathBuf> {
             roots
         }
         "gemini" | "antigravity" => {
-            // Gemini CLI 与 Antigravity 的用户 Skill 同构（<name>/SKILL.md）：
-            // ~/.gemini/skills 与共享别名 ~/.agents/skills 两个根都可能存在技能。
-            // 注意：此处的局部 `home`（PathBuf）遮蔽了模块级 home() 函数，
-            // 取用户主目录须直接用 dirs_next::home_dir()。
+            // 两个客户端都用 `<name>/SKILL.md`：Gemini CLI 读 ~/.gemini/skills，
+            // Antigravity 读 ~/.gemini/antigravity/skills（见 resolved_config_home），
+            // 此外还可能有共享别名 ~/.agents/skills。此处的局部 `home`（PathBuf）
+            // 遮蔽了模块级 home() 函数，取用户主目录须直接用 dirs_next::home_dir()。
             let mut roots = vec![home.join("skills")];
             if let Some(user_home) = dirs_next::home_dir() {
                 let shared = user_home.join(".agents").join("skills");

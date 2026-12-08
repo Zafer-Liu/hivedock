@@ -20,7 +20,7 @@ const CARD_MINIMUM_WIDTH = 640
 
 export const PublishedSkills = memo(function PublishedSkills({ active = true, onBack, onGoSync }: { active?: boolean; onBack: () => void; onGoSync: () => void }) {
   const { t } = useTranslation()
-  const { skills, skillCacheReady, skillRevision, loadSkills, readSkill, setSkillStatus, publishSkill, deleteSkill, applySkillSync, publishedDrift } = useSkillFields('skills', 'skillCacheReady', 'skillRevision', 'loadSkills', 'readSkill', 'setSkillStatus', 'publishSkill', 'deleteSkill', 'applySkillSync', 'publishedDrift')
+  const { skills, skillCacheReady, skillRevision, loadSkills, readSkill, setSkillStatus, publishSkill, uninstallSkill, applySkillSync, publishedDrift } = useSkillFields('skills', 'skillCacheReady', 'skillRevision', 'loadSkills', 'readSkill', 'setSkillStatus', 'publishSkill', 'uninstallSkill', 'applySkillSync', 'publishedDrift')
   const [query, setQuery] = useState('')
   const [agentFilter, setAgentFilter] = useState<'all' | string>('all')
   const [loading, setLoading] = useState(false)
@@ -180,20 +180,26 @@ export const PublishedSkills = memo(function PublishedSkills({ active = true, on
     }
   }
 
-  // 删除前二次确认：整个 Skill 目录（含附属脚本与历史快照）都会从共享库移除。
+  // 卸载前二次确认：共享库目录与各客户端里由共享库部署的副本一起移除。
   const [deleting, setDeleting] = useState<SkillItem | null>(null)
 
   async function confirmDelete() {
     if (!deleting) return
     setLoading(true)
     try {
-      await deleteSkill(deleting.source, deleting.name)
+      const report = await uninstallSkill(deleting.source, deleting.name)
       await loadSkills(true)
       if (expandedKey === `${deleting.source}:${deleting.name}`) {
         setExpandedKey(null)
         setExpandedContent(null)
       }
-      setNotice(t('skills.deleteDone', { name: deleting.name }))
+      const label = (id: string) => sourceMeta(id)?.label ?? id
+      const removed = report.removed_from.map(label).join('、')
+      let message = t(removed ? 'skills.uninstallDone' : 'skills.uninstallDoneNoCopies', { name: deleting.name, agents: removed })
+      if (report.kept.length) {
+        message += ' ' + t('skills.uninstallKept', { agents: report.kept.map((copy) => label(copy.target)).join('、') })
+      }
+      setNotice(message)
       setDeleting(null)
     } catch (error) {
       setNotice(t('skills.deleteFailed', { error: String(error) }))
@@ -421,7 +427,7 @@ export const PublishedSkills = memo(function PublishedSkills({ active = true, on
                       className="inline-flex items-center gap-1.5 rounded-md border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-900/20"
                     >
                       <Trash2 size={13} />
-                      {t('skills.delete')}
+                      {t('skills.uninstall')}
                     </button>
                   </div>
 
@@ -500,10 +506,16 @@ export const PublishedSkills = memo(function PublishedSkills({ active = true, on
               <span className="rounded-xl bg-red-500/10 p-2.5 text-red-600 dark:text-red-400">
                 <Trash2 size={18} />
               </span>
-              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('skills.deleteDialogTitle')}</h3>
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('skills.uninstallDialogTitle')}</h3>
             </div>
             <p className="mt-3 text-xs leading-5 text-gray-600 dark:text-gray-300">
-              {t('skills.deleteDialogRemove')} <span className="font-mono font-semibold">{deleting.source}:{deleting.name}</span>{t('skills.deleteDialogDir', { files: deleting.files && deleting.files.length > 1 ? t('skills.deleteDialogFiles', { count: deleting.files.length - 1 }) : '' })}
+              {t('skills.uninstallDialogRemove')} <span className="font-mono font-semibold">{deleting.source}:{deleting.name}</span>{t('skills.deleteDialogDir', { files: deleting.files && deleting.files.length > 1 ? t('skills.deleteDialogFiles', { count: deleting.files.length - 1 }) : '' })}
+            </p>
+            <p className="mt-2 text-xs leading-5 text-gray-600 dark:text-gray-300">
+              {deleting.assigned_agents.length > 0
+                ? t('skills.uninstallDialogCopies', { agents: deleting.assigned_agents.map((id) => sourceMeta(id)?.label ?? id).join('、') })
+                : t('skills.uninstallDialogNoAgents')}
+              {t('skills.uninstallDialogKeep')}
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -519,7 +531,7 @@ export const PublishedSkills = memo(function PublishedSkills({ active = true, on
                 className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
               >
                 <Trash2 size={13} />
-                {t('skills.confirmDelete')}
+                {t('skills.confirmUninstall')}
               </button>
             </div>
           </div>

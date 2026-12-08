@@ -1031,6 +1031,8 @@ fn memory_topic_names(
             domain.enabled
                 && domain.memory_count > 0
                 && !matches!(domain.id.as_str(), "general" | "unclassified")
+                // 「广场获取」只标记来源；广场记忆的主题由用户另选，已在列表中。
+                && domain.id != crate::telemetry_store::PLAZA_DOMAIN_ID
         })
         .collect::<Vec<_>>();
     let hidden = ranked.len().saturating_sub(MEMORY_TOPIC_INJECTION_LIMIT);

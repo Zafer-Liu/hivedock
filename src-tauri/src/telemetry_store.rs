@@ -55,6 +55,8 @@ mod domain_merge;
 mod cloud_usage;
 pub(crate) mod usage_pricing;
 mod l1_sync;
+mod plaza_memory;
+pub(crate) use plaza_memory::{PlazaCardInstall, PlazaInstallation, PlazaMemoryDraft};
 #[cfg(test)]
 mod importance_evidence_tests;
 mod refinement;
@@ -80,7 +82,8 @@ pub use transcripts::discover_all_native_transcripts;
 pub(crate) use transcripts::{discover_native_transcripts, hex};
 use transcripts::*;
 pub(crate) use types::{
-    normalize_l1_memory_type, user_defined_memory_scope, validate_l1_durability,
+    is_plaza_memory_id, normalize_l1_memory_type, user_defined_memory_scope, validate_l1_durability,
+    PLAZA_DOMAIN_ID, PLAZA_MEMORY_ID_PREFIX,
 };
 pub use types::{
     CloudDomainCatalog, CloudDomainTombstone, CloudLayerProvenance, CloudLayerSourceRef,
