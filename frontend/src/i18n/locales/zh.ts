@@ -1947,7 +1947,7 @@ const zh = {
     subtitle: '分享与获取 Skill、规范和经验；获取的内容写入本地记忆，供各个 Agent 按需召回',
     loadFailed: '无法读取账号状态：{{error}}',
     signInTitle: '登录蜂巢广场',
-    signInBody: '使用 AI 时刻（ai-moment.com）账号登录。发布、获取与多设备同步都需要登录。',
+    signInBody: '使用 AI 时刻（ai-moment.com）账号登录后，即可浏览、获取与发布蜂巢广场内容。',
     identity: '昵称或邮箱',
     password: '密码',
     showPassword: '显示密码',
@@ -2169,7 +2169,6 @@ const zh = {
     memoryNeedItem: '请至少勾选 1 条记忆。',
     promptStats: '共 {{chars}} 字符 · {{lines}} 行，可直接粘贴给任意 Agent 使用。',
     documentBodyTitle: '卡片正文',
-    serverMenu: '服务器设置',
     dismissNotice: '关闭提示',
   },
   llm: {

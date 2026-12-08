@@ -8,7 +8,6 @@ import {
   Eye,
   FileText,
   Loader2,
-  LogIn,
   Pencil,
   Plus,
   RefreshCw,
@@ -24,7 +23,6 @@ import { formatLocalDateTime } from '../../lib/dateTime'
 import { useConfirmDialog } from '../../components/ConfirmDialog'
 import {
   suggestCardId,
-  type HivePlazaAccount,
   type PlazaCard,
   type PlazaInstalledCard,
 } from '../../types/plaza'
@@ -50,18 +48,14 @@ type EditorViewMode = 'edit' | 'split' | 'preview'
 
 /** 「发布」视图：以标题和正文为核心，可选展开补充简介/适用场景/建议主题/许可证，支持编辑/分屏/预览。 */
 export function PlazaComposer({
-  account,
   initialEditCard,
   onConsumedInitialEdit,
   onLibraryMutated,
-  onOpenSignIn,
   onScrollTop,
 }: {
-  account: HivePlazaAccount | null
   initialEditCard?: PlazaInstalledCard | null
   onConsumedInitialEdit?: () => void
   onLibraryMutated: () => void
-  onOpenSignIn: () => void
   onScrollTop?: () => void
 }) {
   const { t } = useTranslation()
@@ -347,16 +341,6 @@ export function PlazaComposer({
 
   return (
     <div className="w-full space-y-6">
-      {account && !account.signed_in && (
-        <div role="status" className={plazaNoticeInfoClass}>
-          <span className="text-xs leading-5 text-[var(--app-secondary)]">{t('plaza.signInPromptBanner')}</span>
-          <button type="button" onClick={onOpenSignIn} className={plazaSecondarySmBtnClass}>
-            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t('plaza.signInNow')}</span>
-          </button>
-        </div>
-      )}
-
       {notice && (
         <div role="status" className={plazaNoticeSuccessClass}>
           <span className="break-all">{notice}</span>

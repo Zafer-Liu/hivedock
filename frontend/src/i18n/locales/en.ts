@@ -1949,7 +1949,7 @@ const en: TranslationSchema = {
     subtitle: 'Share and acquire Skills, conventions and lessons. Acquired items are stored in local memory so every agent can recall them when relevant.',
     loadFailed: 'Could not read account status: {{error}}',
     signInTitle: 'Sign in to Hive Plaza',
-    signInBody: 'Use your AI Moment (ai-moment.com) account. Publishing, acquiring and syncing across devices require signing in.',
+    signInBody: 'Sign in with your AI Moment (ai-moment.com) account to browse, acquire, and publish Hive Plaza content.',
     identity: 'Nickname or email',
     password: 'Password',
     showPassword: 'Show password',
@@ -2171,7 +2171,6 @@ const en: TranslationSchema = {
     memoryNeedItem: 'Select at least 1 memory item.',
     promptStats: '{{chars}} chars · {{lines}} lines — ready to paste into any agent.',
     documentBodyTitle: 'Card content',
-    serverMenu: 'Server settings',
     dismissNotice: 'Dismiss',
   },
   llm: {

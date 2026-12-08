@@ -6,7 +6,6 @@ import {
   Check,
   Compass,
   Loader2,
-  LogIn,
   MessageCircle,
   RefreshCw,
   Search,
@@ -19,7 +18,6 @@ import {
 } from 'lucide-react'
 import { formatLocalDateTime } from '../../lib/dateTime'
 import type {
-  HivePlazaAccount,
   PlazaCardPreview,
   PlazaCatalog,
   PlazaCatalogItem,
@@ -35,7 +33,6 @@ import {
   plazaCardClass,
   plazaCardInteractiveClass,
   plazaEmptyClass,
-  plazaGhostBtnClass,
   plazaInputClass,
   plazaNoticeErrorClass,
   plazaNoticeSuccessClass,
@@ -115,19 +112,15 @@ function CommunitySkeletonGrid() {
 
 /** 「发现」视图：社区卡片与官方技能两个来源，均为卡片流；社区卡片支持点赞、收藏与评论。 */
 export function PlazaDiscover({
-  account,
   accountKey,
   libraryVersion,
   onLibraryMutated,
-  onOpenSignIn,
   onOpenSkills,
   onPageChange,
 }: {
-  account: HivePlazaAccount | null
   accountKey: string
   libraryVersion: number
   onLibraryMutated: () => void
-  onOpenSignIn: () => void
   onOpenSkills?: () => void
   onPageChange?: () => void
 }) {
@@ -222,10 +215,6 @@ export function PlazaDiscover({
   }
 
   async function toggleLike(item: PlazaCatalogItem) {
-    if (account && !account.signed_in) {
-      onOpenSignIn()
-      return
-    }
     const key = `like:${item.id}`
     if (actingKey === key) return
     setActingKey(key)
@@ -241,10 +230,6 @@ export function PlazaDiscover({
   }
 
   async function toggleFavorite(item: PlazaCatalogItem) {
-    if (account && !account.signed_in) {
-      onOpenSignIn()
-      return
-    }
     const key = `fav:${item.id}`
     if (actingKey === key) return
     setActingKey(key)
@@ -279,10 +264,6 @@ export function PlazaDiscover({
   }
 
   async function sendComment(item: PlazaCatalogItem) {
-    if (account && !account.signed_in) {
-      onOpenSignIn()
-      return
-    }
     const content = draft.trim()
     if (!content || commentBusy) return
     setCommentBusy(true)
@@ -611,48 +592,38 @@ export function PlazaDiscover({
                               </ul>
                             )}
 
-                            {account && !account.signed_in ? (
-                              <div className="flex items-center justify-between gap-2 rounded-md bg-[var(--app-layer)] px-3 py-2 text-xs text-[var(--app-secondary)]">
-                                <span>{t('plaza.signInRequiredHint')}</span>
-                                <button type="button" onClick={onOpenSignIn} className={`${plazaGhostBtnClass} !text-[var(--app-accent)]`}>
-                                  <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-                                  {t('plaza.signInNow')}
+                            <div className="space-y-1">
+                              <div className="flex gap-1.5">
+                                <input
+                                  value={draft}
+                                  onChange={(event) => setDraft(event.target.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === 'Enter' && !event.shiftKey) {
+                                      event.preventDefault()
+                                      void sendComment(item)
+                                    }
+                                  }}
+                                  maxLength={500}
+                                  placeholder={t('plaza.commentPlaceholder')}
+                                  aria-label={t('plaza.commentPlaceholder')}
+                                  className={`${plazaInputClass} !py-1.5 text-xs`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => { void sendComment(item) }}
+                                  disabled={!draft.trim() || commentBusy}
+                                  className={plazaSecondarySmBtnClass}
+                                >
+                                  {commentBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                                  <span>{t(commentBusy ? 'plaza.sendingComment' : 'plaza.sendComment')}</span>
                                 </button>
                               </div>
-                            ) : (
-                              <div className="space-y-1">
-                                <div className="flex gap-1.5">
-                                  <input
-                                    value={draft}
-                                    onChange={(event) => setDraft(event.target.value)}
-                                    onKeyDown={(event) => {
-                                      if (event.key === 'Enter' && !event.shiftKey) {
-                                        event.preventDefault()
-                                        void sendComment(item)
-                                      }
-                                    }}
-                                    maxLength={500}
-                                    placeholder={t('plaza.commentPlaceholder')}
-                                    aria-label={t('plaza.commentPlaceholder')}
-                                    className={`${plazaInputClass} !py-1.5 text-xs`}
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => { void sendComment(item) }}
-                                    disabled={!draft.trim() || commentBusy}
-                                    className={plazaSecondarySmBtnClass}
-                                  >
-                                    {commentBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                                    <span>{t(commentBusy ? 'plaza.sendingComment' : 'plaza.sendComment')}</span>
-                                  </button>
-                                </div>
-                                {draft.length > 350 && (
-                                  <p className="text-right text-[11px] tabular-nums text-[var(--app-secondary)]">
-                                    {draft.length} / 500
-                                  </p>
-                                )}
-                              </div>
-                            )}
+                              {draft.length > 350 && (
+                                <p className="text-right text-[11px] tabular-nums text-[var(--app-secondary)]">
+                                  {draft.length} / 500
+                                </p>
+                              )}
+                            </div>
                             {commentError && (
                               <p role="alert" className="break-all text-xs text-red-700 dark:text-red-300">{commentError}</p>
                             )}

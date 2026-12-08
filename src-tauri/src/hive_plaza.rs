@@ -478,7 +478,7 @@ fn catalog_item(value: &Value) -> Option<PlazaCatalogItem> {
     })
 }
 
-/// 浏览在线广场。公开接口，未登录也可读取。
+/// 浏览在线广场；需要登录。
 #[tauri::command]
 pub async fn hive_plaza_online_catalog(
     telemetry: State<'_, TelemetryStore>,
@@ -487,7 +487,7 @@ pub async fn hive_plaza_online_catalog(
     offset: Option<u32>,
 ) -> Result<PlazaCatalog, String> {
     let store = telemetry.inner().clone();
-    let server = server_url(&store);
+    let (server, token) = require_session(&store)?;
     let limit = limit.unwrap_or(20).clamp(1, 50);
     let offset = offset.unwrap_or(0).min(1_000_000);
     let mut url = format!("{server}/api/hive/cards?limit={limit}");
@@ -497,17 +497,17 @@ pub async fn hive_plaza_online_catalog(
     if let Some(query) = query.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         url.push_str(&format!("&q={}", encode_query(query)));
     }
-    let client = http_client()?;
-    let mut request = client.get(url);
-    if let Some((_, token)) = session_token(&store) {
-        request = request.bearer_auth(token);
-    }
-    let response = request
+    let response = http_client()?
+        .get(url)
+        .bearer_auth(&token)
         .send()
         .await
         .map_err(request_error)?;
     let status = response.status();
     let body = read_json(response).await;
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("登录已过期，请重新登录".into());
+    }
     if status == reqwest::StatusCode::NOT_FOUND {
         return Err("广场服务尚未提供在线卡片接口，请稍后再试".into());
     }
@@ -572,7 +572,7 @@ fn valid_card_id(id: &str) -> bool {
 }
 
 fn require_session(store: &TelemetryStore) -> Result<(String, String), String> {
-    session_token(store).ok_or_else(|| "请先登录后使用（页面右上角可登录）".to_string())
+    session_token(store).ok_or_else(|| "请先登录蜂巢广场账号后使用".to_string())
 }
 
 /// 删除在线广场上的卡片；只有作者本人可以删除。未登录返回 not_signed_in。
@@ -704,7 +704,7 @@ pub async fn hive_plaza_online_favorite(
     })
 }
 
-/// 评论列表；公开可读，登录时附带「我的评论」标记。
+/// 评论列表；需要登录。
 #[tauri::command]
 pub async fn hive_plaza_online_comments(
     telemetry: State<'_, TelemetryStore>,
@@ -714,15 +714,18 @@ pub async fn hive_plaza_online_comments(
     if !valid_card_id(&card_id) {
         return Err("卡片 id 无效".into());
     }
-    let server = server_url(telemetry.inner());
-    let client = http_client()?;
-    let mut request = client.get(format!("{server}/api/hive/cards/{card_id}/comments"));
-    if let Some((_, token)) = session_token(telemetry.inner()) {
-        request = request.bearer_auth(token);
-    }
-    let response = request.send().await.map_err(request_error)?;
+    let (server, token) = require_session(telemetry.inner())?;
+    let response = http_client()?
+        .get(format!("{server}/api/hive/cards/{card_id}/comments"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(request_error)?;
     let status = response.status();
     let body = read_json(response).await;
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("登录已过期，请重新登录".into());
+    }
     if !status.is_success() {
         return Err(status_error(status, &body));
     }
