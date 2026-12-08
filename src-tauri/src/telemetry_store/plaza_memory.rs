@@ -167,6 +167,11 @@ impl TelemetryStore {
         let now = chrono::Utc::now().to_rfc3339();
         // 只接受两个来源值，避免前端传入任意文本。
         let origin = if install.origin == "published" { "published" } else { "imported" };
+        // 获取者必须自己选主题：命令层已经拦过，存储层再守一道，
+        // 免得其他调用方绕过界面写入没有任何主题的广场记忆。
+        if install.topic_ids.is_empty() {
+            return Err("请至少选择一个主题标签".into());
+        }
         // 来源标签按需创建；若曾被同步删除，清除墓碑后恢复，避免下次同步再次删掉。
         tx.execute(
             "INSERT OR IGNORE INTO memory_domains
