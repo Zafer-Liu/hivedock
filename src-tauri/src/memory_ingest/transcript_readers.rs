@@ -4,6 +4,8 @@ use super::*;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 
+const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
+
 pub(super) fn read_transcript_turn(
     path: Option<&Path>,
     turn_id: Option<&str>,
@@ -185,7 +187,7 @@ pub(super) fn read_native_session(source: &str, path: &Path) -> Result<Vec<(Stri
 /// user/assistant 的 text 片段；thinking 与工具载荷不进入记忆。
 pub(super) fn read_minimax_session(path: &Path) -> Result<Vec<(String, String)>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 16 * 1024 * 1024 {
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
@@ -234,7 +236,7 @@ pub(super) fn read_minimax_session(path: &Path) -> Result<Vec<(String, String)>,
 /// `content.part`（`part.type == "text"`；`think` 不进入记忆）。
 pub(super) fn read_kimi_session(path: &Path) -> Result<Vec<(String, String)>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 16 * 1024 * 1024 {
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
@@ -346,7 +348,7 @@ pub(super) fn read_dsh_session(path: &Path) -> Result<Vec<(String, String)>, Str
 /// 工具载荷在 `toolCalls`、思考在 `thoughts`，均由 qoder_transcript_text 过滤。
 pub(super) fn read_gemini_session(path: &Path) -> Result<Vec<(String, String)>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 16 * 1024 * 1024 {
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
@@ -378,7 +380,7 @@ pub(super) fn read_gemini_session(path: &Path) -> Result<Vec<(String, String)>, 
 /// Google Antigravity 会话转录（`transcript.jsonl` 或会话 JSON 文件）。
 pub(super) fn read_antigravity_session(path: &Path) -> Result<Vec<(String, String)>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 16 * 1024 * 1024 {
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
@@ -693,7 +695,7 @@ pub(crate) async fn collect_dsh_session(session_uuid: &str) -> Result<DshCollect
 /// keep historical imports bounded before an LLM ever sees the transcript.
 pub(super) fn read_qoder_session(path: &Path) -> Result<Vec<(String, String)>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 16 * 1024 * 1024 {
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
@@ -795,7 +797,7 @@ pub(super) fn append_native_message(
 
 pub(super) fn read_claude_session(path: &Path) -> Result<Vec<(String, String)>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 16 * 1024 * 1024 {
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
@@ -850,7 +852,7 @@ pub(super) fn read_claude_session(path: &Path) -> Result<Vec<(String, String)>, 
 
 pub(super) fn read_codex_session(path: &Path) -> Result<Vec<(String, String)>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 16 * 1024 * 1024 {
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
@@ -902,7 +904,7 @@ pub(super) fn read_codex_session(path: &Path) -> Result<Vec<(String, String)>, S
 
 pub(super) fn read_workbuddy_session(path: &Path) -> Result<Vec<(String, String)>, String> {
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 16 * 1024 * 1024 {
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
         return Ok(Vec::new());
     }
     let file = fs::File::open(path).map_err(|error| error.to_string())?;
@@ -955,9 +957,9 @@ pub(super) fn open_hook_transcript(path: &Path, agent_name: &str) -> std::io::Re
     // Inspect the opened handle: the pathname may disappear between discovery
     // and reading, but an already-open transcript can still be read safely.
     let file = fs::File::open(path)?;
-    if file.metadata()?.len() > 16 * 1024 * 1024 {
+    if file.metadata()?.len() > MAX_TRANSCRIPT_BYTES {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-            format!("{agent_name} transcript exceeds 16 MB safety limit")));
+            format!("{agent_name} transcript exceeds {} MB safety limit", MAX_TRANSCRIPT_BYTES / (1024 * 1024))));
     }
     Ok(file)
 }

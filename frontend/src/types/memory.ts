@@ -192,6 +192,11 @@ export interface RefinementRun {
   actions: RefinementAction[]
   warnings: string[]
   activity?: string | null
+  cursor_batch?: number
+  total_batches?: number
+  completed_batches?: number
+  retry_batches?: number
+  last_batch_summary?: string | null
 }
 
 export interface RefinementHistorySnapshot {

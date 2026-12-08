@@ -697,7 +697,13 @@ async fn send_text_request(
     let configured_limit =
         provider
             .max_output_tokens
-            .unwrap_or(if is_minimax { 16_384 } else { 1024 });
+            .unwrap_or(if is_minimax {
+                16_384
+            } else if trace.snapshot.purpose == crate::llm_trace::ModelPurpose::MemoryReview {
+                8_192
+            } else {
+                1024
+            });
     let max_output_tokens = output_limit
         .map(|limit| configured_limit.min(limit))
         .unwrap_or(configured_limit);

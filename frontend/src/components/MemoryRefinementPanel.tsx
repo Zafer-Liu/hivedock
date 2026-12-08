@@ -739,9 +739,16 @@ export function MemoryRefinementPanel({ domains, onChanged }: { domains: readonl
     {success && <p role="status" className="rounded-md bg-green-50 p-3 text-xs leading-5 text-green-800 dark:bg-green-950/30 dark:text-green-200">{t(`memory.refinementSuccess_${success}`)}</p>}
     {run && <>
       {(running || canResume) && <div className="flex flex-wrap items-center gap-2">
-        {running && run.activity && <p role="status" aria-live="polite" className="min-w-0 flex-1 text-xs leading-5 text-sky-800 dark:text-sky-200">{run.activity}</p>}
+        {running && (run.activity || run.last_batch_summary) && <div role="status" aria-live="polite" className="min-w-0 flex-1 space-y-0.5 text-xs leading-5">
+          {run.activity && <p className="text-sky-800 dark:text-sky-200">{run.activity}</p>}
+          {run.last_batch_summary && <p className="text-gray-600 dark:text-gray-300">{run.last_batch_summary}</p>}
+        </div>}
+        {!running && canResume && <div role="status" className="min-w-0 flex-1 space-y-0.5 text-xs tabular-nums leading-5 text-gray-600 dark:text-gray-300">
+          <p>{t('memory.refinementCoverage', { processed: run.processed, total: run.total, remaining: run.remaining })}</p>
+          {run.last_batch_summary && <p>{run.last_batch_summary}</p>}
+        </div>}
         {running && <button type="button" className={buttonClass} disabled={controlsDisabled || run.status === 'cancelling'} onClick={() => { void perform('cancel', 'memory_refinement_cancel', { runId: run.id }) }}>{busy === 'cancel' && <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{t(run.status === 'cancelling' || busy === 'cancel' ? 'memory.refinementCancelling' : 'memory.refinementCancel')}</button>}
-        {canResume && <button type="button" className={buttonClass} disabled={reviewDisabled} onClick={() => { void perform('resume', 'memory_refinement_resume', { runId: run.id }) }}>{busy === 'resume' && <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{t(busy === 'resume' ? 'memory.refinementResuming' : 'memory.refinementResume')}</button>}
+        {canResume && <button type="button" className={primaryClass} disabled={reviewDisabled} onClick={() => { void perform('resume', 'memory_refinement_resume', { runId: run.id }) }}>{busy === 'resume' && <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{t(busy === 'resume' ? 'memory.refinementResuming' : 'memory.refinementResume')}</button>}
       </div>}
       {run.warnings.length > 0 && <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
         <h4 className="flex items-center gap-2 font-semibold"><AlertTriangle size={14} aria-hidden="true" />{t('memory.refinementWarnings')}</h4>
@@ -753,7 +760,16 @@ export function MemoryRefinementPanel({ domains, onChanged }: { domains: readonl
           <button type="button" className={buttonClass} disabled={reviewDisabled || safeActions.length === 0} onClick={() => setSelected(new Set(safeActions.map((action) => action.id)))}>{t('memory.refinementSelectSafe')}</button>
           <button type="button" className={buttonClass} disabled={reviewDisabled || selected.size === 0} onClick={() => setSelected(new Set())}>{t('memory.refinementClearSelection')}</button>
         </div>
-        {running && <p role="status" aria-live="polite" className="text-xs tabular-nums leading-5 text-sky-800 dark:text-sky-200">{t('memory.refinementLiveReviewHint', { processed: run.processed, total: run.total })}</p>}
+        {running && <p role="status" aria-live="polite" className="text-xs tabular-nums leading-5 text-sky-800 dark:text-sky-200">{run.total_batches && run.total_batches > 0
+          ? t('memory.refinementLiveReviewBatchHint', {
+            processed: run.processed,
+            total: run.total,
+            batch: Math.min((run.cursor_batch ?? 0) + 1, run.total_batches),
+            batches: run.total_batches,
+            succeeded: run.completed_batches ?? 0,
+            retried: run.retry_batches ?? 0,
+          })
+          : t('memory.refinementLiveReviewHint', { processed: run.processed, total: run.total })}</p>}
         <p id={`${id}-selection-hint`} className="text-xs leading-5 text-gray-600 dark:text-gray-300">{t('memory.refinementSelectionHint')}</p>
         {visibleActions.length > 0 ? <>
           <div role="region" aria-label={t('memory.refinementReviewList')} tabIndex={0} className="max-h-[65vh] min-w-0 overflow-y-auto overscroll-contain pr-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600">

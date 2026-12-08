@@ -597,12 +597,15 @@ impl TelemetryStore {
             }
         }
         let plan = memory_refinement::build_tasks(&inventory, &targets, domain_id.as_deref());
+        let total_batches = plan.tasks.len();
         let now = chrono::Utc::now().to_rfc3339();
         Ok(StoredRun {
             view: RefinementRun {
                 id: uuid::Uuid::new_v4().to_string(), created_at: now.clone(), updated_at: now,
                 status: "ready".into(), domain_id, incremental, total: targets.len(), processed: 0,
-                protected, remaining: targets.len(), actions: Vec::new(), warnings: Vec::new(), activity: None,
+                protected, remaining: targets.len(), actions: Vec::new(), warnings: Vec::new(),
+                activity: None, cursor_batch: 0, total_batches,
+                completed_batches: 0, retry_batches: 0, last_batch_summary: None,
             }, inventory, tasks: plan.tasks, task_domains: plan.domains, task_targets: plan.targets,
             targets, reviewed: HashSet::new(), quality_reviewed: HashSet::new(), seen_pairs: HashSet::new(),
             degraded_targets: HashSet::new(), retry_tasks: HashSet::new(), completed_tasks: HashSet::new(),

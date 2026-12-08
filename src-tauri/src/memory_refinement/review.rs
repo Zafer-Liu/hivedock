@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const MAX_CALLS_PER_BATCH: usize = 8;
-pub(super) const BATCH_BUDGET: Duration = Duration::from_secs(360);
+pub(super) const MAX_CALLS_PER_BATCH: usize = 12;
+pub(super) const BATCH_BUDGET: Duration = Duration::from_secs(600);
 const CONFLICT_PROMPT: &str = "来源冲突也必须给出可直接审阅的完整 content 和 recommended_source_id（本组某个已有 memory_id），不能只描述问题或要求用户另填。若来源明确说明撤销、改用或最终确认，按证据写出建议终态，并简述必要的变更过程；不能仅凭时间新旧裁决。无法确认终态时，写出保留双方事实、时间/适用范围并注明尚未确认的完整草稿，不猜测正确版本。推荐依据用于承接原有类型、保留期限和来源时间；reason 解释处理方式，evidence 引用原始依据。建议仅供用户确认，不直接写入记忆。";
 const FULL_SOURCE_CHARS: usize = 3600;
 const COMPACT_SOURCE_CHARS: usize = 480;
@@ -72,8 +72,8 @@ pub(super) fn prefers_compact_requests(provider: &llm::LlmProvider) -> bool {
 }
 
 pub(super) fn timeout(provider: &llm::LlmProvider, compact: bool) -> Duration {
-    if compact { return Duration::from_secs(120); }
-    Duration::from_secs(if prefers_compact_requests(provider) { 240 } else { 180 })
+    if compact { return Duration::from_secs(180); }
+    Duration::from_secs(if prefers_compact_requests(provider) { 300 } else { 240 })
 }
 
 fn messages(
@@ -192,7 +192,7 @@ async fn request_messages(
                 return Err(ReviewFailure::Format(diagnostic));
             };
             budget.repairs += 1;
-            let repaired = send(provider, &messages, Duration::from_secs(120), cancel, budget).await?;
+            let repaired = send(provider, &messages, Duration::from_secs(180), cancel, budget).await?;
             let proposals = parse_proposals(&repaired.text).map_err(ReviewFailure::Format)?;
             if proposals.is_empty() {
                 // A repair that drops every malformed action is not proof that
@@ -295,13 +295,13 @@ mod tests {
             provider("MiniMax-M3", "https://proxy.invalid/v1"),
         ] {
             assert!(prefers_compact_requests(&candidate));
-            assert_eq!(timeout(&candidate, false), Duration::from_secs(240));
-            assert_eq!(timeout(&candidate, true), Duration::from_secs(120));
+            assert_eq!(timeout(&candidate, false), Duration::from_secs(300));
+            assert_eq!(timeout(&candidate, true), Duration::from_secs(180));
             assert!(timeout(&candidate, false) < BATCH_BUDGET);
         }
         let ordinary = provider("ordinary", "https://proxy.invalid/v1");
         assert!(!prefers_compact_requests(&ordinary));
-        assert_eq!(timeout(&ordinary, false), Duration::from_secs(180));
+        assert_eq!(timeout(&ordinary, false), Duration::from_secs(240));
         assert!(!prefers_compact_requests(&provider("ordinary", "https://proxy.invalid/v1/bigmodel.cn")));
     }
 

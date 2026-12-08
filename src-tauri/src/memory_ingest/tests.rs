@@ -504,10 +504,10 @@ fn hook_transcript_readers_preserve_non_missing_io_errors_and_size_limits() {
     assert_eq!(read_claude_turn(&path, "p-1").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     assert_eq!(read_codex_turn(&path, "turn-1").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     let large = directory.path().join("large.jsonl");
-    std::fs::File::create(&large).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+    std::fs::File::create(&large).unwrap().set_len(256 * 1024 * 1024 + 1).unwrap();
     let error = read_claude_turn(&large, "p-1").unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    assert!(error.to_string().contains("16 MB"));
+    assert!(error.to_string().contains("256 MB"));
     assert_eq!(read_codex_turn(&large, "turn-1").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }
 
