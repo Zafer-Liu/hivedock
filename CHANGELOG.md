@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.1.2](https://github.com/Zafer-Liu/hivedock/compare/v2.1.1...v2.1.2) (2026-12-08)
+
+### Bug Fixes
+
+* **memory:** optimize refinement grouping, budgets, pause/resume UI, and transcript size limit ([9bac47a](https://github.com/Zafer-Liu/hivedock/commit/9bac47abbc60f0a671e3d9a5ff5d35a3b2fd1e11))
+
 ## [2.1.1](https://github.com/Zafer-Liu/hivedock/compare/v2.1.0...v2.1.1) (2026-12-08)
 
 ### Bug Fixes
