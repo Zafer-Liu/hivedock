@@ -395,14 +395,15 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [analyze, semantic-release, release]
+    needs: [analyze, semantic-release, prepare-manual, release]
     if: >-
       !failure() && !cancelled() &&
       needs.analyze.result == 'success' &&
-      needs.semantic-release.result == 'success' &&
       needs.release.result == 'success' &&
-      needs.analyze.outputs.mode == 'auto' &&
-      needs.semantic-release.outputs.release_id != ''
+      (
+        (needs.analyze.outputs.mode == 'auto' && needs.semantic-release.result == 'success' && needs.semantic-release.outputs.release_id != '') ||
+        (needs.analyze.outputs.mode == 'manual' && needs.prepare-manual.result == 'success' && needs.prepare-manual.outputs.release_id != '')
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -410,8 +411,8 @@ jobs:
       - name: Publish release
         uses: actions/github-script@v8
         env:
-          RELEASE_ID: ${{ needs.semantic-release.outputs.release_id }}
-          RELEASE_TAG: ${{ needs.semantic-release.outputs.release_tag }}
+          RELEASE_ID: ${{ needs.semantic-release.outputs.release_id || needs.prepare-manual.outputs.release_id }}
+          RELEASE_TAG: ${{ needs.semantic-release.outputs.release_tag || needs.prepare-manual.outputs.release_tag }}
         with:
           github-token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
           script: |
