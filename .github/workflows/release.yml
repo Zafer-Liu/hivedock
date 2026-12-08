@@ -162,12 +162,31 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const tag = process.env.RELEASE_TAG;
-            const releases = await github.paginate(github.rest.repos.listReleases, {
-              owner,
-              repo,
-              per_page: 100,
-            });
-            const release = releases.find(item => item.tag_name === tag);
+            // semantic-release 刚刚通过 API 创建草稿，列表接口可能仍读到旧副本
+            // （实测创建后 5 秒内查不到）。轮询最多 30 秒，并按 tag 直查兜底。
+            const findRelease = async () => {
+              const releases = await github.paginate(github.rest.repos.listReleases, {
+                owner,
+                repo,
+                per_page: 100,
+              });
+              const listed = releases.find(item => item.tag_name === tag);
+              if (listed) return listed;
+              try {
+                return (await github.rest.repos.getReleaseByTag({ owner, repo, tag })).data;
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                return null;
+              }
+            };
+            let release = null;
+            for (let attempt = 1; attempt <= 10 && !release; attempt += 1) {
+              release = await findRelease();
+              if (!release) {
+                core.info(`第 ${attempt} 次查询未找到 ${tag} 的草稿，3 秒后重试`);
+                await new Promise(resolve => setTimeout(resolve, 3000));
+              }
+            }
             if (!release) {
               throw new Error(`未找到 semantic-release 创建的草稿发布：${tag}`);
             }
