@@ -204,10 +204,10 @@ pub struct OllamaTestResult {
 // 用户在 88API 控制台按当前可用额度选择后填写。
 pub const SPONSOR_PROVIDER_ID: &str = "88api";
 pub const SPONSOR_PROVIDER_NAME: &str = "88API";
-pub const SPONSOR_BASE_URL: &str = "https://api.88api.ai/v1";
+pub const SPONSOR_BASE_URL: &str = "https://api.88api.net/v1";
 // 预留的赞助商注册入口，当前界面未直接引用。
 #[allow(dead_code)]
-pub const SPONSOR_CREDITS_URL: &str = "https://88api.ai/sign-up?aff=VNNV";
+pub const SPONSOR_CREDITS_URL: &str = "https://88api.net/sign-up?aff=VNNV";
 
 pub fn builtin_defaults(
 ) -> HashMap<&'static str, (&'static str, &'static str, &'static str, u32, u32)> {
@@ -1105,7 +1105,7 @@ mod tests {
             defaults.get(SPONSOR_PROVIDER_ID),
             Some(&(SPONSOR_PROVIDER_NAME, SPONSOR_BASE_URL, "", 128000, 16384))
         );
-        assert_eq!(SPONSOR_CREDITS_URL, "https://88api.ai/sign-up?aff=VNNV");
+        assert_eq!(SPONSOR_CREDITS_URL, "https://88api.net/sign-up?aff=VNNV");
     }
 
     #[test]

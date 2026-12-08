@@ -13,7 +13,7 @@ import {
 } from '../features/network/ModelProxyControl'
 
 const SPONSOR_PROVIDER_ID = '88api'
-const SPONSOR_CREDITS_URL = 'https://88api.ai/sign-up?aff=VNNV'
+const SPONSOR_CREDITS_URL = 'https://88api.net/sign-up?aff=VNNV'
 
 export interface LlmProvider {
   id: string
@@ -560,7 +560,7 @@ function BuiltinCard({ provider, showKey, onToggleKey, testResult, testing, onSa
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-[var(--app-layer)] px-3 py-2 text-xs text-[var(--app-secondary)]">
           <div>
             <p className="text-[var(--app-text)]">{t('llm.sponsorHint')}</p>
-            <p className="mt-0.5 font-mono text-xs text-[var(--app-secondary)]">https://api.88api.ai/v1</p>
+            <p className="mt-0.5 font-mono text-xs text-[var(--app-secondary)]">https://api.88api.net/v1</p>
           </div>
           <a href={SPONSOR_CREDITS_URL} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--app-accent)] underline underline-offset-2 hover:opacity-80">
             {t('llm.sponsorCredits')} <ExternalLink className="h-3 w-3" />

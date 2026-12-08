@@ -131,7 +131,7 @@ fn seed_providers() -> Vec<ProviderConfig> {
         seed(
             "88api",
             "88API 中转",
-            "https://api.88api.ai",
+            "https://api.88api.net",
             ApiFormat::Anthropic,
         ),
         seed(
