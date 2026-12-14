@@ -18,6 +18,8 @@
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![赞助商 88API](https://img.shields.io/badge/赞助商-88API-FF6B35?style=flat-square&logo=OpenAI&logoColor=white)](https://88api.net/sign-up?aff=VNNV)
 
+<a href="https://trendshift.io/repositories/49930?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-49930" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/49930/daily?language=Rust" alt="Zafer-Liu%2Fhivedock | Trendshift" width="250" height="55"/></a>
+
 [🌐 官网主页](https://hivedock-mainpage-production.up.railway.app) · [📖 帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [📝 更新日志](./CHANGELOG.md) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
 
 [English](./README.md) | **简体中文**

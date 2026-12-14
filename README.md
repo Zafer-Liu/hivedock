@@ -19,6 +19,8 @@ Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Ki
 [![Rust](https://img.shields.io/badge/Rust-stable-CE422B?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![Sponsor 88API](https://img.shields.io/badge/Sponsor-88API-FF6B35?style=flat-square&logo=OpenAI&logoColor=white)](https://88api.net/sign-up?aff=VNNV)
 
+<a href="https://trendshift.io/repositories/49930?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-49930" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/49930/daily?language=Rust" alt="Zafer-Liu%2Fhivedock | Trendshift" width="250" height="55"/></a>
+
 [🌐 Website](https://hivedock-mainpage-production.up.railway.app) · [📖 Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [📝 Changelog](./CHANGELOG.md) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
 
 **[简体中文](./README_ZH.md)** | English
