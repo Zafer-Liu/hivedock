@@ -1,7 +1,7 @@
 //! 蜂巢广场卡片：解析、校验、预览与本地安装。
 //!
-//! 当前支持本地导入的 `memory` 类卡片；在线目录与 Skill 卡片在服务端接口就绪
-//! 后接入。卡片内容一律视为不可信数据：严格限长、类型白名单；疑似改写 Agent
+//! v1 文档卡片可以附带供技能使用的文本文件。卡片内容一律视为不可信数据：
+//! 严格限长、类型白名单；疑似改写 Agent
 //! 指令或夹带凭证的条目在预览中标注提醒，由用户确认后才写入。
 //! 设计见 docs/36-hive-plaza-design.md。
 
@@ -14,8 +14,11 @@ use crate::telemetry_store::{
     PLAZA_DOMAIN_ID,
 };
 
+mod skill_files;
+pub(crate) use skill_files::{validate as validate_skill_files, PlazaSkillFile, PlazaSkillImport};
+
 const CARD_SCHEMA: &str = "hivedock.plaza.card/v1";
-const MAX_CARD_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_CARD_BYTES: usize = 256 * 1024;
 const MAX_ITEMS: usize = 50;
 const MAX_ITEM_CHARS: usize = 2_000;
 const MAX_TITLE_CHARS: usize = 80;
@@ -104,6 +107,9 @@ pub struct PlazaCard {
     pub items: Vec<PlazaCardItem>,
     #[serde(default)]
     pub body_md: String,
+    /// 仅「作为技能」安装时使用；旧卡片序列化和内容哈希保持不变。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_files: Vec<PlazaSkillFile>,
 }
 
 #[derive(Clone, Serialize)]
@@ -286,8 +292,17 @@ fn parse_card(raw: &str) -> Result<PlazaCard, String> {
         item.memory_type = normalize_item_type(&item.memory_type)
             .map_err(|error| format!("{field}：{error}"))?;
     }
+    // 先统一在线文档换行（包括 CRLF），再分离附件；脚本内部的换行由 JSON 转义保留。
     card.body_md = multi_line(&card.body_md, MAX_BODY_CHARS, "正文")?;
+    skill_files::decode(&mut card)?;
+    if serde_json::to_vec(&card).map_err(|e| e.to_string())?.len() > MAX_CARD_BYTES {
+        return Err("规范化后的卡片超过 256 KB，请精简正文或附件".into());
+    }
     Ok(card)
+}
+
+pub(crate) fn online_card(raw: &str) -> Result<serde_json::Value, String> {
+    skill_files::encode_online(parse_card(raw)?)
 }
 
 fn card_sha256(card: &PlazaCard) -> Result<String, String> {
@@ -297,13 +312,18 @@ fn card_sha256(card: &PlazaCard) -> Result<String, String> {
 
 fn card_warnings(card: &PlazaCard) -> Vec<String> {
     let mut warnings = Vec::new();
-    // 未拆分的卡片只有正文：同样检查改写指令与凭证。
+    // 未拆分的卡片也检查正文和附件，不将附件当作记忆条目。
     let body = card.body_md.to_lowercase();
     if INSTRUCTION_MARKERS.iter().any(|marker| body.contains(marker)) {
         warnings.push("正文可能包含改写 Agent 指令的内容，请确认后再获取".into());
     }
     if looks_like_secret(&body) {
         warnings.push("正文疑似包含密钥或密码，请确认没有泄露凭证".into());
+    }
+    for file in &card.skill_files {
+        if looks_like_secret(&file.content.to_lowercase()) {
+            warnings.push(format!("附件 {} 疑似包含密钥或密码，请检查源码", file.path));
+        }
     }
     for (index, item) in card.items.iter().enumerate() {
         let lower = item.content.to_lowercase();
@@ -520,12 +540,22 @@ async fn run_blocking<T: Send + 'static>(
         .map_err(|error| error.to_string())?
 }
 
+/// 导出和再次导入共用 256 KiB 上限，接近上限时去掉排版空白。
+fn export_json(card: &PlazaCard) -> Result<String, String> {
+    let pretty = serde_json::to_string_pretty(card).map_err(|e| e.to_string())?;
+    if pretty.len() < MAX_CARD_BYTES {
+        Ok(format!("{pretty}\n"))
+    } else {
+        serde_json::to_string(card).map_err(|e| e.to_string())
+    }
+}
+
 /// 校验并规范化编辑器产出的卡片 JSON；不写入任何数据。
 #[tauri::command]
 pub async fn hive_plaza_card_canonicalize(card_json: String) -> Result<PlazaCardCanonical, String> {
     let card = parse_card(&card_json)?;
     let content_sha256 = card_sha256(&card)?;
-    let canonical = serde_json::to_string_pretty(&card).map_err(|error| error.to_string())?;
+    let canonical = export_json(&card)?;
     Ok(PlazaCardCanonical { warnings: card_warnings(&card), card, card_json: canonical, content_sha256 })
 }
 
@@ -538,7 +568,7 @@ pub async fn hive_plaza_card_export(path: String, card_json: String) -> Result<S
             return Err("请选择保存位置".into());
         }
         let card = parse_card(&card_json)?;
-        let canonical = serde_json::to_string_pretty(&card).map_err(|error| error.to_string())?;
+        let canonical = export_json(&card)?;
         let mut target = std::path::PathBuf::from(path);
         if !target
             .extension()
@@ -547,7 +577,7 @@ pub async fn hive_plaza_card_export(path: String, card_json: String) -> Result<S
         {
             target.set_extension("json");
         }
-        std::fs::write(&target, format!("{canonical}\n"))
+        std::fs::write(&target, canonical)
             .map_err(|error| format!("保存卡片失败：{error}"))?;
         Ok(target.to_string_lossy().into_owned())
     })
@@ -683,10 +713,25 @@ pub async fn hive_plaza_card_split(card_json: String) -> Result<Vec<PlazaSplitIt
     split_candidates(&output)
 }
 
-/// 把卡片正文打包成本机技能（`plaza` 命名空间），返回技能名。
+/// 读取用户选取的本地文件，仅供预览。不会自动发布或运行脚本。
 #[tauri::command]
-pub async fn hive_plaza_install_skill(card_json: String, name: Option<String>) -> Result<String, String> {
+pub async fn hive_plaza_skill_import(paths: Vec<String>, folder: bool) -> Result<PlazaSkillImport, String> {
+    tauri::async_runtime::spawn_blocking(move || skill_files::import(&paths, folder))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// 把卡片正文和已确认的附件打包成本机技能（`plaza` 命名空间）。
+#[tauri::command]
+pub async fn hive_plaza_install_skill(
+    card_json: String,
+    name: Option<String>,
+    include_files: Option<bool>,
+) -> Result<String, String> {
     let card = parse_card(&card_json)?;
+    if !card.skill_files.is_empty() && include_files != Some(true) {
+        return Err("这张卡片包含技能附件，请先检查并确认获取".into());
+    }
     let body = if card.body_md.trim().is_empty() {
         card.items.iter().map(|item| item.content.clone()).collect::<Vec<_>>().join("\n\n")
     } else {
@@ -702,6 +747,7 @@ pub async fn hive_plaza_install_skill(card_json: String, name: Option<String>) -
             &card.summary,
             &body,
             name.as_deref(),
+            &card.skill_files,
         )
     })
     .await
@@ -771,6 +817,49 @@ mod tests {
             PlazaSplitItem { content: "不使用破折号".into(), memory_type: "constraint".into() },
             PlazaSplitItem { content: "段落之间不加过渡句".into(), memory_type: "constraint".into() },
         ]
+    }
+
+    #[test]
+    fn skill_files_round_trip_in_exports_and_v1_online_documents() {
+        let body = "Use scripts/check.py\n\n```text\nexample\n```";
+        let script = "# 注释\r\n# ```\n".to_string() + &"x".repeat(70_000);
+        let raw = sample(json!({ "body_md": body, "skill_files": [
+            { "path": "scripts/check.py", "content": script }
+        ] }));
+        let card = parse_card(&raw).unwrap();
+        let digest = card_sha256(&card).unwrap();
+        let exported = super::export_json(&card).unwrap();
+        assert_eq!(card_sha256(&parse_card(&exported).unwrap()).unwrap(), digest);
+        let wire = super::online_card(&raw).unwrap();
+        assert!(wire.get("skill_files").is_none());
+        let restored = parse_card(&wire.to_string()).unwrap();
+        assert_eq!(restored.body_md, body);
+        assert_eq!(restored.skill_files[0].content, script);
+        assert_eq!(card_sha256(&restored).unwrap(), digest);
+        let mut crlf = wire.clone();
+        crlf["body_md"] = json!(wire["body_md"].as_str().unwrap().replace('\n', "\r\n"));
+        assert_eq!(card_sha256(&parse_card(&crlf.to_string()).unwrap()).unwrap(), digest);
+        assert!(parse_card(&wire.to_string().replace("scripts/check.py", "scripts/other.py")).is_err());
+        let plain = parse_card(&sample(json!({ "body_md": body }))).unwrap();
+        assert_ne!(card_sha256(&plain).unwrap(), digest);
+        assert!(serde_json::to_value(plain).unwrap().get("skill_files").is_none());
+    }
+
+    #[test]
+    fn invalid_skill_attachments_reject_the_whole_card() {
+        for path in ["../outside.py", "/scripts/abs.py", "scripts/../../x.py", "scripts/..\\x.py",
+            "scripts/C:foo.py", "scripts/nul.py", "scripts/name. /x.py", "scripts/.env",
+            "scripts/SKILL.md", "scripts/binary.exe", "manifest.json", "scripts/.versions/a.py"] {
+            assert!(parse_card(&sample(json!({ "skill_files": [{ "path": path, "content": "x" }] }))).is_err(), "{path}");
+        }
+        for path in ["scripts/a.PY", "scripts/a.py/b.py"] {
+            assert!(parse_card(&sample(json!({ "skill_files": [
+                { "path": "scripts/a.py", "content": "x" }, { "path": path, "content": "y" }
+            ] }))).is_err());
+        }
+        assert!(parse_card(&sample(json!({"skill_files": [{
+            "path": "scripts/large.py", "content": "a".repeat(128 * 1024 + 1)
+        }]}))).is_err());
     }
 
     #[test]

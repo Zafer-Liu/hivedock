@@ -11,6 +11,7 @@ import type { SkillDriftAgent, SkillDriftFile, SkillItem } from '../types/skill'
 import { PublishDialog } from '../features/skills/components/PublishDialog'
 import { SkillDiffPane } from '../features/skills/components/SkillDiffPane'
 import { SOURCES } from '../features/skills/sources'
+import { deploymentSummary } from '../features/skills/deployment'
 
 const sourceMeta = (id: string) => SOURCES.find(s => s.id === id)
 const skillKey = (skill: SkillItem) => `${skill.source}:${skill.name}`
@@ -20,7 +21,7 @@ const CARD_MINIMUM_WIDTH = 640
 
 export const PublishedSkills = memo(function PublishedSkills({ active = true, onBack, onGoSync }: { active?: boolean; onBack: () => void; onGoSync: () => void }) {
   const { t } = useTranslation()
-  const { skills, skillCacheReady, skillRevision, loadSkills, readSkill, setSkillStatus, publishSkill, uninstallSkill, applySkillSync, publishedDrift } = useSkillFields('skills', 'skillCacheReady', 'skillRevision', 'loadSkills', 'readSkill', 'setSkillStatus', 'publishSkill', 'uninstallSkill', 'applySkillSync', 'publishedDrift')
+  const { skills, skillCacheReady, skillRevision, loadSkills, readSkill, setSkillStatus, publishSkill, uninstallSkill, publishedDrift } = useSkillFields('skills', 'skillCacheReady', 'skillRevision', 'loadSkills', 'readSkill', 'setSkillStatus', 'publishSkill', 'uninstallSkill', 'publishedDrift')
   const [query, setQuery] = useState('')
   const [agentFilter, setAgentFilter] = useState<'all' | string>('all')
   const [loading, setLoading] = useState(false)
@@ -146,19 +147,9 @@ export const PublishedSkills = memo(function PublishedSkills({ active = true, on
     if (!adjusting) return
     setLoading(true)
     try {
-      await publishSkill(adjusting.source, adjusting.name, [...adjustTargets])
-      await loadSkills()
-      // 调整装备即推送：直接同步到所有勾选的 Agent（新增 + 覆盖更新）。
-      const parts: string[] = []
-      for (const agent of [...adjustTargets].filter(a => a !== adjusting.source)) {
-        try {
-          const result = await applySkillSync(agent, true)
-          parts.push(t('skills.syncAgentSummary', { agent, created: result.create.length + result.missing.length, updated: result.update.length + result.conflict.length }))
-        } catch (error) {
-          parts.push(t('skills.syncAgentFailed', { agent, error: String(error) }))
-        }
-      }
-      setNotice(parts.length ? t('skills.adjustDone', { summary: parts.join(t('skills.adjustPartsJoiner')) }) : t('skills.adjustDoneNoSync'))
+      const { deployments } = await publishSkill(adjusting.source, adjusting.name, [...adjustTargets])
+      const summary = deploymentSummary(deployments, t)
+      setNotice(summary ? t('skills.adjustDone', { summary }) : t('skills.adjustDoneNoSync'))
       setAdjusting(null)
     } catch (error) {
       setNotice(t('skills.adjustFailed', { error: String(error) }))
@@ -542,7 +533,7 @@ export const PublishedSkills = memo(function PublishedSkills({ active = true, on
       {notice && (
         <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2" role="status">
           <div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs text-gray-700 shadow-lg dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200">
-            <span className="min-w-0 flex-1">{notice}</span>
+            <span className="max-h-[50vh] min-w-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">{notice}</span>
             <button onClick={() => setNotice(null)} aria-label={t('skills.closeNoticeAria')} className="shrink-0 rounded-md p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-300">
               <X size={13} />
             </button>

@@ -12,6 +12,19 @@ export interface HivePlazaAccount {
   register_url: string
 }
 
+export interface PlazaSkillFile {
+  /** 技能根目录下的相对路径，绝不包含发布者的本机绝对路径。 */
+  path: string
+  content: string
+}
+
+export interface PlazaSkillImport {
+  title: string
+  summary: string
+  body_md: string | null
+  skill_files: PlazaSkillFile[]
+}
+
 /** 卡片格式 hivedock.plaza.card/v1（与 src-tauri/src/hive_plaza_cards.rs 对应）。 */
 export interface PlazaCard {
   schema: string
@@ -26,6 +39,7 @@ export interface PlazaCard {
   suggested_topics: string[]
   items: Array<{ content: string; memory_type: string }>
   body_md: string
+  skill_files?: PlazaSkillFile[]
 }
 
 export interface PlazaTopicOption {

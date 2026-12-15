@@ -395,7 +395,18 @@ pub async fn hive_plaza_set_server(
 
 // ── 在线广场 ──────────────────────────────────────────────────────────────
 
-const MAX_ONLINE_CARD_BYTES: usize = 256 * 1024;
+/// 列表以 JSON 字符串嵌套完整卡片；普通账号响应的 64 KiB 上限不适用于它。
+async fn read_catalog(mut response: reqwest::Response, limit: u32) -> Result<Value, String> {
+    let max = MAX_RESPONSE_BYTES + limit as usize * (2 * crate::hive_plaza_cards::MAX_CARD_BYTES + 4096);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(request_error)? {
+        if chunk.len() > max - bytes.len() {
+            return Err("广场卡片列表过大，请缩小搜索范围".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "广场卡片列表不是有效的 JSON".into())
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -504,7 +515,6 @@ pub async fn hive_plaza_online_catalog(
         .await
         .map_err(request_error)?;
     let status = response.status();
-    let body = read_json(response).await;
     if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err("登录已过期，请重新登录".into());
     }
@@ -512,13 +522,16 @@ pub async fn hive_plaza_online_catalog(
         return Err("广场服务尚未提供在线卡片接口，请稍后再试".into());
     }
     if !status.is_success() {
-        return Err(status_error(status, &body));
+        return Err(status_error(status, &read_json(response).await));
     }
+    let body = read_catalog(response, limit).await?;
     let items = body
         .get("items")
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(catalog_item).collect::<Vec<_>>())
-        .unwrap_or_default();
+        .ok_or("广场响应缺少卡片列表")?
+        .iter()
+        .filter_map(catalog_item)
+        .collect::<Vec<_>>();
     let total = body.get("total").and_then(Value::as_i64).unwrap_or(items.len() as i64);
     Ok(PlazaCatalog { items, total })
 }
@@ -533,10 +546,7 @@ pub async fn hive_plaza_online_publish(
     let Some((server, token)) = session_token(&store) else {
         return Ok(online_result("not_signed_in"));
     };
-    if card_json.len() > MAX_ONLINE_CARD_BYTES {
-        return Err("卡片内容超过 256 KB".into());
-    }
-    let card: Value = serde_json::from_str(&card_json).map_err(|error| format!("卡片不是有效 JSON：{error}"))?;
+    let card = crate::hive_plaza_cards::online_card(&card_json)?;
     let response = http_client()?
         .post(format!("{server}/api/hive/cards"))
         .bearer_auth(&token)

@@ -112,7 +112,7 @@ pub(crate) fn equipment_skill_equip(source: &str, name: &str, target: &str) -> R
             ensure_kimi_skill_plugin()?;
         }
     }
-    let item = apply_assignment(source, name, target, true)?;
+    let item = apply_assignment(source, name, target, true, None)?;
     cache_upsert_skill(&item);
     Ok(())
 }

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { open } from '@tauri-apps/plugin-dialog'
 import type {
   HivePlazaAccount,
   PlazaCardCanonical,
@@ -10,6 +11,7 @@ import type {
   PlazaFavoriteResult,
   PlazaLikeResult,
   PlazaOnlineResult,
+  PlazaSkillImport,
   PlazaSplitItem,
 } from '../../types/plaza'
 import type { MarketplaceCatalog, MarketplaceSkillPreview, SkillItem } from '../../types/skill'
@@ -36,8 +38,20 @@ export const plazaApi = {
     invoke<PlazaInstalledCard>('hive_plaza_card_save', { cardJson, origin }),
   splitCard: (cardJson: string) =>
     invoke<PlazaSplitItem[]>('hive_plaza_card_split', { cardJson }),
-  installSkill: (cardJson: string, name?: string) =>
-    invoke<string>('hive_plaza_install_skill', { cardJson, name: name?.trim() || null }),
+  async pickSkillFiles(folder: boolean, existing: PlazaSkillImport['skill_files'] = []) {
+    const picked = folder ? await open({ directory: true }) : await open({ multiple: true })
+    if (!picked) return null
+    const paths = typeof picked === 'string' ? [picked] : picked
+    const result = await invoke<PlazaSkillImport>('hive_plaza_skill_import', { paths, folder })
+    if (!folder) {
+      const merged = new Map(existing.map((file) => [file.path, file]))
+      for (const file of result.skill_files) merged.set(file.path, file)
+      result.skill_files = [...merged.values()]
+    }
+    return result
+  },
+  installSkill: (cardJson: string, name: string, includeFiles: boolean) =>
+    invoke<string>('hive_plaza_install_skill', { cardJson, name: name.trim() || null, includeFiles }),
   cardList: () => invoke<PlazaInstalledCard[]>('hive_plaza_card_list'),
   publishedList: () => invoke<PlazaInstalledCard[]>('hive_plaza_published_list'),
   cardUninstall: (cardId: string) =>

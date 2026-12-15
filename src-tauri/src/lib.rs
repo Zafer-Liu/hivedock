@@ -398,6 +398,7 @@ pub fn run() {
             hive_plaza_cards::hive_plaza_card_save,
             hive_plaza_cards::hive_plaza_card_split,
             hive_plaza_cards::hive_plaza_install_skill,
+            hive_plaza_cards::hive_plaza_skill_import,
             hive_plaza_cards::hive_plaza_card_canonicalize,
             hive_plaza_cards::hive_plaza_card_export,
             hive_plaza_documents::hive_plaza_document_import,
