@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.1.3](https://github.com/Zafer-Liu/hivedock/compare/v2.1.2...v2.1.3) (2026-12-15)
+
+### Bug Fixes
+
+* **plaza:** preserve skill scripts and sync only assigned clients ([8340d75](https://github.com/Zafer-Liu/hivedock/commit/8340d75b0c9ab0a2385172e4191695c975ac1038))
+
 ## [2.1.2](https://github.com/Zafer-Liu/hivedock/compare/v2.1.1...v2.1.2) (2026-12-08)
 
 ### Bug Fixes
