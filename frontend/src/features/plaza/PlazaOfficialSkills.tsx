@@ -21,7 +21,6 @@ import {
 } from 'lucide-react'
 import { Modal } from '../../components/Modal'
 import { MemoryMarkdown } from '../../components/MemoryMarkdown'
-import { skillApi } from '../../api/skill'
 import { useSkillFields } from '../../store/skillStore'
 import type { MarketplaceCatalog, MarketplaceSkill, MarketplaceSkillPreview, MarketplaceSkillRef } from '../../types/skill'
 import { SOURCES } from '../skills/sources'
@@ -273,10 +272,9 @@ export const PlazaOfficialSkills = memo(function PlazaOfficialSkills({ onPageCha
         const installed = await installOne(item, ref, false)
         if (agents.length > 0) {
           const targets = Array.from(new Set([...installed.assigned_agents, ...agents]))
-          await publishSkill(installed.source, installed.name, targets)
-          for (const agent of targets) {
-            await skillApi.skillSyncApplyOne({ target: agent, source: installed.source, name: installed.name })
-          }
+          const { deployments } = await publishSkill(installed.source, installed.name, targets)
+          const errors = deployments.flatMap((result) => result.state === 'failed' ? [`${result.target}: ${result.error}`] : [])
+          if (errors.length) failures.push(`${ref.name}：${errors.join('；')}`)
         }
       } catch (cause) {
         failures.push(`${ref.name}：${String(cause)}`)

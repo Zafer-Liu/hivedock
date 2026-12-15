@@ -15,6 +15,15 @@ export interface SkillItem {
   origin?: 'builtin' | 'plugin' | 'local' | 'marketplace' | 'plaza'
 }
 
+/** 发布只核对当前技能。装备目标保存在 item 中，实际部署结果按客户端单独返回。 */
+export interface SkillPublishResult {
+  item: SkillItem
+  deployments: Array<
+    | { target: string; state: 'synced' | 'unchanged'; path: string }
+    | { target: string; state: 'failed'; error: string }
+  >
+}
+
 export interface SkillSyncPreview {
   target: string
   create: SkillItem[]

@@ -2,7 +2,7 @@ import { skillApi } from '../api/skill'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 
-import type { SkillAdoptResult, SkillDocument, SkillDriftFile, SkillItem, SkillPublishedDrift, SkillSyncPreview, SkillUninstallReport } from '../types/skill'
+import type { SkillAdoptResult, SkillDocument, SkillDriftFile, SkillItem, SkillPublishedDrift, SkillPublishResult, SkillSyncPreview, SkillUninstallReport } from '../types/skill'
 
 interface SkillStore {
   skills: SkillItem[]
@@ -21,7 +21,7 @@ interface SkillStore {
   setSkillAssignment: (source: string, name: string, target: string, equipped: boolean) => Promise<SkillItem>
   setSkillStatusBulk: (items: { source: string; name: string }[], status: 'draft' | 'published') => Promise<SkillItem[]>
   setSkillAssignmentBulk: (items: { source: string; name: string }[], target: string, equipped: boolean) => Promise<SkillItem[]>
-  publishSkill: (source: string, name: string, assignedAgents: string[]) => Promise<SkillItem>
+  publishSkill: (source: string, name: string, assignedAgents: string[]) => Promise<SkillPublishResult>
   rollbackSkillLatest: (source: string, name: string) => Promise<SkillItem>
   deleteSkill: (source: string, name: string) => Promise<void>
   uninstallSkill: (source: string, name: string) => Promise<SkillUninstallReport>
@@ -60,6 +60,15 @@ export const useSkillStore = create<SkillStore>((set, get) => {
   function updateItems(items: SkillItem[]) {
     const updated = new Map(items.map((item) => [`${item.source}:${item.name}`, item]))
     set({ skills: get().skills.map((item) => updated.get(`${item.source}:${item.name}`) ?? item) })
+  }
+
+  async function mutateBulk(run: () => Promise<SkillItem[]>) {
+    // 部分失败时，已发布的条目和已写入的装备关系仍然生效。
+    try {
+      return await mutate(run, updateItems)
+    } finally {
+      await get().loadSkills(true)
+    }
   }
 
   function checkAborted(signal?: AbortSignal) {
@@ -159,19 +168,15 @@ export const useSkillStore = create<SkillStore>((set, get) => {
     },
 
     async setSkillStatusBulk(items, status) {
-      const updated = await mutate(() => skillApi.skillSetStatusBulk({ items, status }), updateItems)
-      await get().loadSkills(true)
-      return updated
+      return mutateBulk(() => skillApi.skillSetStatusBulk({ items, status }))
     },
 
     async setSkillAssignmentBulk(items, target, equipped) {
-      const updated = await mutate(() => skillApi.skillSetAssignmentBulk({ items, target, equipped }), updateItems)
-      await get().loadSkills(true)
-      return updated
+      return mutateBulk(() => skillApi.skillSetAssignmentBulk({ items, target, equipped }))
     },
 
     async publishSkill(source, name, assignedAgents) {
-      return mutate(() => skillApi.skillPublish({ source, name, assignedAgents }), (item) => updateItems([item]))
+      return mutate(() => skillApi.skillPublish({ source, name, assignedAgents }), ({ item }) => updateItems([item]))
     },
 
     async rollbackSkillLatest(source, name) {

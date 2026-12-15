@@ -339,6 +339,14 @@ pub fn mcp_config_path(id: &str) -> Option<PathBuf> {
 
 // ── Skill 路径解析 ────────────────────────────────────────────────────────────
 
+fn claude_skill_home(home: &Path, configured: Option<std::ffi::OsString>) -> PathBuf {
+    // 不把空值或相对路径解析到桌面应用的工作目录下。
+    configured
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".claude"))
+}
+
 /// 该 Agent 的配置主目录，补齐 default_config_home 未覆盖的 codex/claude/workbuddy。
 fn resolved_config_home(id: &str) -> Option<PathBuf> {
     // Antigravity 例外：config_home 指向 ~/.gemini/config（只放 MCP 配置），
@@ -356,7 +364,8 @@ fn resolved_config_home(id: &str) -> Option<PathBuf> {
         "codex" => std::env::var("CODEX_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| home.join(".codex")),
-        "claude" => home.join(".claude"),
+        // 应用内显式配置已在上面优先处理；扫描与部署都要跟随 Claude Code 的配置目录。
+        "claude" => claude_skill_home(&home, std::env::var_os("CLAUDE_CONFIG_DIR")),
         "workbuddy" => home.join(".workbuddy"),
         "qoder" => qoder_home().unwrap_or_else(|| home.join(".qoder")),
         "minimax" => home.join(".minimax"),
@@ -638,6 +647,16 @@ pub fn agent_source_set_scan_enabled(id: String, enabled: bool) -> Result<AgentS
 mod tests {
     use super::session_id_for_path;
     use std::path::Path;
+
+    #[test]
+    fn claude_skills_follow_the_config_directory() {
+        let home = std::env::temp_dir();
+        let custom = home.join("claude-work");
+        assert_eq!(super::claude_skill_home(&home, Some(custom.clone().into_os_string())), custom);
+        for configured in [None, Some("".into()), Some("relative".into())] {
+            assert_eq!(super::claude_skill_home(&home, configured), home.join(".claude"));
+        }
+    }
 
     #[test]
     fn minimax_session_id_comes_from_the_session_directory() {

@@ -7,6 +7,8 @@ import {
   Download,
   Eye,
   FileText,
+  FolderOpen,
+  Paperclip,
   Loader2,
   Pencil,
   Plus,
@@ -25,7 +27,9 @@ import {
   suggestCardId,
   type PlazaCard,
   type PlazaInstalledCard,
+  type PlazaSkillFile,
 } from '../../types/plaza'
+import { PlazaSkillFiles } from './PlazaSkillFiles'
 import { plazaApi } from './api'
 import {
   plazaCardClass,
@@ -36,6 +40,7 @@ import {
   plazaNoticeErrorClass,
   plazaNoticeInfoClass,
   plazaNoticeSuccessClass,
+  plazaNoticeWarningClass,
   plazaPrimaryBtnClass,
   plazaSecondaryBtnClass,
   plazaSecondarySmBtnClass,
@@ -63,6 +68,7 @@ export function PlazaComposer({
   const titleInputRef = useRef<HTMLInputElement>(null)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
+  const [skillFiles, setSkillFiles] = useState<PlazaSkillFile[]>([])
   const [summary, setSummary] = useState('')
   const [whenToUse, setWhenToUse] = useState('')
   const [license, setLicense] = useState('')
@@ -81,7 +87,7 @@ export function PlazaComposer({
   const { confirm, confirmDialog } = useConfirmDialog()
 
   const canSubmit = title.trim().length > 0 && body.trim().length > 0 && !busy
-  const hasDraft = Boolean(title.trim() || body.trim() || summary.trim() || whenToUse.trim() || license.trim() || suggestedTopics.length)
+  const hasDraft = Boolean(title.trim() || body.trim() || skillFiles.length || summary.trim() || whenToUse.trim() || license.trim() || suggestedTopics.length)
   const lineCount = body ? body.split(/\r?\n/).length : 0
 
   const loadPublished = useCallback(async () => {
@@ -94,6 +100,7 @@ export function PlazaComposer({
       const parsed = JSON.parse(card.card_json) as PlazaCard
       setTitle(parsed.title || card.title)
       setBody(parsed.body_md || card.body_md)
+      setSkillFiles(parsed.skill_files ?? [])
       const nextSummary = parsed.summary ?? card.summary ?? ''
       const nextWhen = parsed.when_to_use ?? card.when_to_use ?? ''
       const nextLicense = parsed.license ?? card.license ?? ''
@@ -123,6 +130,7 @@ export function PlazaComposer({
     setEditing(null)
     setTitle('')
     setBody('')
+    setSkillFiles([])
     setSummary('')
     setWhenToUse('')
     setLicense('')
@@ -191,6 +199,32 @@ export function PlazaComposer({
     }
   }
 
+  async function importSkillFiles(folder: boolean) {
+    setError(null)
+    setNotice(null)
+    setBusy('import')
+    try {
+      const imported = await plazaApi.pickSkillFiles(folder, skillFiles)
+      if (!imported) return
+      if (imported.body_md !== null) {
+        if ((body.trim() || skillFiles.length) && !(await confirm({
+          title: t('plaza.replaceBodyTitle'),
+          message: t('plaza.replaceSkillMessage'),
+          confirmLabel: t('plaza.replaceBodyConfirm'),
+          tone: 'danger',
+        }))) return
+        setTitle((current) => current.trim() || imported.title)
+        setSummary((current) => current.trim() || imported.summary)
+        setBody(imported.body_md)
+      }
+      setSkillFiles(imported.skill_files)
+    } catch (cause) {
+      setError(t('plaza.importDocFailed', { error: String(cause) }))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   /** 校验标题与正文并生成卡片 JSON：卡片是完整文档，不预先拆分。 */
   function composeRaw(): string | null {
     if (!title.trim()) {
@@ -215,6 +249,7 @@ export function PlazaComposer({
       suggested_topics: suggestedTopics,
       items: [],
       body_md: body,
+      ...(skillFiles.length ? { skill_files: skillFiles } : {}),
     }
     return JSON.stringify(card)
   }
@@ -226,9 +261,21 @@ export function PlazaComposer({
     try {
       const raw = composeRaw()
       if (!raw) return
-      const saved = await plazaApi.cardSave(raw, 'published')
+      const canonical = await plazaApi.canonicalize(raw)
+      const attachments = canonical.card.skill_files ?? []
+      if (attachments.length && !(await confirm({
+        title: t('plaza.confirmFilePublish'),
+        message: t('plaza.confirmFileMessage'),
+        detailLines: [
+          { label: t('plaza.skillFilesLabel'), value: attachments.map((file) => file.path).join('\n') },
+          ...(canonical.warnings.length ? [{ label: t('plaza.warningsTitle'), value: canonical.warnings.join('\n') }] : []),
+        ],
+        confirmLabel: t('plaza.publish'),
+        tone: 'danger',
+      }))) return
+      const saved = await plazaApi.cardSave(canonical.card_json, 'published')
       setLastPublished({ id: saved.card_id, title: saved.title })
-      await finishPublish(saved, raw)
+      await finishPublish(saved, canonical.card_json)
       clearFields()
       onLibraryMutated()
       await loadPublished()
@@ -244,7 +291,7 @@ export function PlazaComposer({
       const result = await plazaApi.onlinePublish(raw)
       setNotice(t(result.status === 'not_signed_in' ? 'plaza.onlineLocalOnly' : 'plaza.onlinePublished', { title: card.title }))
     } catch (cause) {
-      setNotice(t('plaza.onlinePublishFailed', { error: String(cause) }))
+      setError(t('plaza.onlinePublishFailed', { error: String(cause) }))
     }
   }
 
@@ -544,6 +591,14 @@ export function PlazaComposer({
               {busy === 'import' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               <span>{t(busy === 'import' ? 'plaza.importingDocument' : 'plaza.importDocument')}</span>
             </button>
+            <button type="button" disabled={!!busy} className={plazaSecondarySmBtnClass} onClick={() => { void importSkillFiles(true) }}>
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('plaza.importSkillFolder')}
+            </button>
+            <button type="button" disabled={!!busy} className={plazaSecondarySmBtnClass} onClick={() => { void importSkillFiles(false) }}>
+              <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('plaza.addScripts')}
+            </button>
             <span className="text-xs tabular-nums text-[var(--app-secondary)]">
               {t('plaza.bodyStats', { chars: body.length, lines: lineCount })}
             </span>
@@ -578,6 +633,16 @@ export function PlazaComposer({
               <span>{t('plaza.bodyPreview')}</span>
             </button>
           </div>
+        </div>
+
+        <div className="space-y-2 px-5 pt-3">
+          <p className="text-xs leading-5 text-[var(--app-secondary)]">{t('plaza.skillFileHint')}</p>
+          <PlazaSkillFiles files={skillFiles} onRemove={busy ? undefined : (path) => {
+            setSkillFiles((files) => files.filter((file) => file.path !== path))
+          }} />
+          {/\bscripts[\\/]/i.test(body) && !skillFiles.some((file) => file.path.startsWith('scripts/')) && (
+            <p role="alert" className={plazaNoticeWarningClass}>{t('plaza.attachScriptsReminder')}</p>
+          )}
         </div>
 
         {/* 正文编辑 / 分屏 / 预览区 */}

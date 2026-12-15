@@ -16,7 +16,8 @@ import {
 } from 'lucide-react'
 import { Modal } from '../../components/Modal'
 import { MemoryMarkdown } from '../../components/MemoryMarkdown'
-import type { PlazaCardPreview, PlazaInstalledCard, PlazaSplitItem } from '../../types/plaza'
+import type { PlazaCardPreview, PlazaInstalledCard, PlazaSkillFile, PlazaSplitItem } from '../../types/plaza'
+import { PlazaSkillFiles } from './PlazaSkillFiles'
 import { plazaApi } from './api'
 import {
   plazaFilterChipClass,
@@ -65,7 +66,11 @@ export function PlazaAcquireDialog({
   const [mode, setMode] = useState<'skill' | 'prompt' | 'memory'>('skill')
   const [busy, setBusy] = useState<null | 'skill' | 'split' | 'install'>(null)
   const [error, setError] = useState<string | null>(null)
+  const [requestedSkillName, setRequestedSkillName] = useState(card.id)
   const [skillName, setSkillName] = useState<string | null>(null)
+  const [skillFiles, setSkillFiles] = useState<PlazaSkillFile[]>(card.skill_files ?? [])
+  const [trustFiles, setTrustFiles] = useState(false)
+  const missingScripts = /\bscripts[\\/]/i.test(fullText) && !skillFiles.some((file) => file.path.startsWith('scripts/'))
   const [copied, setCopied] = useState(false)
   const [items, setItems] = useState<Array<PlazaSplitItem & { checked: boolean }>>([])
   const [selected, setSelected] = useState<string[]>(() => preview.suggested_topic_ids.slice(0, MAX_TOPICS))
@@ -87,11 +92,29 @@ export function PlazaAcquireDialog({
     return () => clearTimeout(timer)
   }, [copied])
 
-  async function installSkill() {
+  async function addScripts() {
     setError(null)
     setBusy('skill')
     try {
-      setSkillName(await plazaApi.installSkill(raw))
+      const picked = await plazaApi.pickSkillFiles(false, skillFiles)
+      if (!picked) return
+      setSkillFiles(picked.skill_files)
+      setTrustFiles(false)
+    } catch (cause) {
+      setError(t('plaza.importDocFailed', { error: String(cause) }))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function installSkill() {
+    if (skillFiles.length && !trustFiles) return
+    setError(null)
+    setBusy('skill')
+    try {
+      // 本机补充的脚本仅参与这次技能安装；复制正文、提炼记忆仍使用原卡片。
+      const payload = JSON.stringify({ ...card, skill_files: skillFiles.length ? skillFiles : undefined })
+      setSkillName(await plazaApi.installSkill(payload, requestedSkillName, trustFiles))
     } catch (cause) {
       setError(t('plaza.skillFailed', { error: String(cause) }))
     } finally {
@@ -337,16 +360,48 @@ export function PlazaAcquireDialog({
                       )}
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => { void installSkill() }}
-                      disabled={!!busy}
-                      className={plazaPrimaryBtnClass}
-                      data-autofocus
-                    >
-                      {busy === 'skill' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wrench className="h-4 w-4" />}
-                      <span>{t('plaza.installSkill')}</span>
-                    </button>
+                    <div className="space-y-3">
+                      <label className="block space-y-1.5 text-sm text-[var(--app-text)]">
+                        <span>{t('plaza.skillName')}</span>
+                        <input
+                          className={plazaInputClass}
+                          value={requestedSkillName}
+                          onChange={(event) => setRequestedSkillName(event.target.value)}
+                          disabled={!!busy}
+                          maxLength={80}
+                          spellCheck={false}
+                        />
+                        <span className="block text-xs text-[var(--app-secondary)] [overflow-wrap:anywhere]">
+                          {t('plaza.skillNameHint', { name: requestedSkillName.trim() || card.id })}
+                        </span>
+                      </label>
+                      {missingScripts && <p role="alert" className={plazaNoticeWarningClass}>{t('plaza.missingScripts')}</p>}
+                      <PlazaSkillFiles files={skillFiles} onRemove={busy ? undefined : (path) => {
+                        setSkillFiles((files) => files.filter((file) => file.path !== path))
+                        setTrustFiles(false)
+                      }} />
+                      <button type="button" onClick={() => { void addScripts() }} disabled={!!busy} className={plazaSecondarySmBtnClass}>
+                        {t('plaza.addLocalScripts')}
+                      </button>
+                      {skillFiles.length > 0 && (
+                        <label className="flex items-start gap-2 text-xs leading-5 text-[var(--app-text)]">
+                          <input type="checkbox" checked={trustFiles} disabled={!!busy} onChange={(event) => setTrustFiles(event.target.checked)} className="mt-1" />
+                          {t('plaza.trustSkillFiles')}
+                        </label>
+                      )}
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => { void installSkill() }}
+                          disabled={!!busy || !requestedSkillName.trim() || (skillFiles.length > 0 && !trustFiles)}
+                          className={plazaPrimaryBtnClass}
+                          data-autofocus
+                        >
+                          {busy === 'skill' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wrench className="h-4 w-4" />}
+                          <span>{t(skillFiles.length ? 'plaza.installWithFiles' : 'plaza.installSkill')}</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </section>
               )}

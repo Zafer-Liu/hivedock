@@ -47,6 +47,9 @@ struct SkillManifest {
     /// 共享库目录重读时据此恢复。
     #[serde(default)]
     origin: String,
+    /// 只有同一张广场卡片才能更新同名技能。旧记录没有这个字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plaza_card_id: Option<String>,
 }
 
 const SKILL_CATALOG_SETTING_KEY: &str = "skill_catalog";
@@ -117,6 +120,7 @@ fn default_manifest(hash: &str) -> SkillManifest {
         current_hash: hash.into(),
         updated_at: chrono::Utc::now().to_rfc3339(),
         origin: String::new(),
+        plaza_card_id: None,
     }
 }
 
@@ -814,73 +818,56 @@ fn skill_scan_impl(app: &tauri::AppHandle) -> Result<Vec<SkillItem>, String> {
     Ok(imported)
 }
 
-/// Catalog read shared by the IPC command and the stdio MCP server (which is
-/// fully synchronous and must not call async commands).
 /// 把蜂巢广场卡片打包为本机技能（`plaza` 命名空间）。
-/// 卡片正文是完整文档，直接作为技能说明；同名再次获取时覆盖。
-///
-/// `requested_name` 来自获取对话框。用户填了名字就原样使用，但必须是目录名
-/// 可用的形式——不静默改名，否则用户看到的和落到磁盘上的会不一致；没填时
-/// 按卡片标题推导，标题里没有可用字符则退回卡片 id。
 pub fn install_plaza_skill(
     card_id: &str,
     title: &str,
     summary: &str,
     body: &str,
     requested_name: Option<&str>,
+    files: &[crate::hive_plaza_cards::PlazaSkillFile],
 ) -> Result<String, String> {
-    let name = match requested_name.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(raw) => {
-            if safe_name(raw) != raw {
-                return Err(
-                    "技能名只能包含英文字母、数字、- 和 _，最长 80 个字符，且不能以 - 开头或结尾"
-                        .into(),
-                );
-            }
-            raw.to_string()
-        }
-        None => {
-            let from_title = safe_name(title);
-            if from_title.is_empty() {
-                safe_name(card_id)
-            } else {
-                from_title
-            }
-        }
-    };
-    if name.is_empty() {
-        return Err("请为技能填写名称".into());
-    }
     let root = shared_root()?.join(PLAZA_SKILL_SOURCE);
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let dir = root.join(&name);
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let description = if summary.trim().is_empty() { title.trim() } else { summary.trim() };
-    let description = description.replace('\r', " ").replace('\n', " ").trim().to_string();
-    let title = title.trim();
-    let content = format!(
-        "---
-name: {name}
-description: {description}
----
-
-# {title}
-
-{}
-",
-        body.trim()
-    );
-    let path = dir.join("SKILL.md");
-    std::fs::write(&path, content).map_err(|error| error.to_string())?;
-    let hash = dir_hash(&dir)?;
-    // 来源写入 manifest：共享库重读时据此恢复「蜂巢广场」标记。
-    let mut manifest = default_manifest(&hash);
-    manifest.origin = PLAZA_SKILL_SOURCE.into();
-    write_manifest(&path, &manifest)?;
+    let name = save_plaza_skill(&root, card_id, title, summary, body, requested_name, files)?;
     refresh_skill_cache()?;
     Ok(name)
 }
 
+/// 显式指定的名称必须能原样用于目录。默认使用已校验的卡片 id，避免把
+/// 「去除中文 AI 写作痕迹」等不同标题都截成同一个 `AI`，覆盖已有技能。
+fn save_plaza_skill(
+    root: &Path,
+    card_id: &str,
+    title: &str,
+    summary: &str,
+    body: &str,
+    requested_name: Option<&str>,
+    files: &[crate::hive_plaza_cards::PlazaSkillFile],
+) -> Result<String, String> {
+    let name = requested_name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(card_id);
+    if name.is_empty() || safe_name(name) != name {
+        return Err("技能名只能包含英文字母、数字、- 和 _，最长 80 个字符，且不能以 - 开头或结尾".into());
+    }
+    if name.eq_ignore_ascii_case("synced") || name.eq_ignore_ascii_case("anthropic-skills") {
+        return Err("这是 Claude Code 保留的技能名，请换一个名称".into());
+    }
+    let dir = root.join(name);
+    let description = if summary.trim().is_empty() { title.trim() } else { summary.trim() };
+    // 块标量保留简介里的冒号、# 和引号；数字等名称也必须是 YAML 字符串。
+    let content = format!(
+        "---\nname: \"{name}\"\ndescription: |-\n  {}\n---\n\n# {}\n\n{}\n",
+        description.replace(['\r', '\n'], " "), title.trim(), body.trim()
+    );
+    // 旧版只有正文、没有 card_id。只有原文完全相同才允许补齐脚本，不能按短名称猜测来源。
+    let legacy = format!("---\nname: {name}\ndescription: {description}\n---\n\n# {}\n\n{}\n", title.trim(), body.trim());
+    plaza_bundle::install(&dir, card_id, &content, &legacy, files)?;
+    Ok(name.to_string())
+}
+
+mod plaza_bundle;
+
+/// Catalog read shared by the IPC command and the stdio MCP server (which is
+/// fully synchronous and must not call async commands).
 pub fn skill_list_impl() -> Result<Vec<SkillItem>, String> {
     if let Some(store) = crate::telemetry_store::shared_store() {
         if let Some(skills) = store.app_setting_get(SKILL_CATALOG_SETTING_KEY) {
@@ -923,14 +910,9 @@ pub async fn skill_sync_preview(target: String) -> Result<SkillSyncPreview, Stri
 pub async fn skill_sync_apply(target: String, overwrite: bool) -> Result<SkillSyncPreview, String> {
     let preview = build_preview(&target)?;
     let destination_root = target_root(&target)?;
-    // create 与 missing 都属于「本地无副本、应补齐」的部署语义，一并下发。
+    // 预览后目录仍可能变化；补齐时同样核对内容，避免删除同名目录里的其他文件。
     for skill in preview.create.iter().chain(preview.missing.iter()) {
-        let source = PathBuf::from(&skill.path)
-            .parent()
-            .unwrap_or(Path::new(&skill.path))
-            .to_path_buf();
-        let dest = destination_root.join(&skill.name);
-        deploy_shared_skill(&target, &source, &dest)?;
+        sync_assigned_copy(skill, &target, &destination_root)?;
     }
     if overwrite {
         for skill in preview.update.iter().chain(preview.conflict.iter()) {
@@ -1299,17 +1281,21 @@ fn apply_status(source: &str, name: &str, status: &str) -> Result<SkillItem, Str
     managed_skill_item(source, name)
 }
 
-/// 把某个 Skill 对目标 Agent 的装备状态写入 manifest（不含缓存刷新）。
+/// 快捷和批量装备需要下发已发布技能；装备方案已自行校验并部署，只记录关系。
 fn apply_assignment(
     source: &str,
     name: &str,
     target: &str,
     equipped: bool,
+    sync_root: Option<&Path>,
 ) -> Result<SkillItem, String> {
     let path = managed_skill_path(source, name)?;
     let item = parse_skill(&path, source)?;
     let mut manifest = read_manifest(&path, &item.hash);
     if equipped {
+        if let Some(root) = sync_root.filter(|_| manifest.status == "published" && source != target) {
+            sync_assigned_copy(&item, target, root)?;
+        }
         if !manifest
             .assigned_agents
             .iter()
@@ -1349,8 +1335,8 @@ pub async fn skill_set_assignment(
     target: String,
     equipped: bool,
 ) -> Result<SkillItem, String> {
-    let _ = target_root(&target)?;
-    let item = apply_assignment(&source, &name, &target, equipped)?;
+    let root = target_root(&target)?;
+    let item = apply_assignment(&source, &name, &target, equipped, Some(&root))?;
     cache_upsert_skill(&item);
     Ok(item)
 }
@@ -1371,21 +1357,20 @@ pub async fn skill_set_status_bulk(
     if !matches!(status.as_str(), "draft" | "published") {
         return Err("skill status must be draft or published".into());
     }
-    let mut updated = Vec::new();
-    for item in &items {
-        match apply_status(&item.source, &item.name, &status) {
-            Ok(skill) => updated.push(skill),
-            Err(error) => eprintln!(
-                "[skill] 批量设置状态跳过 {}:{}：{error}",
-                item.source, item.name
-            ),
+    apply_bulk(&items, |item| {
+        let skill = apply_status(&item.source, &item.name, &status)?;
+        if status != "published" {
+            return Ok(skill);
         }
-    }
-    if updated.is_empty() && !items.is_empty() {
-        return Err("没有成功更新任何 Skill".into());
-    }
-    let _ = refresh_skill_cache()?;
-    Ok(updated)
+        // 支持先批量勾选草稿的装备目标，再批量发布。
+        let report = deploy_published_skill(skill, target_root);
+        for result in report.deployments {
+            if let SkillDeployment::Failed { target, error } = result {
+                return Err(format!("{target}: {error}"));
+            }
+        }
+        Ok(report.item)
+    })
 }
 
 #[tauri::command]
@@ -1394,35 +1379,110 @@ pub async fn skill_set_assignment_bulk(
     target: String,
     equipped: bool,
 ) -> Result<Vec<SkillItem>, String> {
-    let _ = target_root(&target)?;
+    let root = target_root(&target)?;
+    apply_bulk(&items, |item| {
+        apply_assignment(&item.source, &item.name, &target, equipped, Some(&root))
+    })
+}
+
+fn apply_bulk(
+    items: &[SkillBulkRef],
+    apply: impl Fn(&SkillBulkRef) -> Result<SkillItem, String>,
+) -> Result<Vec<SkillItem>, String> {
     let mut updated = Vec::new();
-    for item in &items {
-        match apply_assignment(&item.source, &item.name, &target, equipped) {
+    let mut failures = Vec::new();
+    for item in items {
+        match apply(item) {
             Ok(skill) => updated.push(skill),
-            Err(error) => eprintln!(
-                "[skill] 批量装备跳过 {}:{}：{error}",
-                item.source, item.name
-            ),
+            Err(error) => failures.push(format!("{}:{}: {error}", item.source, item.name)),
         }
     }
-    if updated.is_empty() && !items.is_empty() {
-        return Err("没有成功更新任何 Skill".into());
+    refresh_skill_cache()?;
+    if !failures.is_empty() {
+        return Err(format!("{} 项未完成：{}", failures.len(), failures.join("；")));
     }
-    let _ = refresh_skill_cache()?;
     Ok(updated)
 }
 
-/// 一步完成「发布 + 设置装备目标」：把 Skill 置为 published，并整体替换其
-/// 装备目标列表（来自发布对话框的勾选）。传入的 Agent 会过滤去重。
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum SkillDeployment {
+    Synced { target: String, path: String },
+    Unchanged { target: String, path: String },
+    Failed { target: String, error: String },
+}
+
+#[derive(Serialize)]
+pub struct SkillPublishResult {
+    item: SkillItem,
+    deployments: Vec<SkillDeployment>,
+}
+
+/// 自动装备只处理这一份技能。不同内容的同名目录可能是用户的本地技能，
+/// 只有能核对为旧版快照时才自动升级，否则留给「已发布」页显式仲裁。
+fn sync_assigned_copy(item: &SkillItem, target: &str, root: &Path) -> Result<SkillDeployment, String> {
+    let source = Path::new(&item.path);
+    let dest = root.join(&item.name);
+    let file = dest.join("SKILL.md");
+    let path = file.display().to_string();
+    if dest.try_exists().map_err(|e| format!("{path}: {e}"))? {
+        let local_hash = dir_hash(&dest).map_err(|e| format!("{path}: {e}"))?;
+        if file.is_file() && local_hash == item.hash {
+            if target == "kimi" {
+                ensure_kimi_skill_plugin()?;
+            }
+            return Ok(SkillDeployment::Unchanged { target: target.into(), path });
+        }
+        let is_previous = std::fs::read_dir(version_root(source)).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_name().to_string_lossy().ends_with(&local_hash[..12])
+                    && dir_hash(&entry.path()).is_ok_and(|hash| hash == local_hash)
+            })
+        });
+        if !is_previous && std::fs::read_dir(&dest).map_err(|e| e.to_string())?.next().is_some() {
+            return Err(format!("{path} 已有不同内容，已保留。请在「已发布」中处理版本差异"));
+        }
+    }
+    let shared_dir = source.parent().ok_or("技能没有源目录")?;
+    deploy_shared_skill(target, shared_dir, &dest).map_err(|e| format!("{path}: {e}"))?;
+    if !file.is_file() || dir_hash(&dest).map_err(|e| format!("{path}: {e}"))? != item.hash {
+        return Err(format!("{path} 写入后校验失败"));
+    }
+    Ok(SkillDeployment::Synced { target: target.into(), path })
+}
+
+// 装备关系是期望状态。一个客户端不可用不应阻止其他目标，也不能被汇总成同步成功。
+fn deploy_published_skill(
+    item: SkillItem,
+    resolve: impl Fn(&str) -> Result<PathBuf, String>,
+) -> SkillPublishResult {
+    let deployments = item.assigned_agents.iter()
+        .filter(|agent| *agent != &item.source)
+        .map(|target| {
+            resolve(target)
+                .and_then(|root| sync_assigned_copy(&item, target, &root))
+                .unwrap_or_else(|error| SkillDeployment::Failed { target: target.clone(), error })
+        })
+        .collect();
+    SkillPublishResult { item, deployments }
+}
+
+/// 一步完成发布、设置装备目标和定向同步，不遍历或改写其他已发布技能。
 #[tauri::command]
 pub async fn skill_publish(
     source: String,
     name: String,
     assigned_agents: Vec<String>,
-) -> Result<SkillItem, String> {
+) -> Result<SkillPublishResult, String> {
     let path = managed_skill_path(&source, &name)?;
-    let item = parse_skill(&path, &source)?;
-    let mut manifest = read_manifest(&path, &item.hash);
+    let item = publish_at(&path, &source, assigned_agents)?;
+    cache_upsert_skill(&item);
+    Ok(deploy_published_skill(item, target_root))
+}
+
+fn publish_at(path: &Path, source: &str, assigned_agents: Vec<String>) -> Result<SkillItem, String> {
+    let item = parse_skill(path, source)?;
+    let mut manifest = read_manifest(path, &item.hash);
     manifest.status = "published".to_string();
     let mut targets: Vec<String> = assigned_agents
         .into_iter()
@@ -1432,9 +1492,11 @@ pub async fn skill_publish(
     targets.dedup();
     manifest.assigned_agents = targets;
     manifest.updated_at = chrono::Utc::now().to_rfc3339();
-    write_manifest(&path, &manifest)?;
-    let item = managed_skill_item(&source, &name)?;
-    cache_upsert_skill(&item);
+    write_manifest(path, &manifest)?;
+    let item = with_manifest(parse_skill(path, source)?, path);
+    if item.status != "published" || item.assigned_agents != manifest.assigned_agents {
+        return Err("发布期间技能或装备目标已变化，请刷新后重试".into());
+    }
     Ok(item)
 }
 
@@ -1573,24 +1635,26 @@ pub async fn skill_uninstall(source: String, name: String) -> Result<SkillUninst
 }
 
 fn build_preview(target: &str) -> Result<SkillSyncPreview, String> {
-    let destination_root = target_root(target)?;
+    preview_for(target, &target_root(target)?, shared_skills()?)
+}
+
+fn preview_for(
+    target: &str,
+    destination_root: &Path,
+    skills: Vec<SkillItem>,
+) -> Result<SkillSyncPreview, String> {
     let mut create = Vec::new();
     let mut update = Vec::new();
     let mut unchanged = Vec::new();
     let mut conflict = Vec::new();
     let mut missing = Vec::new();
     let mut seen: HashMap<String, String> = HashMap::new();
-    for skill in shared_skills()? {
-        // A target's own skills are already present; the registry is for
-        // sharing skills across harnesses, not copying a file onto itself.
-        if skill.source == target || skill.status != "published" {
-            continue;
-        }
-        let assigned = skill.assigned_agents.iter().any(|agent| agent == target);
-        if !assigned {
-            // 已发布但未装备到该 target：记为「缺失」，便于在部署状态里
-            // 核对出"本应部署却没装备"的 Skill，部署时一并补齐。
-            missing.push(skill);
+    for skill in skills {
+        // 未勾选不是缺失：即使用户点「一键部署」，也不能把它写到这个客户端。
+        if skill.source == target
+            || skill.status != "published"
+            || !skill.assigned_agents.iter().any(|agent| agent == target)
+        {
             continue;
         }
         if let Some(existing_source) = seen.insert(skill.name.clone(), skill.source.clone()) {
@@ -1600,8 +1664,10 @@ fn build_preview(target: &str) -> Result<SkillSyncPreview, String> {
             }
         }
         let dest = destination_root.join(&skill.name);
-        if !dest.join("SKILL.md").exists() {
+        if !dest.try_exists().map_err(|e| e.to_string())? {
             create.push(skill);
+        } else if !dest.join("SKILL.md").is_file() {
+            missing.push(skill);
         } else {
             // 目录级比较：附属脚本/资源变化也会体现为 update。
             let existing_hash = dir_hash(&dest)?;
@@ -1635,6 +1701,9 @@ fn write_safely(path: &Path, content: &[u8]) -> Result<(), String> {
     }
     std::fs::rename(&temp, path).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod origin_tests {

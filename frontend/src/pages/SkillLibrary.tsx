@@ -1,5 +1,6 @@
 import { EquipmentProfiles, EquipmentProfilesButton } from '../features/equipment/EquipmentProfiles'
 import { SOURCES, sourceColor, type SourceFilter } from '../features/skills/sources'
+import { deploymentSummary } from '../features/skills/deployment'
 import { PublishDialog } from '../features/skills/components/PublishDialog'
 import { DeployDialog } from '../features/skills/components/DeployDialog'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -47,6 +48,10 @@ const ORIGIN_LABEL_KEY: Record<SkillOrigin, string> = {
 
 const skillKey = (skill: SkillItem) => `${skill.source}:${skill.name}`
 
+// 扫描会跳过已部署的相同副本；它们仍属于原始来源（例如 plaza），不会多出 claude 条目。
+const matchesClient = (skill: SkillItem, client: string) =>
+  skill.source === client || (skill.status === 'published' && skill.assigned_agents.includes(client))
+
 export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPublished, autoOpenSync, onSyncOpened }: {
   active?: boolean
   onOpenPublished?: () => void
@@ -56,7 +61,7 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
   const { t } = useTranslation()
   const { confirm, confirmDialog } = useConfirmDialog()
   const [equipmentOpen, setEquipmentOpen] = useState(false)
- const { skills, skillCacheReady, loadSkills, scanSkills, readSkill, applySkillSync, setSkillStatus, setSkillStatusBulk, setSkillAssignment, setSkillAssignmentBulk, publishSkill, rollbackSkillLatest, deleteSkill } = useSkillFields('skills', 'skillCacheReady', 'loadSkills', 'scanSkills', 'readSkill', 'applySkillSync', 'setSkillStatus', 'setSkillStatusBulk', 'setSkillAssignment', 'setSkillAssignmentBulk', 'publishSkill', 'rollbackSkillLatest', 'deleteSkill')
+  const { skills, skillCacheReady, loadSkills, scanSkills, readSkill, setSkillStatus, setSkillStatusBulk, setSkillAssignment, setSkillAssignmentBulk, publishSkill, rollbackSkillLatest, deleteSkill } = useSkillFields('skills', 'skillCacheReady', 'loadSkills', 'scanSkills', 'readSkill', 'setSkillStatus', 'setSkillStatusBulk', 'setSkillAssignment', 'setSkillAssignmentBulk', 'publishSkill', 'rollbackSkillLatest', 'deleteSkill')
   const [filter, setFilter] = useState<SourceFilter>('all')
   const [originFilter, setOriginFilter] = useState<OriginFilter>('all')
   const [query, setQuery] = useState('')
@@ -122,32 +127,24 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
     return parts.at(-1) === 'skill.md' ? (parts.at(-2) ?? text) : (parts.at(-1) ?? text)
   }, [query])
 
- const visibleSkills = useMemo(() => skills.filter((skill) => {
-   const filterMatches = filter === 'all'
-     ? true
-     : filter === 'published'
-       ? skill.status === 'published'
-       : skill.source === filter
-   const originMatches = originFilter === 'all' || originOf(skill) === originFilter
-   return filterMatches && originMatches && (!searchTerm || `${skill.name} ${skill.description} ${skill.source}`.toLowerCase().includes(searchTerm))
- }).sort((a, b) => {
-   // 分组排序：本地/市场在前，插件与内置在后；同组内按名称排序。
-   const byOrigin = ORIGIN_ORDER[originOf(a)] - ORIGIN_ORDER[originOf(b)]
-   return byOrigin !== 0 ? byOrigin : a.name.localeCompare(b.name)
- }), [skills, filter, originFilter, searchTerm])
+  // 先按性质和搜索收窄；客户端筛选和计数共用同一份结果。
+  const facetedSkills = useMemo(() => skills.filter((skill) => {
+    const originMatches = originFilter === 'all' || originOf(skill) === originFilter
+    return originMatches && (!searchTerm || `${skill.name} ${skill.description} ${skill.source}`.toLowerCase().includes(searchTerm))
+  }), [skills, originFilter, searchTerm])
 
- // 筛选胶囊的「分面计数」：只应用其他维度（性质 + 搜索），排除胶囊自身维度，
- // 这样切换性质下拉时「全部 / 已发布 / 各 Agent」的数字会同步收窄。
- const facetedSkills = useMemo(() => skills.filter((skill) => {
-   const originMatches = originFilter === 'all' || originOf(skill) === originFilter
-   return originMatches && (!searchTerm || `${skill.name} ${skill.description} ${skill.source}`.toLowerCase().includes(searchTerm))
- }), [skills, originFilter, searchTerm])
+  const visibleSkills = useMemo(() => facetedSkills.filter((skill) => {
+    if (filter === 'all') return true
+    if (filter === 'published') return skill.status === 'published'
+    return matchesClient(skill, filter)
+  }).sort((a, b) => {
+    const byOrigin = ORIGIN_ORDER[originOf(a)] - ORIGIN_ORDER[originOf(b)]
+    return byOrigin !== 0 ? byOrigin : a.name.localeCompare(b.name)
+  }), [facetedSkills, filter])
 
-  const countsBySource = useMemo(() => {
-    const map: Record<string, number> = {}
-    for (const s of facetedSkills) map[s.source] = (map[s.source] || 0) + 1
-    return map
-  }, [facetedSkills])
+  const countsByClient = useMemo(() => Object.fromEntries(SOURCES.map(({ id }) =>
+    [id, facetedSkills.filter((skill) => matchesClient(skill, id)).length],
+  )), [facetedSkills])
 
   // 当前筛选结果是否全部被勾选（用于「全选」复选框的受控状态）。
   const allVisibleChecked = visibleSkills.length > 0 && visibleSkills.every((s) => selectedIds.has(`${s.source}:${s.name}`))
@@ -251,6 +248,7 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
       await refreshSelectedFrom(updated)
     } catch (error) {
       setNotice(t('skills.bulkUpdateFailed', { error: String(error) }))
+      if (selected) await reloadSelected(selected.item.source, selected.item.name).catch(() => setSelected(null))
     } finally {
       setLoading(false)
     }
@@ -267,6 +265,7 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
       await refreshSelectedFrom(updated)
     } catch (error) {
       setNotice(t('skills.bulkAssignFailed', { error: String(error) }))
+      if (selected) await reloadSelected(selected.item.source, selected.item.name).catch(() => setSelected(null))
     } finally {
       setLoading(false)
     }
@@ -282,33 +281,17 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
     if (!selected) return
     setLoading(true)
     try {
-      await publishSkill(selected.item.source, selected.item.name, [...publishTargets])
-      await reloadSelected(selected.item.source, selected.item.name)
-      // 发布即推送：直接同步到所有已装备的 Agent（新增 + 覆盖更新），不再要求
-      // 用户手动走「预览差异 → 确认同步」。
-      const synced = await syncToAgents([...publishTargets].filter(a => a !== selected.item.source))
-      setNotice(synced || t('skills.publishNoSync'))
+      const { item, deployments } = await publishSkill(selected.item.source, selected.item.name, [...publishTargets])
+      if (selected.item.hash === item.hash) setSelected({ ...selected, item })
+      else await reloadSelected(item.source, item.name)
+      const summary = deploymentSummary(deployments, t)
+      setNotice(summary ? t('skills.syncDoneSummary', { summary }) : t('skills.publishNoSync'))
       setPublishOpen(false)
     } catch (error) {
       setNotice(t('skills.publishFailed', { error: String(error) }))
     } finally {
       setLoading(false)
     }
-  }
-
-  /** 把共享库当前已发布内容直接同步到一组 Agent，返回汇总文案。 */
-  async function syncToAgents(agents: string[]) {
-    if (agents.length === 0) return ''
-    const parts: string[] = []
-    for (const agent of agents) {
-      try {
-        const result = await applySkillSync(agent, true)
-        parts.push(t('skills.syncAgentSummary', { agent, created: result.create.length + result.missing.length, updated: result.update.length + result.conflict.length }))
-      } catch (error) {
-        parts.push(t('skills.syncAgentFailed', { agent, error: String(error) }))
-      }
-    }
-    return t('skills.syncDoneSummary', { summary: parts.join('；') })
   }
 
   async function copyHash(hash: string) {
@@ -505,7 +488,7 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
             <FilterPill key={s.id} active={filter === s.id} onClick={() => setFilter(s.id)}>
               <span className={`mr-1 inline-block h-1.5 w-1.5 rounded-full ${s.color}`} />
               {s.label}
-              <span className="ml-1 font-mono opacity-70">{countsBySource[s.id] ?? 0}</span>
+              <span className="ml-1 font-mono opacity-70">{countsByClient[s.id] ?? 0}</span>
             </FilterPill>
           ))}
         </div>
@@ -780,7 +763,7 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
       {notice && (
         <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2" role="status">
           <div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs text-gray-700 shadow-lg dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200">
-            <span className="min-w-0 flex-1">{notice}</span>
+            <span className="max-h-[50vh] min-w-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">{notice}</span>
             <button onClick={() => setNotice(null)} aria-label={t('skills.closeNoticeAria')} className="shrink-0 rounded-md p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-300">
               <X size={13} />
             </button>
