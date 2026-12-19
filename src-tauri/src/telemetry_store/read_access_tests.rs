@@ -15,6 +15,20 @@ fn disk_store() -> (tempfile::TempDir, TelemetryStore) {
 }
 
 #[test]
+fn dream_count_reader_does_not_occupy_an_interactive_slot_or_trigger_yield() {
+    let (_directory, store) = disk_store();
+    store.with_dream_count_connection(|reader| {
+        assert!(reader.is_readonly(rusqlite::DatabaseName::Main).unwrap());
+        assert!(!store.is_foreground_busy());
+        assert!(store.read_connections.readers.iter().all(|r| r.try_lock().is_ok()));
+        Ok(())
+    }).unwrap();
+    assert!(store.read_connections.dream_count.lock().unwrap().is_some());
+    store.invalidate_read_connections().unwrap();
+    assert!(store.read_connections.dream_count.lock().unwrap().is_none());
+}
+
+#[test]
 fn ordinary_reads_do_not_need_the_main_writer_mutex() {
     let (_directory, store) = disk_store();
     let writer = store.conn.lock().unwrap();

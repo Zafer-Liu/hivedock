@@ -23,37 +23,46 @@ pub fn mark_catalog_synced(store: &TelemetryStore) {
 }
 
 #[cfg(test)]
-mod real_data_tests {
-    use crate::provider_catalog::{apply_model_catalog_impl, fetch_models_dev};
+mod tests {
+    use super::TelemetryStore;
+    use crate::provider_catalog::{apply_model_catalog_impl, ModelPrice};
 
-    /// 真实库上验证：目录同步 → 成本回填 → 供应商聚合。
-    /// cargo test --lib real_pricing_pipeline -- --ignored --nocapture
     #[test]
-    #[ignore]
-    fn real_pricing_pipeline() {
-        use crate::telemetry_store::TelemetryStore;
-        let store = TelemetryStore::new().expect("store");
+    fn pricing_pipeline_backfills_once_and_aggregates_cached_usage() {
+        let store = TelemetryStore::in_memory();
+        let catalog = vec![("fixture-provider".into(), "fixture-model".into(), Some(ModelPrice {
+            input_per_mtok: 2.0,
+            output_per_mtok: 8.0,
+            cache_read_per_mtok: Some(1.0),
+            cache_write_per_mtok: None,
+        }))];
         {
             let conn = store.conn.lock().unwrap();
-            let _ = conn.execute_batch("PRAGMA busy_timeout=30000;");
-            let started = std::time::Instant::now();
-            match fetch_models_dev().and_then(|rows| apply_model_catalog_impl(&conn, &rows)) {
-                Ok((added, _)) => println!("catalog sync added/updated={added} elapsed={:?}", started.elapsed()),
-                Err(error) => println!("catalog sync failed (offline ok): {error}"),
-            }
+            // Usage arrives before the catalog. Both rows start unpriced.
+            conn.execute_batch(
+                "INSERT INTO usage_records (record_id, source, session_id, occurred_at, model,
+                    record_kind, input_tokens, output_tokens, cached_tokens, origin) VALUES
+                 ('a','codex','s1','2026-01-01T01:00:00Z','fixture-model','response',1000000,125000,250000,'test'),
+                 ('b','codex','s2','2026-01-01T02:00:00Z','fixture-model','response',500000,250000,0,'test');"
+            ).unwrap();
+            assert_eq!(apply_model_catalog_impl(&conn, &catalog).unwrap().0, 1);
         }
-        let started = std::time::Instant::now();
-        let processed = store.recalculate_costs(false).expect("recalc");
-        println!("recalc processed={processed} elapsed={:?}", started.elapsed());
-        let summary = store.provider_usage_summary(None, None).expect("summary");
-        println!("summary groups={}", summary.len());
-        for row in summary.iter().take(12) {
-            println!(
-                "  {:?} {:?} in={} out={} cache={} cost={:.4} src={:?} n={}",
-                row.provider_id, row.model, row.input_tokens, row.output_tokens,
-                row.cached_tokens, row.cost_usd, row.pricing_source, row.record_count
-            );
-        }
-        assert!(processed > 0, "回填应处理至少一行");
+
+        assert_eq!(store.recalculate_costs(false).unwrap(), 2);
+        let check_summary = || {
+            let summary = store.provider_usage_summary(None, None).unwrap();
+            assert_eq!(summary.len(), 1);
+            let row = &summary[0];
+            assert_eq!(row.provider_id.as_deref(), Some("fixture-provider"));
+            assert_eq!(row.model.as_deref(), Some("fixture-model"));
+            assert_eq!(row.pricing_source.as_deref(), Some("models_dev"));
+            assert_eq!(row.record_count, 2);
+            assert_eq!((row.input_tokens, row.output_tokens, row.cached_tokens), (1_500_000, 375_000, 250_000));
+            // Codex includes cache reads in input: 1.25 × 2 + 0.375 × 8 + 0.25 × 1.
+            assert!((row.cost_usd - 5.75).abs() < 1e-9, "unexpected cost: {}", row.cost_usd);
+        };
+        check_summary();
+        assert_eq!(store.recalculate_costs(false).unwrap(), 0);
+        check_summary();
     }
 }

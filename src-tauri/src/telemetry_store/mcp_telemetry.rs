@@ -66,89 +66,85 @@ impl TelemetryStore {
     }
 
     pub fn mcp_access_logs(&self, limit: u32) -> Result<Vec<McpAccessLog>, String> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "telemetry store lock poisoned".to_string())?;
-        let mut statement = conn
-            .prepare(
-                "SELECT ledger.id, ledger.occurred_at, COALESCE(ledger.client_name, ledger.session_id, ''),
-                        ledger.tool_name, COALESCE(access.summary, ledger.error_reason, ledger.status),
-                        access.detail, ledger.status = 'success', ledger.access_log_id
-                 FROM activity_ledger ledger
-                 LEFT JOIN mcp_access_logs access ON access.id = ledger.access_log_id
-                 WHERE ledger.domain = 'hook' AND access.id IS NOT NULL
-                    OR (ledger.domain = 'mcp'
-                        AND ledger.server_name = 'agent-manager-memory'
-                        AND ledger.event_kind = 'mcp_tool_call')
-                 ORDER BY ledger.id DESC LIMIT ?1",
-            )
-            .map_err(|e| e.to_string())?;
-        let raw_rows: Vec<(McpAccessLog, Option<i64>)> = statement
-            .query_map([limit.min(100)], |row| {
-                Ok((
-                    McpAccessLog {
-                        id: row.get(0)?,
-                        occurred_at: row.get(1)?,
-                        client_name: row.get(2)?,
-                        tool_name: row.get(3)?,
-                        summary: row.get(4)?,
-                        detail: row.get(5)?,
-                        success: row.get::<_, i64>(6)? != 0,
-                    },
-                    row.get::<_, Option<i64>>(7)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        let archive_table_exists: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_archive_refs')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(false);
-        let mut logs = Vec::with_capacity(raw_rows.len());
-        for (mut log, access_log_id) in raw_rows {
-            if log.detail.is_none() && archive_table_exists {
-                if let Some(access_id) = access_log_id {
-                    log.detail = history_archive::resolve_hot_or_archived(
-                        &conn,
-                        "mcp_access_logs",
-                        &access_id.to_string(),
-                        "detail",
-                        None,
-                    )?;
+        self.with_read_connection(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT ledger.id, ledger.occurred_at, COALESCE(ledger.client_name, ledger.session_id, ''),
+                            ledger.tool_name, COALESCE(access.summary, ledger.error_reason, ledger.status),
+                            access.detail, ledger.status = 'success', ledger.access_log_id
+                     FROM activity_ledger ledger
+                     LEFT JOIN mcp_access_logs access ON access.id = ledger.access_log_id
+                     WHERE ledger.domain = 'hook' AND access.id IS NOT NULL
+                        OR (ledger.domain = 'mcp'
+                            AND ledger.server_name = 'agent-manager-memory'
+                            AND ledger.event_kind = 'mcp_tool_call')
+                     ORDER BY ledger.id DESC LIMIT ?1",
+                )
+                .map_err(|e| e.to_string())?;
+            let raw_rows: Vec<(McpAccessLog, Option<i64>)> = statement
+                .query_map([limit.min(100)], |row| {
+                    Ok((
+                        McpAccessLog {
+                            id: row.get(0)?,
+                            occurred_at: row.get(1)?,
+                            client_name: row.get(2)?,
+                            tool_name: row.get(3)?,
+                            summary: row.get(4)?,
+                            detail: row.get(5)?,
+                            success: row.get::<_, i64>(6)? != 0,
+                        },
+                        row.get::<_, Option<i64>>(7)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            let archive_table_exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_archive_refs')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap_or(false);
+            let mut logs = Vec::with_capacity(raw_rows.len());
+            for (mut log, access_log_id) in raw_rows {
+                if log.detail.is_none() && archive_table_exists {
+                    if let Some(access_id) = access_log_id {
+                        log.detail = history_archive::resolve_hot_or_archived(
+                            conn,
+                            "mcp_access_logs",
+                            &access_id.to_string(),
+                            "detail",
+                            None,
+                        )?;
+                    }
                 }
+                logs.push(log);
             }
-            logs.push(log);
-        }
-        Ok(logs)
+            Ok(logs)
+        })
     }
 
     /// Return the newest shared-memory MCP handshake and tool-call evidence per
     /// client. This deliberately reports historical activity, not live status.
     pub fn mcp_access_activity(&self) -> Result<Vec<MemoryMcpActivity>, String> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "telemetry store lock poisoned".to_string())?;
-        let mut statement = conn.prepare(
-            "SELECT client_name,
-                    MAX(CASE WHEN event_kind = 'mcp_initialize' THEN occurred_at END),
-                    MAX(CASE WHEN event_kind = 'mcp_tool_call' THEN occurred_at END)
-             FROM activity_ledger
-             WHERE domain = 'mcp' AND origin = 'memory_mcp'
-               AND status = 'success' AND client_name IS NOT NULL
-             GROUP BY client_name"
-        ).map_err(|e| e.to_string())?;
-        let rows = statement.query_map([], |row| Ok(MemoryMcpActivity {
-            client_name: row.get(0)?,
-            last_initialize_at: row.get(1)?,
-            last_tool_call_at: row.get(2)?,
-        })).map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        self.with_read_connection(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT client_name,
+                        MAX(CASE WHEN event_kind = 'mcp_initialize' THEN occurred_at END),
+                        MAX(CASE WHEN event_kind = 'mcp_tool_call' THEN occurred_at END)
+                 FROM activity_ledger
+                 WHERE domain = 'mcp' AND origin = 'memory_mcp'
+                   AND status = 'success' AND client_name IS NOT NULL
+                 GROUP BY client_name"
+            ).map_err(|e| e.to_string())?;
+            let rows = statement.query_map([], |row| Ok(MemoryMcpActivity {
+                client_name: row.get(0)?,
+                last_initialize_at: row.get(1)?,
+                last_tool_call_at: row.get(2)?,
+            })).map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        })
     }
 
     /// Record a relay request without persisting the request key, arguments or payload.
@@ -634,42 +630,40 @@ impl TelemetryStore {
         let days = days.clamp(1, 90);
         let cutoff = (chrono::Utc::now() - chrono::Duration::days(days as i64))
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "telemetry store lock poisoned".to_string())?;
-        let mut statement = conn
-            .prepare(
-                "SELECT client_name,
-                         SUM(CASE WHEN event_kind = 'hook_session_injection' THEN 1 ELSE 0 END),
-                         SUM(CASE WHEN event_kind = 'hook_prompt_injection' THEN 1 ELSE 0 END),
-                         SUM(CASE WHEN event_kind = 'hook_skip' THEN 1 ELSE 0 END),
-                         SUM(payload_chars)
-                  FROM activity_ledger
-                  WHERE domain = 'hook' AND occurred_at >= ?1 AND status = 'success'
-                 GROUP BY client_name
-                  ORDER BY SUM(payload_chars) DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = statement
-            .query_map([&cutoff], |row| {
-                Ok(MemoryInjectionStats {
-                    client_name: row.get(0)?,
-                    session_injections: row
-                        .get::<_, Option<i64>>(1)?
-                        .unwrap_or_default()
-                        .max(0) as u64,
-                    prompt_injections: row
-                        .get::<_, Option<i64>>(2)?
-                        .unwrap_or_default()
-                        .max(0) as u64,
-                    prompt_skips: row.get::<_, Option<i64>>(3)?.unwrap_or_default().max(0) as u64,
-                    injected_chars: row.get::<_, Option<i64>>(4)?.unwrap_or_default().max(0) as u64,
+        self.with_read_connection(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT client_name,
+                             SUM(CASE WHEN event_kind = 'hook_session_injection' THEN 1 ELSE 0 END),
+                             SUM(CASE WHEN event_kind = 'hook_prompt_injection' THEN 1 ELSE 0 END),
+                             SUM(CASE WHEN event_kind = 'hook_skip' THEN 1 ELSE 0 END),
+                             SUM(payload_chars)
+                      FROM activity_ledger
+                      WHERE domain = 'hook' AND occurred_at >= ?1 AND status = 'success'
+                     GROUP BY client_name
+                      ORDER BY SUM(payload_chars) DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = statement
+                .query_map([&cutoff], |row| {
+                    Ok(MemoryInjectionStats {
+                        client_name: row.get(0)?,
+                        session_injections: row
+                            .get::<_, Option<i64>>(1)?
+                            .unwrap_or_default()
+                            .max(0) as u64,
+                        prompt_injections: row
+                            .get::<_, Option<i64>>(2)?
+                            .unwrap_or_default()
+                            .max(0) as u64,
+                        prompt_skips: row.get::<_, Option<i64>>(3)?.unwrap_or_default().max(0) as u64,
+                        injected_chars: row.get::<_, Option<i64>>(4)?.unwrap_or_default().max(0) as u64,
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
+        })
     }
 
     pub fn refresh_mcp_calls(&self) -> Result<McpCallRefresh, String> {

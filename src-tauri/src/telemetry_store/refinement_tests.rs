@@ -23,7 +23,12 @@ fn tag(store: &TelemetryStore, memory_id: &str, domains: &[&str]) {
 }
 
 fn plan(store: &TelemetryStore, ids: &[&str], kind: &str) -> (String, String) {
+    plan_in(store, ids, kind, false)
+}
+
+fn plan_in(store: &TelemetryStore, ids: &[&str], kind: &str, dreaming: bool) -> (String, String) {
     let mut run = store.refinement_prepare(None, false).unwrap();
+    run.dreaming = dreaming;
     let originals: Vec<_> = ids.iter().map(|id| run.inventory.iter().find(|memory| memory.view.id == *id).unwrap().view.clone()).collect();
     let action_id = uuid::Uuid::new_v4().to_string();
     run.view.actions.push(RefinementAction {
@@ -42,6 +47,540 @@ fn apply(store: &TelemetryStore, run_id: &str, action_id: &str) -> StoredRun {
 
 fn delete_group(store: &TelemetryStore, run: &str, action: &str, status: &str) -> Result<StoredRun, String> {
     store.refinement_delete(run, vec![RefinementDeleteSelection { action_id: action.into(), expected_status: status.into() }])
+}
+
+#[test]
+fn dream_rejection_is_order_independent_versioned_and_resettable() {
+    let store = TelemetryStore::in_memory();
+    for id in ["a", "b"] { insert(&store, id, "Same project fact"); }
+    let (id, action) = plan_in(&store, &["a", "b"], "merge", true);
+    let (ordinary, once) = plan_in(&store, &["a", "b"], "merge", true);
+    store.dream_skip(&ordinary, vec![once]).unwrap();
+    let skipped = store.dream_reject(&id, action.clone()).unwrap();
+    assert!(store.dream_decision_ids(&ordinary).unwrap().0.is_empty());
+    assert_eq!(store.dream_decision_ids(&id).unwrap().0, vec![action]);
+    assert_eq!(store.dream_rejection_count().unwrap(), 1);
+    let mut proposed = skipped.view.actions[0].clone();
+    proposed.id = "new".into();
+    proposed.status = "pending".into();
+    proposed.content = "Different proposed wording".into();
+    proposed.originals.reverse();
+    proposed.originals[0].source_excerpt = Some("Different excerpt".into());
+    let mut next = store.dream_prepare().unwrap();
+    store.refinement_save(&next).unwrap();
+    next.view.actions.push(proposed.clone());
+    store.refinement_publish(&mut next, &[]).unwrap();
+    assert!(next.view.actions.is_empty());
+    let mut manual = store.refinement_prepare(None, false).unwrap();
+    store.refinement_save(&manual).unwrap();
+    manual.view.actions.push(proposed.clone());
+    store.refinement_publish(&mut manual, &[]).unwrap();
+    assert_eq!(manual.view.actions.len(), 1);
+    tag(&store, "b", &["changed"]);
+    let mut changed = store.dream_prepare().unwrap();
+    store.refinement_save(&changed).unwrap();
+    proposed.originals[0].domains = vec!["changed".into()];
+    changed.view.actions.push(proposed);
+    store.refinement_publish(&mut changed, &[]).unwrap();
+    assert_eq!(changed.view.actions.len(), 1);
+    assert!(store.dream_reset_feedback(0).is_err());
+    assert_eq!(store.dream_reset_feedback(1).unwrap(), 1);
+    assert_eq!(store.dream_rejection_count().unwrap(), 0);
+}
+
+#[test]
+fn dream_supersession_requires_newest_instant_and_undo_removes_links() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "old", "Preview server :1420");
+    insert(&store, "new", "Preview server :1421");
+    store.conn.lock().unwrap().execute("UPDATE local_memory_items SET event_time='2026-01-01T09:00:00+08:00' WHERE id='new'", []).unwrap();
+    let (id, action) = plan_in(&store, &["old", "new"], "conflict", true);
+    let choose = |basis: &str| RefinementSelection { action_id: action.clone(), content: Some("Preview server :1421".into()),
+        domain_ids: None, conflict_source_id: Some(basis.into()) };
+    assert!(store.dream_confirm_replacement(&id, choose("old")).is_err());
+    assert!(store.tombstoned_l1_ids().unwrap().is_empty());
+    store.dream_confirm_replacement(&id, choose("new")).unwrap();
+    assert_eq!(store.dream_decision_ids(&id).unwrap().1, vec![action.clone()]);
+    store.dream_undo_decision(&id, &action).unwrap();
+    assert!(store.dream_decision_ids(&id).unwrap().1.is_empty());
+}
+
+#[test]
+fn dream_checkpoints_do_not_hide_manual_targets_and_count_uses_live_version() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "a", "A complete standalone project fact");
+    insert(&store, "pinned", "Protected from any automatic change");
+    let _ = store.set_memory_pinned("pinned", true).unwrap();
+    let run = store.dream_prepare().unwrap();
+    assert_eq!(run.view.total, 1);
+    assert_eq!(store.dream_unreviewed_l1_count().unwrap(), run.view.total);
+    let a = &run.inventory[*run.targets.iter().next().unwrap()];
+    let item = (a.view.id.clone(), a.signature.clone(), None);
+    store.dream_mark_clean_reviewed(&[item.clone()], &run.review_version).unwrap();
+    assert_eq!(store.dream_prepare().unwrap().view.total, 0);
+    assert_eq!(store.dream_unreviewed_l1_count().unwrap(), 0);
+    assert_eq!(store.refinement_prepare(None, true).unwrap().view.total, 1);
+
+    store.app_setting_set("memory_semantic_embedding", &json!({"model": "changed"})).unwrap();
+    let changed = store.dream_prepare().unwrap();
+    assert_eq!(changed.view.total, 1);
+    assert_eq!(store.dream_unreviewed_l1_count().unwrap(), 1);
+    store.dream_mark_clean_reviewed(&[(item.0, item.1, Some(0))], &changed.review_version).unwrap();
+    assert_eq!(store.dream_unreviewed_l1_count().unwrap(), 1, "expired checkpoints do not block the scheduler");
+}
+
+fn admit_automatic(store: &TelemetryStore, id: &str) {
+    use crate::memory_dreaming::{new_dream_record, DreamingConfig, DREAMING_CONFIG_KEY};
+    let cfg = DreamingConfig { mode: "full_auto".into(), ..Default::default() };
+    store.app_setting_set(DREAMING_CONFIG_KEY, &cfg).unwrap();
+    let mut job = new_dream_record(id.into(), cfg.mode);
+    job.refinement_run_id = Some(id.into());
+    store.dream_job_start(&job).unwrap();
+    store.dream_admit_slice(id, true).unwrap();
+}
+
+fn autonomous_conflict(store: &TelemetryStore) -> (String, String) {
+    insert(store, "old", "Project uses port 8080");
+    insert(store, "new", "Project switched to port 9090 instead of 8080");
+    store.conn.lock().unwrap().execute("UPDATE local_memory_items SET event_time='2026-02-01T00:00:00Z' WHERE id='new'", []).unwrap();
+    for id in ["old", "new"] { tag(store, id, &["work"]); }
+    let (id, action) = plan_in(store, &["old", "new"], "conflict", true);
+    admit_automatic(store, &id);
+    (id, action)
+}
+
+#[test]
+fn dream_auto_conflict_uses_exact_source_and_is_reversible() {
+    let store = TelemetryStore::in_memory();
+    let (id, action) = autonomous_conflict(&store);
+    let mut run = store.dream_work_load(&id).unwrap();
+    store.refinement_publish(&mut run, &[]).unwrap();
+    let diary = store.dream_run_get(&id).unwrap().unwrap();
+    assert_eq!((diary.pending_review_count, diary.conflicts_count), (0, 0));
+    assert!(store.dream_conflict_current(&id, &run.view.actions[0]).unwrap());
+    assert!(store.dream_skip(&id, vec![action.clone()]).is_err());
+    assert!(store.dream_apply_reviewed(&id, vec![RefinementSelection { action_id: action.clone(),
+        conflict_source_id: Some("old".into()), content: Some("manual".into()), domain_ids: None }]).is_err());
+    store.dream_auto_conflict(&id, action.clone(), Some("new".into())).unwrap();
+    store.dream_auto_conflict(&id, action, Some("new".into())).unwrap();
+    let applied = store.dream_work_progress(&id).unwrap();
+    assert_eq!(applied.changes.len(), 1);
+    assert!(applied.changes[0].automatic);
+    assert_eq!(applied.changes[0].purged_l0, 0);
+    assert_eq!(applied.view.actions[0].content, "Project switched to port 9090 instead of 8080");
+    assert_eq!(store.dream_health(None).unwrap().active_replacements, 1);
+    assert_eq!(store.dream_health(Some(&id)).unwrap().run.unwrap().decisions, 0);
+    let undone = store.refinement_undo_automatic(&id).unwrap();
+    assert_eq!(undone.view.actions[0].status, "reverted");
+    assert_eq!(store.local_l1_memory_snapshot().unwrap().len(), 2);
+    assert_eq!(store.dream_health(None).unwrap().active_replacements, 0);
+}
+
+#[test]
+fn dream_auto_conflict_requires_comparable_unambiguous_versions() {
+    use crate::memory_dreaming::replacement_basis;
+    let store = TelemetryStore::in_memory();
+    let (id, _) = autonomous_conflict(&store);
+    let mut action = store.dream_work_progress(&id).unwrap().view.actions.remove(0);
+    assert_eq!(replacement_basis(&action).unwrap().id, "new");
+    action.originals.reverse();
+    assert_eq!(replacement_basis(&action).unwrap().id, "new");
+    let mut changed = action.clone();
+    changed.originals[1].event_time = Some("2026-02-01T08:00:00+08:00".into());
+    assert!(replacement_basis(&changed).is_none());
+    changed.originals[1].event_time = None;
+    assert!(replacement_basis(&changed).is_none());
+    let mut changed = action.clone();
+    changed.originals[1].domains = vec!["other-project".into()];
+    assert!(replacement_basis(&changed).is_none());
+    action.originals[0].durability = "long_term".into();
+    assert!(replacement_basis(&action).is_none());
+}
+
+#[test]
+fn dream_auto_keeps_unconfirmed_versions_without_a_manual_skip() {
+    for verdict in [None, Some("old".to_string()), Some("unknown".to_string())] {
+        let store = TelemetryStore::in_memory();
+        let (id, action) = autonomous_conflict(&store);
+        store.dream_auto_conflict(&id, action, verdict).unwrap();
+        let work = store.dream_work_progress(&id).unwrap();
+        assert_eq!(work.view.actions[0].status, "kept");
+        assert!(work.changes.is_empty());
+        assert!(store.tombstoned_l1_ids().unwrap().is_empty());
+        let report = store.dream_health(Some(&id)).unwrap();
+        assert_eq!(report.pending_actions, 0);
+        assert_eq!(report.run.unwrap().decisions, 0);
+        assert_eq!(store.dream_rejection_count().unwrap(), 0);
+    }
+}
+
+#[test]
+fn dream_auto_conflict_never_overrides_another_review_or_late_pin() {
+    for pin in [false, true] {
+        let store = TelemetryStore::in_memory();
+        let (id, action) = autonomous_conflict(&store);
+        let original = store.dream_work_progress(&id).unwrap().view.actions.remove(0);
+        assert!(store.dream_conflict_current(&id, &original).unwrap());
+        if pin {
+            store.conn.lock().unwrap().execute("INSERT INTO memory_user_state_peer(device,memory_id,pinned,pinned_updated_at)
+                VALUES('peer','old',1,'2026-02-03T00:00:00Z')", []).unwrap();
+        } else {
+            plan_in(&store, &["old", "new"], "conflict", false);
+        }
+        assert!(!store.dream_conflict_current(&id, &original).unwrap());
+        store.dream_auto_conflict(&id, action, Some("new".into())).unwrap();
+        assert!(store.dream_work_progress(&id).unwrap().changes.is_empty());
+        assert_eq!(store.local_l1_memory_snapshot().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn dream_auto_closes_unapplied_actions_only_when_the_run_ends() {
+    for abandon in [true, false] {
+        let store = TelemetryStore::in_memory();
+        let (id, _) = autonomous_conflict(&store);
+        let mut record = store.dream_job_pending().unwrap().unwrap();
+        record.status = "paused_daily".into();
+        store.dream_run_save(&record).unwrap();
+        assert_eq!(store.dream_work_progress(&id).unwrap().view.actions[0].status, "pending");
+        assert_eq!(store.dream_run_get(&id).unwrap().unwrap().pending_review_count, 0);
+        if abandon { assert!(store.dream_job_abandon(&id, "now").unwrap()); }
+        else { record.status = "completed".into(); store.dream_run_save(&record).unwrap(); }
+        let done = store.dream_run_get(&id).unwrap().unwrap();
+        assert_eq!((done.pending_review_count, done.conflicts_count, done.summary.auto_kept), (0, 0, 1));
+        assert_eq!(store.dream_work_progress(&id).unwrap().view.actions[0].status, "kept");
+        assert!(store.dream_job_pending().unwrap().is_none());
+        assert!(store.tombstoned_l1_ids().unwrap().is_empty());
+    }
+}
+
+fn mark_cold_session(store: &TelemetryStore, id: &str) {
+    let at = (chrono::Utc::now() - chrono::Duration::days(45)).to_rfc3339();
+    store.conn.lock().unwrap().execute("UPDATE local_memory_items SET durability='session', event_time=?2 WHERE id=?1",
+        params![id, at]).unwrap();
+}
+
+#[test]
+fn dream_peer_pin_between_plan_and_merge_prevents_retirement() {
+    let store = TelemetryStore::in_memory();
+    for id in ["a", "b"] { insert(&store, id, "Same fact"); }
+    let (id, action) = plan_in(&store, &["a", "b"], "merge", true);
+    admit_automatic(&store, &id);
+    store.conn.lock().unwrap().execute(
+        "INSERT INTO memory_user_state_peer(device,memory_id,pinned,pinned_updated_at)
+         VALUES('peer','b',1,'2026-01-01T09:00:00+08:00')", []).unwrap();
+    let result = store.refinement_apply_automatic(&id, vec![RefinementSelection {
+        action_id: action.clone(), content: None, domain_ids: None, conflict_source_id: None,
+    }], std::slice::from_ref(&action)).unwrap();
+    assert_eq!(result.decision.stale, vec![action]);
+    assert!(result.changes.is_empty());
+    assert!(store.tombstoned_l1_ids().unwrap().is_empty());
+    assert!(snapshot(&store.conn.lock().unwrap(), "b").unwrap().unwrap().protected);
+}
+
+#[test]
+fn dream_full_auto_purge_has_no_cached_excerpt_in_processed_history() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "old", "Old session summary");
+    mark_cold_session(&store, "old");
+    store.conn.lock().unwrap().execute_batch(
+        "INSERT INTO agent_events(event_key,source,session_id,event_type,occurred_at,payload_json,
+            conversation_state,conversation_message_count,conversation_text,l1_state)
+         VALUES('old','test','old','Stop','2026-01-01T00:00:00Z','{}','full',1,'private transcript','stored');"
+    ).unwrap();
+    let (id, action_id) = plan_in(&store, &["old"], "archive", true);
+    admit_automatic(&store, &id);
+    let mut view = store.dream_work_progress(&id).unwrap().view;
+    store.dream_display_excerpts(&mut view.actions).unwrap();
+    assert_eq!(view.actions[0].originals[0].source_excerpt.as_deref(), Some("private transcript"));
+    let (processed, count) = store.refinement_delete_automatic(&id, vec![RefinementDeleteSelection {
+        action_id, expected_status: "pending".into(),
+    }]).unwrap();
+    assert_eq!(count, 1);
+    let mut actions = processed.view.actions;
+    store.dream_display_excerpts(&mut actions).unwrap();
+    assert!(actions[0].originals[0].source_excerpt.is_none());
+    assert!(actions[0].evidence.is_empty());
+    let raw: String = store.conn.lock().unwrap().query_row("SELECT view_json || payload FROM memory_dream_work WHERE id=?1",
+        [&id], |row| row.get(0)).unwrap();
+    assert!(!raw.contains("private transcript"));
+}
+
+#[test]
+fn dream_delayed_confirmation_does_not_claim_an_automatic_write() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "a", "Original");
+    let (id, action) = plan_in(&store, &["a"], "rewrite", true);
+    admit_automatic(&store, &id);
+    let choose = |content| vec![RefinementSelection { action_id: action.clone(), content,
+        domain_ids: None, conflict_source_id: None }];
+    let first = store.refinement_apply_automatic(&id, choose(None), &[]).unwrap();
+    assert_eq!(first.decision.changed, vec![action.clone()]);
+    let late = store.dream_apply_reviewed(&id, choose(Some("Unsaved draft".into()))).unwrap();
+    assert_eq!(late.decision.already_processed, vec![action.clone()]);
+    assert!(late.decision.changed.is_empty());
+    assert_eq!(late.changes.len(), 1);
+    assert!(late.changes[0].automatic);
+    assert_ne!(late.view.actions[0].content, "Unsaved draft");
+    assert!(store.dream_work_progress(&id).unwrap().decision.changed.is_empty());
+}
+
+#[test]
+fn dream_policy_downgrade_prevents_a_stale_automatic_writer() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "a", "Protected by policy");
+    let (id, action) = plan_in(&store, &["a"], "rewrite", true);
+    admit_automatic(&store, &id);
+    store.app_setting_set(crate::memory_dreaming::DREAMING_CONFIG_KEY, &json!({"mode":"review_only"})).unwrap();
+    assert!(store.refinement_apply_automatic(&id, vec![RefinementSelection {
+        action_id: action, content: None, domain_ids: None, conflict_source_id: None,
+    }], &[]).is_err());
+    assert!(store.tombstoned_l1_ids().unwrap().is_empty());
+}
+
+#[test]
+fn dream_rechecks_cold_eligibility_after_a_recall_without_content_change() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "cold", "An old session");
+    mark_cold_session(&store, "cold");
+    let (id, action_id) = plan_in(&store, &["cold"], "archive", true);
+    store.record_memory_recall(&["cold".to_string()]).unwrap();
+    admit_automatic(&store, &id);
+    let applied = store.refinement_apply_automatic(&id, vec![RefinementSelection {
+        action_id: action_id.clone(), content: None, domain_ids: None, conflict_source_id: None,
+    }], &[]).unwrap();
+    assert!(applied.changes.is_empty());
+    let (deleted, purged) = store.refinement_delete_automatic(&id, vec![RefinementDeleteSelection {
+        action_id, expected_status: "pending".into(),
+    }]).unwrap();
+    assert_eq!(purged, 0);
+    assert_eq!(deleted.view.actions[0].status, "pending");
+    assert!(store.tombstoned_l1_ids().unwrap().is_empty());
+}
+
+#[test]
+fn dream_conflicts_protect_sources_across_runs_and_release_after_skip() {
+    for previous_is_dream in [true, false] {
+        let store = TelemetryStore::in_memory();
+        for id in ["a", "b", "c"] { insert(&store, id, id); }
+        let (old_id, conflict) = plan_in(&store, &["a", "b"], "conflict", previous_is_dream);
+        let (new_id, merge) = plan_in(&store, &["a", "c"], "merge", true);
+        admit_automatic(&store, &new_id);
+        let attempt = || store.refinement_apply_automatic(&new_id, vec![RefinementSelection {
+            action_id: merge.clone(), content: None, domain_ids: None, conflict_source_id: None,
+        }], &[]).unwrap();
+        assert!(attempt().changes.is_empty());
+        if previous_is_dream { store.dream_skip(&old_id, vec![conflict]).unwrap(); }
+        else { store.refinement_skip(&old_id, vec![conflict]).unwrap(); }
+        assert_eq!(attempt().changes.len(), 1);
+    }
+}
+
+#[test]
+fn dream_counts_survive_stale_diary_saves_and_matching_history_is_released() {
+    let store = TelemetryStore::in_memory();
+    for id in ["a", "b", "unrelated"] { insert(&store, id, id); }
+    let (work_id, action_id) = plan_in(&store, &["a", "b"], "conflict", true);
+    let mut record = crate::memory_dreaming::new_dream_record("legacy-diary".into(), "safe_auto".into());
+    record.refinement_run_id = Some(work_id.clone());
+    record.pending_review_count = 1;
+    record.conflicts_count = 1;
+    store.dream_job_start(&record).unwrap();
+    store.dream_skip(&work_id, vec![action_id]).unwrap();
+    store.dream_run_save(&record).unwrap();
+    let live = store.dream_run_get(&record.id).unwrap().unwrap();
+    assert_eq!((live.pending_review_count, live.conflicts_count), (0, 0));
+    assert!(store.dream_job_abandon(&record.id, "now").unwrap());
+    assert!(store.dream_work_load(&work_id).unwrap().inventory.is_empty());
+    assert!(store.dream_run_delete(&record.id).unwrap());
+    assert!(store.dream_work_load(&work_id).is_err());
+    let conn = store.conn.lock().unwrap();
+    for table in ["memory_dream_work_inputs", "memory_dream_work", "memory_dream_jobs", "memory_review_conflict_sources"] {
+        assert_eq!(conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    }
+}
+
+#[test]
+fn dream_compaction_keeps_only_pending_sources_and_preserves_per_item_undo() {
+    let store = TelemetryStore::in_memory();
+    for id in ["a", "b", "unrelated"] { insert(&store, id, id); }
+    let (work_id, action_id) = plan_in(&store, &["a", "b"], "merge", true);
+    let mut diary = crate::memory_dreaming::new_dream_record(work_id.clone(), "review_only".into());
+    diary.refinement_run_id = Some(work_id.clone());
+    store.dream_job_start(&diary).unwrap();
+    diary.status = "completed".into();
+    store.dream_run_save(&diary).unwrap();
+    assert_eq!(store.dream_work_load(&work_id).unwrap().inventory.len(), 2);
+    store.dream_apply_reviewed(&work_id, vec![RefinementSelection {
+        action_id: action_id.clone(), content: None, domain_ids: None, conflict_source_id: None,
+    }]).unwrap();
+    assert_eq!(store.local_l1_memory_snapshot().unwrap().len(), 2);
+    let stats = store.dream_health(Some(&work_id)).unwrap().run.unwrap();
+    assert_eq!((stats.accepted, stats.decisions, stats.reduced_l1), (1, 1, 1));
+    let undone = store.dream_undo_decision(&work_id, &action_id).unwrap();
+    let stats = store.dream_health(Some(&work_id)).unwrap().run.unwrap();
+    assert_eq!((stats.accepted, stats.decisions, stats.reduced_l1, stats.reverted), (0, 1, 0, 0));
+    assert_eq!(undone.view.actions[0].status, "reverted");
+    assert_eq!(store.local_l1_memory_snapshot().unwrap().len(), 3);
+    assert!(store.dream_undo_decision(&work_id, &action_id).is_err());
+    assert_eq!(store.dream_run_clear().unwrap(), 1);
+    assert!(store.dream_work_progress(&work_id).is_err());
+    assert_eq!(store.local_l1_memory_snapshot().unwrap().len(), 3);
+}
+
+#[test]
+fn dream_batch_keeps_edited_drafts_and_skips_only_the_selected_ids() {
+    let store = TelemetryStore::in_memory();
+    for id in ["a", "b", "c", "d", "e"] { insert(&store, id, id); }
+    let (id, first) = plan_in(&store, &["a"], "rewrite", true);
+    let mut run = store.dream_work_load(&id).unwrap();
+    for source in ["b", "c", "d", "e"] {
+        let mut action = run.view.actions[0].clone();
+        action.id = source.into();
+        action.originals = vec![run.inventory.iter().find(|m| m.view.id == source).unwrap().view.clone()];
+        run.view.actions.push(action);
+    }
+    store.refinement_save(&run).unwrap();
+    let selections = [(first, "edited A"), ("b".into(), "edited B")].into_iter().map(|(action_id, text)| RefinementSelection {
+        action_id, content: Some(text.into()), domain_ids: None, conflict_source_id: None,
+    }).collect();
+    let applied = store.dream_apply_reviewed(&id, selections).unwrap();
+    assert_eq!(applied.changes.len(), 2);
+    assert!(applied.changes.iter().all(|change| !change.automatic));
+    assert_eq!(applied.view.actions[0].content, "edited A");
+    assert_eq!(applied.view.actions[1].content, "edited B");
+    let saved = store.dream_skip(&id, vec!["c".into(), "d".into()]).unwrap();
+    let states: Vec<_> = saved.view.actions.iter().map(|a| a.status.as_str()).collect();
+    assert_eq!(states, ["applied", "applied", "skipped", "skipped", "pending"]);
+    assert!(store.dream_skip(&id, vec!["e".to_string(); 201]).is_err());
+}
+
+#[test]
+fn dream_batch_rejects_conflicts_without_applying_an_earlier_selection() {
+    let store = TelemetryStore::in_memory();
+    for id in ["a", "b", "c"] { insert(&store, id, id); }
+    let (id, rewrite) = plan_in(&store, &["a"], "rewrite", true);
+    let mut run = store.dream_work_load(&id).unwrap();
+    let mut conflict = run.view.actions[0].clone();
+    conflict.id = "conflict".into();
+    conflict.kind = "conflict".into();
+    conflict.originals = run.inventory.iter().filter(|m| m.view.id != "a").map(|m| m.view.clone()).collect();
+    run.view.actions.push(conflict);
+    store.refinement_save(&run).unwrap();
+    let ids = vec![rewrite, "conflict".to_string()];
+    assert!(store.dream_skip(&id, ids.clone()).is_err());
+    let selections = ids.into_iter().map(|action_id| RefinementSelection {
+        action_id, content: None, domain_ids: None, conflict_source_id: None,
+    }).collect();
+    assert!(store.dream_apply_reviewed(&id, selections).is_err());
+    let saved = store.dream_work_progress(&id).unwrap();
+    assert!(saved.changes.is_empty());
+    assert!(saved.view.actions.iter().all(|action| action.status == "pending"));
+    assert!(store.tombstoned_l1_ids().unwrap().is_empty());
+}
+
+#[test]
+fn dream_automatic_writes_preserve_pending_conflict_sources() {
+    let store = TelemetryStore::in_memory();
+    for id in ["a", "b"] { insert(&store, id, id); tag(&store, id, &["work"]); }
+    mark_cold_session(&store, "a");
+    let (id, action_id) = plan_in(&store, &["a"], "archive", true);
+    let mut run = store.dream_work_load(&id).unwrap();
+    let mut conflict = run.view.actions[0].clone();
+    conflict.id = "conflict".into();
+    conflict.kind = "conflict".into();
+    conflict.originals.push(run.inventory.iter().find(|m| m.view.id == "b").unwrap().view.clone());
+    run.view.actions.push(conflict);
+    store.refinement_save(&run).unwrap();
+
+    admit_automatic(&store, &id);
+    let automatic_apply = store.refinement_apply_automatic(&id, vec![RefinementSelection {
+        action_id: action_id.clone(), content: None, domain_ids: None, conflict_source_id: None,
+    }], &[]).unwrap();
+    assert!(automatic_apply.changes.is_empty());
+    let (automatic_delete, purged) = store.refinement_delete_automatic(&id, vec![RefinementDeleteSelection {
+        action_id, expected_status: "pending".into(),
+    }]).unwrap();
+    assert_eq!(purged, 0);
+    assert!(automatic_delete.changes.is_empty());
+    assert!(automatic_delete.view.actions.iter().all(|action| action.status == "pending"));
+    assert_eq!(store.local_l1_memory_snapshot().unwrap().len(), 2);
+}
+
+#[test]
+fn dream_undo_preserves_manual_changes_and_irreversible_cleanup() {
+    let store = TelemetryStore::in_memory();
+    for id in ["auto", "edited_later", "manual", "expired"] { insert(&store, id, id); }
+    mark_cold_session(&store, "expired");
+    let (id, automatic) = plan_in(&store, &["auto"], "metadata", true);
+    let mut run = store.dream_work_load(&id).unwrap();
+    for (source, kind) in [("edited_later", "metadata"), ("manual", "metadata"), ("expired", "archive")] {
+        let mut action = run.view.actions[0].clone();
+        action.id = source.into();
+        action.kind = kind.into();
+        action.originals = vec![run.inventory.iter().find(|m| m.view.id == source).unwrap().view.clone()];
+        run.view.actions.push(action);
+    }
+    store.refinement_save(&run).unwrap();
+    // A pre-upgrade manual decision can precede an autonomous resume. The
+    // automatic undo must still leave that existing manual decision intact.
+    store.dream_apply_reviewed(&id, vec![RefinementSelection {
+        action_id: "manual".into(), content: None, domain_ids: None, conflict_source_id: None,
+    }]).unwrap();
+    admit_automatic(&store, &id);
+    let applied = store.refinement_apply_automatic(&id, vec![automatic, "edited_later".into()].into_iter().map(|action_id| RefinementSelection {
+        action_id, content: None, domain_ids: None, conflict_source_id: None,
+    }).collect(), &[]).unwrap();
+    let later_id = &applied.changes.iter().find(|change| change.action_id == "edited_later").unwrap().after[0].view.id;
+    store.conn.lock().unwrap().execute("UPDATE local_memory_items SET memory = 'later edit' WHERE id = ?1", [later_id]).unwrap();
+    store.refinement_delete_automatic(&id, vec![RefinementDeleteSelection {
+        action_id: "expired".into(), expected_status: "pending".into(),
+    }]).unwrap();
+
+    assert!(store.dream_undo_decision(&id, &applied.view.actions[0].id).is_err());
+    assert!(store.dream_undo_decision(&id, "expired").is_err());
+    let undone = store.refinement_undo_automatic(&id).unwrap();
+    let statuses: Vec<_> = undone.view.actions.iter().map(|action| action.status.as_str()).collect();
+    assert_eq!(statuses, ["reverted", "applied", "applied", "deleted"]);
+    assert_eq!(undone.decision.changed.len(), 1);
+    let repeated = store.refinement_undo_automatic(&id).unwrap();
+    assert!(repeated.decision.changed.is_empty());
+    assert_eq!(repeated.view.actions.iter().filter(|a| a.status == "reverted").count(), 1);
+    let conn = store.conn.lock().unwrap();
+    assert_eq!(snapshot(&conn, later_id).unwrap().unwrap().view.memory, "later edit");
+    assert!(snapshot(&conn, "expired").unwrap().is_none());
+}
+
+#[test]
+fn dream_delete_skips_a_source_edited_after_planning() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "a", "Old session memory");
+    let (id, action_id) = plan_in(&store, &["a"], "archive", true);
+    store.conn.lock().unwrap().execute("UPDATE local_memory_items SET memory='user edited' WHERE id='a'", []).unwrap();
+    admit_automatic(&store, &id);
+    let (work, purged) = store.refinement_delete_automatic(&id, vec![RefinementDeleteSelection {
+        action_id, expected_status: "pending".into(),
+    }]).unwrap();
+    assert_eq!(work.view.actions[0].status, "stale");
+    assert_eq!(purged, 0);
+    assert_eq!(snapshot(&store.conn.lock().unwrap(), "a").unwrap().unwrap().view.memory, "user edited");
+}
+
+#[test]
+fn dream_and_manual_history_do_not_expose_or_clear_each_others_work() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "a", "A current project fact");
+    let (manual_id, _) = plan(&store, &["a"], "rewrite");
+    let (dream_id, dream_action) = plan_in(&store, &["a"], "rewrite", true);
+    assert_eq!(store.refinement_history(None).unwrap()[0].id, manual_id);
+    assert!(store.refinement_load(&dream_id).is_err());
+    assert!(store.dream_work_load(&manual_id).is_err());
+    assert!(store.refinement_apply(&dream_id, vec![RefinementSelection {
+        action_id: dream_action, content: None, domain_ids: None, conflict_source_id: None,
+    }]).is_err());
+    let revision = store.refinement_history_snapshot().unwrap().revision;
+    assert_eq!(store.refinement_clear(&revision).unwrap(), 1);
+    assert_eq!(store.dream_work_load(&dream_id).unwrap().view.id, dream_id);
 }
 
 #[test]
@@ -89,7 +628,7 @@ fn clearing_rejects_a_new_or_updated_record_after_confirmation() {
     assert!(store.refinement_clear(&old.revision).is_err());
     assert_eq!(store.refinement_history_snapshot().unwrap().count, 2);
     let old = store.refinement_history_snapshot().unwrap();
-    store.refinement_append_warnings(&first.view.id, vec!["A new progress note".into()]).unwrap();
+    store.refinement_append_warnings(&first.view.id, vec!["A new progress note".into()], false).unwrap();
     assert!(store.refinement_clear(&old.revision).is_err());
     assert_eq!(store.refinement_history_snapshot().unwrap().count, 2);
     let current = store.refinement_history_snapshot().unwrap();
@@ -166,7 +705,7 @@ fn forgetting_requires_the_confirmed_record_version() {
     insert(&store, "a", "Unchanged memory");
     let (id, _) = plan(&store, &["a"], "rewrite");
     let old = store.refinement_view(&id).unwrap();
-    store.refinement_append_warnings(&id, vec!["A later update".into()]).unwrap();
+    store.refinement_append_warnings(&id, vec!["A later update".into()], false).unwrap();
     assert!(store.refinement_forget(&id, &old.updated_at).is_err());
     assert!(store.refinement_load(&id).is_ok());
     assert_eq!(store.local_l1_memory_snapshot().unwrap().len(), 1);
@@ -651,7 +1190,7 @@ fn legacy_applied_refinement(store: &TelemetryStore, id: &str) -> String {
     let before = run.inventory.iter().find(|memory| memory.view.id == id).unwrap().clone();
     store.update_local_l1_memory(id, "Legacy refined content").unwrap();
     let after = snapshot(&store.conn.lock().unwrap(), id).unwrap().unwrap();
-    run.changes.push(AppliedChange { action_id: action_id.clone(), before: vec![before], after: vec![after], removed_ids: Vec::new() });
+    run.changes.push(AppliedChange { action_id: action_id.clone(), automatic: false, purged_l0: 0, before: vec![before], after: vec![after], removed_ids: Vec::new() });
     run.view.actions[0].status = "applied".into();
     run.view.actions[0].content = "Legacy refined content".into();
     run.view.status = "applied".into();
@@ -761,6 +1300,28 @@ fn semantic_recovery_status_survives_saved_warning_merge_and_reload() {
 }
 
 #[test]
+fn dream_merge_matches_saved_decisions_by_id_not_position() {
+    let store = TelemetryStore::in_memory();
+    insert(&store, "base", "Original project fact");
+    let (id, _) = plan_in(&store, &["base"], "rewrite", true);
+    let mut worker = store.dream_work_progress(&id).unwrap();
+    let template = worker.view.actions.pop().unwrap();
+    worker.view.actions = (0..512).map(|index| RefinementAction {
+        id: index.to_string(), ..template.clone()
+    }).collect();
+    let mut saved = worker.clone();
+    saved.view.actions.reverse();
+    saved.view.actions[0].status = "skipped".into();
+    saved.view.actions[511].recommended_source_id = Some("base".into());
+    saved.view.actions.push(RefinementAction { id: "late".into(), ..template });
+    merge_review_decisions(&mut worker, saved);
+    assert_eq!(worker.view.actions.len(), 513);
+    assert_eq!(worker.view.actions[511].status, "skipped");
+    assert_eq!(worker.view.actions[0].recommended_source_id.as_deref(), Some("base"));
+    assert_eq!(worker.view.actions[512].id, "late");
+}
+
+#[test]
 fn background_publication_preserves_live_apply_skip_and_recovery_journal() {
     let store = TelemetryStore::in_memory();
     for id in ["a", "b", "c"] { insert(&store, id, &format!("Original {id}")); }
@@ -791,7 +1352,7 @@ fn background_publication_preserves_live_apply_skip_and_recovery_journal() {
     assert_eq!(worker.view.actions.iter().find(|action| action.id == "second").unwrap().status, "skipped");
     assert_eq!(worker.view.actions.iter().find(|action| action.id == "third").unwrap().status, "pending");
     assert_eq!(worker.changes.len(), 1);
-    let notice = store.refinement_append_warnings(&id, vec!["Index refresh queued".into()]).unwrap();
+    let notice = store.refinement_append_warnings(&id, vec!["Index refresh queued".into()], false).unwrap();
     assert_eq!(notice.status, "analyzing");
     assert_eq!(notice.processed, 1);
     assert_eq!(store.refinement_load(&id).unwrap().cursor, 1);

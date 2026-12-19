@@ -32,6 +32,20 @@ fn candidates(count: usize) -> Vec<L1MemoryCandidate> {
 }
 
 #[test]
+fn dream_purge_measures_only_newly_removed_utf8_text() {
+    let store = TelemetryStore::in_memory();
+    let key = capture(&store, &stop("bytes"));
+    let conn = store.conn.lock().unwrap();
+    let text = "非 ASCII 原文";
+    conn.execute("UPDATE agent_events SET l1_state='stored', conversation_text=?2 WHERE event_key=?1", params![key, text]).unwrap();
+    let keys = HashSet::from([key]);
+    let first = purge_unreferenced_stats(&conn, &keys).unwrap();
+    assert_eq!((first.count, first.bytes), (1, text.len() as u64));
+    let second = purge_unreferenced_stats(&conn, &keys).unwrap();
+    assert_eq!((second.count, second.bytes), (0, 0));
+}
+
+#[test]
 fn explicit_delete_clears_l0_only_after_direct_and_inherited_links_are_gone() {
     let store = TelemetryStore::in_memory();
     let event = capture(&store, &stop("first"));

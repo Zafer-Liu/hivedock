@@ -1172,55 +1172,43 @@ fn observation_preserves_codex_shape_and_other_tables() {
     assert_eq!(physical_target("codex_desktop"), "codex_cli");
 }
 
-// Run explicitly against an existing Claude Desktop configuration after
-// registering web-search-prime in the central catalog for this smoke test.
-#[tokio::test]
-#[ignore]
-async fn smoke_claude_desktop_observation_toggle() {
-    assert_eq!(std::env::var("VIBE_OBSERVATION_TOGGLE_SMOKE").as_deref(), Ok("1"));
-    crate::telemetry_store::init_shared(crate::telemetry_store::TelemetryStore::new().unwrap());
-    let path = observation_config_path("claude_desktop").unwrap();
-    let original = read_json_config(&path).unwrap();
-    let original_node = original["mcpServers"]["web-search-prime"].clone();
-    assert!(original_node.is_object());
-    assert!(!observation_manifests().unwrap().iter().any(|m|
-        m.name == "web-search-prime" && m.agent == "claude_desktop"));
+#[test]
+fn smoke_claude_desktop_observation_toggle() {
+    let (directory, mut manifest, _) = synthetic_observation();
+    let entry = test_probe_entry();
+    let config = manifest.config_path.clone();
+    let mut original = read_json_config(&config).unwrap();
+    original["mcpServers"]["unrelated"] = json!({"command": "other", "args": ["--keep"]});
+    std::fs::write(&config, serde_json::to_vec(&original).unwrap()).unwrap();
 
-    let enabled = mcp_observation_set("web-search-prime".into(), "claude_desktop".into(), true).await;
-    let mut checked = Err("Enabling observation failed".to_string());
-    if let Ok(status) = &enabled {
-        checked = (|| -> Result<(), String> {
-            if status.state != "awaiting_connection" { return Err("Unexpected enabled status".into()); }
-            let manifests = observation_manifests()?;
-            let manifest = manifests.iter().find(|m|
-                m.name == "web-search-prime" && m.agent == "claude_desktop")
-                .ok_or("Observation manifest missing")?;
-            if manifest.phase != "active" || manifest.relay_command.is_none() {
-                return Err("Observation manifest not active".into());
-            }
-            let current = read_json_config(&path)?;
-            if current["mcpServers"]["web-search-prime"] != proxy_entry(manifest) {
-                return Err("Launcher entry not installed".into());
-            }
-            let mut expected = original.clone();
-            expected["mcpServers"]["web-search-prime"] = proxy_entry(manifest);
-            if current != expected { return Err("Unrelated configuration changed on enable".into()); }
-            Ok(())
-        })();
-    }
-    // Always attempt the real disable path, even if an intermediate check fails.
-    let disabled = if observation_manifests().unwrap().iter().any(|m|
-        m.name == "web-search-prime" && m.agent == "claude_desktop") {
-        mcp_observation_set("web-search-prime".into(), "claude_desktop".into(), false).await
-    } else { Err("Observation manifest missing after enable".into()) };
-    let final_config = read_json_config(&path).unwrap();
-    assert_eq!(final_config, original, "Configuration values changed after disable");
-    assert_eq!(final_config["mcpServers"]["web-search-prime"], original_node);
-    assert!(!observation_manifests().unwrap().iter().any(|m|
-        m.name == "web-search-prime" && m.agent == "claude_desktop"));
-    assert!(checked.is_ok(), "{}", checked.unwrap_err());
-    assert_eq!(disabled.unwrap().state, "off");
-    println!("observation_toggle: enabled_launcher=true, disabled_original_node=true, other_nodes_unchanged=true, manifest_removed=true");
+    // Only the paths, probe and wait are fixtures. The same transition as the
+    // desktop command publishes the proxy, persists recovery and restores it.
+    let root = directory.path().join("mcp-observation");
+    std::fs::create_dir(&root).unwrap();
+    let route = root.join(format!("{}.json", manifest.id));
+    let save = |state: &ObservationManifest| save_observation_at(&route, state);
+    let remove = |state: &ObservationManifest| remove_observation_at(&root, state);
+    let candidate = test_probe_candidate(directory.path(), 1);
+    std::fs::write(&manifest.proxy_command, b"launcher fixture").unwrap();
+    manifest.phase = "preparing".into();
+    manifest.relay_runtime = ProbeRuntime::publish(None, None, &candidate, 1000).unwrap();
+    manifest.relay_command = Some(candidate.command);
+    assert!(observation_manifests_at(&root).unwrap().is_empty());
+
+    let ready = enable_new_observation(manifest, &entry, save, remove, || {}).unwrap();
+    let routes = observation_manifests_at(&root).unwrap();
+    assert_eq!(routes.as_slice(), std::slice::from_ref(&ready));
+    let active = &routes[0];
+    assert_eq!(active.phase, "active");
+    assert!(active.relay_command.is_some());
+    assert_eq!(observation_binding_state(active, std::slice::from_ref(&entry), Some(&config)), "awaiting_connection");
+    let mut expected = original.clone();
+    expected["mcpServers"]["demo"] = proxy_entry(active);
+    assert_eq!(read_json_config(&config).unwrap(), expected);
+
+    restore_and_remove_observation(active, &entry, save, remove).unwrap();
+    assert_eq!(read_json_config(&config).unwrap(), original);
+    assert!(observation_manifests_at(&root).unwrap().is_empty());
 }
 
 #[test]

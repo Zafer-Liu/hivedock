@@ -11,6 +11,7 @@ import { ConversationDialog, STATE_META, displayTime, sourceLabel } from '../com
 import { MemoryBreadcrumb } from '../components/MemoryBreadcrumb'
 import { useVisiblePolling } from '../hooks/useVisiblePolling'
 import { ErrorRecovery } from '../components/ErrorRecovery'
+import { extractionFailure, memoryMessage } from '../lib/memoryMessages'
 
 type StateFilter = 'all' | 'pending' | 'retrying' | 'failed'
 
@@ -140,7 +141,7 @@ export const PendingMemories = memo(function PendingMemories({ onBack, active = 
       setNotice(result.cancelled
         ? { kind: 'ok', text: t('memory.pending.interrupted', { succeeded: result.succeeded, failed: result.failed }) }
         : result.failed > 0
-          ? { kind: 'err', text: result.failure_reasons[0] ?? t('memory.pending.organizeOneFailed') }
+          ? { kind: 'err', text: extractionFailure(result.failure_reasons[0] ?? '', t) }
           : { kind: 'ok', text: t('memory.pending.organizeOneDone') })
       await reload()
     } catch (error) {
@@ -183,7 +184,7 @@ export const PendingMemories = memo(function PendingMemories({ onBack, active = 
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {notice && <span className={`rounded-lg px-3 py-2 text-xs ${notice.kind === 'ok' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`} role="status">{notice.text}</span>}
+          {notice && <span className={`rounded-lg px-3 py-2 text-xs ${notice.kind === 'ok' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`} role="status">{notice.kind === 'err' ? memoryMessage(notice.text, t) : notice.text}</span>}
           <button type="button" onClick={() => { void handleRefresh() }} disabled={refreshing} className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"><RefreshCw size={16} className={refreshing ? 'animate-spin motion-reduce:animate-none' : ''} />{t('memory.pending.refresh')}</button>
           <button type="button" onClick={() => { void handleOrganizeAll() }} disabled={extractionRunning || !modelReady || (sessions ?? []).length === 0} title={modelReady ? t('memory.pending.organizeAllTitle') : t('memory.pending.modelMissingTitle')} className="inline-flex h-10 items-center gap-2 rounded-lg bg-violet-600 px-4 text-sm font-medium text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500">{extractionRunning ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : <Brain size={16} />}{extractionRunning ? t('memory.pending.organizing') : t('memory.pending.organizeAll')}</button>
           {ingestStatus?.manual_extraction_running && <button type="button" onClick={() => { void handleCancelOrganize() }} disabled={ingestStatus?.manual_extraction_cancelling} className="inline-flex h-10 items-center gap-2 rounded-lg border border-red-300 px-3 text-sm font-medium text-red-700 transition hover:bg-red-50 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 dark:border-red-700 dark:text-red-300 dark:hover:bg-red-950/40"><X size={16} />{ingestStatus?.manual_extraction_cancelling ? t('memory.pending.interrupting') : t('memory.pending.interrupt')}</button>}
@@ -252,13 +253,12 @@ export const PendingMemories = memo(function PendingMemories({ onBack, active = 
                 className="group -mx-2 flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-2 py-3.5 transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 dark:hover:bg-slate-800/50">
                 <span className={`inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-xs ${meta.badge}`}>{t(meta.labelKey)}</span>
                 <span className="shrink-0 text-sm font-medium">{sourceLabel(item.source)}</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-500" title={item.session_id}>{item.session_id}</span>
-                <span className="shrink-0 font-mono text-xs text-slate-500">{displayTime(item.occurred_at)}</span>
+                <span className="ml-auto shrink-0 text-xs tabular-nums text-slate-500">{displayTime(item.occurred_at)}</span>
                 <span className="shrink-0 text-xs text-slate-500">{item.message_count} {t('memory.pending.messageCount')}</span>
                 <span className="inline-flex shrink-0 items-center gap-1 text-xs text-slate-300 transition group-hover:text-violet-500 dark:text-slate-400 dark:group-hover:text-violet-300"><MessagesSquare size={13} />{t('memory.pending.viewConversation')}</span>
                 <button type="button" onClick={(event) => { event.stopPropagation(); void handleOrganizeOne(item.event_key) }} disabled={extractionRunning || !modelReady} title={modelReady ? t('memory.pending.organizeOneTitle') : t('memory.pending.modelMissingTitle')} className="inline-flex shrink-0 items-center gap-1 rounded-md border border-violet-200 bg-white px-2.5 py-1 text-xs font-medium text-violet-700 transition hover:bg-violet-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-violet-500/30 dark:bg-slate-900 dark:text-violet-300 dark:hover:bg-violet-500/10">{working ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" /> : <Brain size={12} />}{t('memory.pending.organize')}</button>
                 <p className="basis-full truncate text-xs text-slate-500 dark:text-slate-400" title={item.excerpt}>{item.excerpt.replace(/\s+/g, ' ').trim() || t('memory.pending.noExcerpt')}</p>
-                {item.error && <p className="basis-full truncate text-xs text-red-600 dark:text-red-400" title={item.error}>{t('memory.pending.lastFailed')}{item.error}</p>}
+                {item.error && <p className="basis-full break-words text-xs text-red-600 dark:text-red-400">{t('memory.pending.lastFailed')}{memoryMessage(item.error, t)}</p>}
               </div>
             })}
           </div>

@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub(crate) mod evaluation;
+mod clustering;
 mod refinement;
 
 pub(super) const REFINEMENT_BUDGET: Duration = Duration::from_secs(30);
@@ -26,6 +27,14 @@ pub(super) fn search_refinement(
     domains: Option<&[String]>, budget: &RecallBudget,
 ) -> Result<super::SemanticRecall, String> {
     refinement::search(telemetry, value, (memory_id, query), limit, domains, budget, None)
+}
+
+pub(super) fn load_dream_cached_vectors(
+    value: Value,
+    items: &[(String, String)],
+    budget: &RecallBudget,
+) -> Result<HashMap<String, Vec<f32>>, String> {
+    clustering::load_cached_vectors(value, items, budget)
 }
 
 const LOCAL_BATCH_SIZE: usize = 24;

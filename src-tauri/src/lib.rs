@@ -36,6 +36,7 @@ mod mcp_stdio_relay;
 mod mcp_tool_discovery;
 mod memory_backend;
 mod memory_domain;
+mod memory_dreaming;
 mod memory_ingest;
 mod memory_mcp;
 mod memory_refinement;
@@ -54,6 +55,12 @@ mod startup;
 mod telemetry_store;
 #[cfg(test)]
 mod test_http;
+
+// The Windows lib test executable needs Tauri's Common Controls v6 manifest
+// for TaskDialogIndirect before the test harness can even start.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[link(name = "resource", kind = "static")]
+extern "C" {}
 mod thinking;
 mod updater;
 mod vault_remote;
@@ -219,6 +226,8 @@ pub fn run() {
             memory_backend::start_embedding_auto_build_scheduler(_app.handle().clone());
             // 历史明细低优先后台归档：默认关闭，仅在用户显式开启后按间隔限流执行（从不自动 VACUUM）。
             telemetry_store::history_archive::start_history_archive_scheduler(_app.handle().clone());
+            // 自动记忆巩固（Memory Dreaming）：默认关闭，仅在用户开启且满足闲时门控与预算上限时低优先运行。
+            memory_dreaming::start_memory_dreaming_scheduler(_app.handle().clone());
 
             Ok(())
         })
@@ -275,6 +284,24 @@ pub fn run() {
             memory_refinement::memory_refinement_skip,
             memory_refinement::memory_refinement_delete,
             memory_refinement::memory_refinement_undo,
+            memory_dreaming::memory_dreaming_config_get,
+            memory_dreaming::memory_dreaming_config_set,
+            memory_dreaming::memory_dreaming_run_now,
+            memory_dreaming::memory_dreaming_failures,
+            memory_dreaming::memory_dreaming_cancel,
+            memory_dreaming::memory_dreaming_abandon,
+            memory_dreaming::memory_dreaming_review_get,
+            memory_dreaming::memory_dreaming_review_apply,
+            memory_dreaming::memory_dreaming_review_skip,
+            memory_dreaming::memory_dreaming_review_undo,
+            memory_dreaming::memory_dreaming_reset_feedback,
+            memory_dreaming::memory_dreaming_scan_progress,
+            memory_dreaming::memory_dreaming_health,
+            memory_dreaming::memory_dreaming_pending_count,
+            memory_dreaming::memory_dreaming_history,
+            memory_dreaming::memory_dreaming_delete,
+            memory_dreaming::memory_dreaming_clear,
+            memory_dreaming::memory_dreaming_undo,
             memory_backend::memory_importance_refresh,
             memory_backend::memory_importance_list,
             memory_backend::memory_importance_set_pinned,

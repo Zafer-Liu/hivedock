@@ -10,6 +10,8 @@ import type { MemoryMcpTarget } from '../types/mcp'
 import { displayFullTime } from '../components/ConversationDialog'
 import { MemoryBreadcrumb } from '../components/MemoryBreadcrumb'
 import { isInjectionReady } from '../lib/memoryAgentStatus'
+import { activityClient, memoryActivity } from '../lib/memoryActivity'
+import { memoryMessage } from '../lib/memoryMessages'
 
 type HookAgentType = 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'dsh' | 'gemini' | 'antigravity'
 const HOOK_AGENTS: { id: HookAgentType; label: string }[] = [
@@ -18,9 +20,8 @@ const HOOK_AGENTS: { id: HookAgentType; label: string }[] = [
   { id: 'dsh', label: 'DeepSeek Harness' },
   { id: 'gemini', label: 'Gemini CLI' }, { id: 'antigravity', label: 'Antigravity' },
 ]
-function formatLogDetail(detail: string) {
-  try { return JSON.stringify(JSON.parse(detail), null, 2) } catch { return detail }
-}
+
+const activityRow = 'flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-2 text-left text-xs'
 
 export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCapture, active = true }: { onBack: () => void; onOpenCapture: () => void; active?: boolean }) {
   const { t } = useTranslation()
@@ -126,7 +127,7 @@ export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCap
           <div><MemoryBreadcrumb currentKey="memory.injection.title" onBack={onBack} /><h1 className="mt-1 font-semibold tracking-tight">{t('memory.injection.title')}</h1><p className="mt-1 max-w-2xl text-sm leading-6 text-slate-500 dark:text-slate-400">{t('memory.injection.desc')}</p></div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {notice && <span className={`rounded-lg px-3 py-2 text-xs ${notice.kind === 'ok' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`} role="status">{notice.text}</span>}
+          {notice && <span className={`rounded-lg px-3 py-2 text-xs ${notice.kind === 'ok' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`} role="status">{notice.kind === 'err' ? memoryMessage(notice.text, t) : notice.text}</span>}
           <button type="button" onClick={() => { void handleRefresh() }} disabled={refreshing} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"><RefreshCw size={15} className={refreshing ? 'animate-spin motion-reduce:animate-none' : ''} />{t('memory.injection.refreshStatus')}</button>
         </div>
       </header>
@@ -228,7 +229,7 @@ export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCap
                 const gateRate = promptTurns > 0 ? `${Math.round((row.prompt_skips / promptTurns) * 100)}%` : null
                 const estTokens = Math.round(row.injected_chars / 3)
                 return <div key={row.client_name} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs text-slate-600 dark:text-slate-300">
-                  <span className="min-w-28 font-medium text-slate-700 dark:text-slate-200">{row.client_name}</span>
+                  <span className="min-w-28 font-medium text-slate-700 dark:text-slate-200">{activityClient(row.client_name, t)}</span>
                   <span title={t('memory.injection.statsSessionTitle')}>{t('memory.injection.statsSessionStart', { count: row.session_injections })}</span>
                   <span title={t('memory.injection.statsPromptTitle')}>{t('memory.injection.statsPrompt', { count: row.prompt_injections })}</span>
                   <span title={t('memory.injection.statsSkippedTitle')}>{t('memory.injection.statsSkipped', { count: row.prompt_skips })}</span>
@@ -250,19 +251,23 @@ export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCap
               {logs.length === 0
                 ? <p className="rounded-md bg-slate-50 px-2.5 py-2 text-xs text-slate-500 dark:bg-slate-900/40 dark:text-slate-400">{t('memory.injection.summaryEmpty')}</p>
                 : logs.slice(0, logsExpanded ? logs.length : SUMMARY_PREVIEW_COUNT).map((log) => {
+                  const { label, message, text } = memoryActivity(log, t)
                   const expanded = expandedLogId === log.id
+                  const row = <>
+                    <span className="tabular-nums text-slate-500">{displayFullTime(log.occurred_at)}</span>
+                    <span className="font-medium text-slate-700 dark:text-slate-200">{activityClient(log.client_name, t)}</span>
+                    <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${key === 'hook'
+                      ? 'bg-violet-500/10 text-violet-700 dark:text-violet-300' : 'bg-sky-500/10 text-sky-700 dark:text-sky-300'}`}>
+                      {key === 'hook' && <Zap size={11} aria-hidden="true" />}{label}
+                    </span>
+                    <span className={`ml-auto ${log.success ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>{message}</span>
+                  </>
                   return <div key={log.id}>
-                    <div role="button" tabIndex={0} title={log.detail ? t('memory.injection.expandFull') : undefined}
-                      onClick={() => { if (log.detail) setExpandedLogId(expanded ? null : log.id) }}
-                      onKeyDown={(event) => { if (log.detail && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setExpandedLogId(expanded ? null : log.id) } }}
-                      className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-2 text-xs ${log.detail ? 'cursor-pointer transition hover:bg-slate-100 dark:hover:bg-slate-800/60' : ''}`}>
-                      <span className="font-mono text-slate-500">{displayFullTime(log.occurred_at)}</span>
-                      <span className="font-medium text-slate-700 dark:text-slate-200">{log.client_name}</span>
-                      {log.tool_name === 'session_start_inject' ? <span className="inline-flex items-center gap-1 rounded bg-violet-500/10 px-1.5 py-0.5 text-violet-700 dark:text-violet-300"><Zap size={11} />{t('memory.injection.logL2')}</span> : log.tool_name === 'prompt_inject' ? <span className="inline-flex items-center gap-1 rounded bg-indigo-500/10 px-1.5 py-0.5 text-indigo-700 dark:text-indigo-300"><Zap size={11} />{t('memory.injection.logL3')}</span> : <code className="rounded bg-sky-500/10 px-1 py-0.5 text-sky-700 dark:text-sky-300">{log.tool_name}</code>}
-                      <span className={`ml-auto ${log.success ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>{log.summary}</span>
-                      {log.detail && <span className="shrink-0 text-[11px] text-slate-500">{expanded ? t('memory.injection.collapse') : t('memory.injection.detail')}</span>}
-                    </div>
-                    {expanded && log.detail && <pre className="mx-2.5 mb-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded border border-slate-200 bg-white p-2.5 font-mono text-xs leading-5 text-slate-700 dark:border-slate-700 dark:bg-slate-950/40 dark:text-slate-200">{formatLogDetail(log.detail)}</pre>}
+                    {text ? <button type="button" aria-expanded={expanded} onClick={() => setExpandedLogId(expanded ? null : log.id)}
+                      className={`${activityRow} transition hover:bg-slate-100 dark:hover:bg-slate-800/60`}>
+                      {row}<span className="shrink-0 text-slate-500">{t(expanded ? 'memory.injection.collapse' : 'memory.injection.expandFull')}</span>
+                    </button> : <div className={activityRow}>{row}</div>}
+                    {expanded && text && <p className="mx-2.5 mb-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded border border-slate-200 bg-white p-2.5 text-xs leading-5 text-slate-700 dark:border-slate-700 dark:bg-slate-950/40 dark:text-slate-200">{text}</p>}
                   </div>
                 })}
               {logs.length > SUMMARY_PREVIEW_COUNT && (

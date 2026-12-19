@@ -22,5 +22,14 @@ fn main() {
         };
         println!("cargo:rustc-env=VIBE_MCP_RELAY_BUILD_SEQUENCE={sequence}");
     }
-    tauri_build::build()
+    tauri_build::build();
+
+    // Tauri passes OUT_DIR/resource.lib to bins only. Let the lib test
+    // harness opt into the same resource without linking it twice on bins.
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows"))
+        && matches!(std::env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc"))
+    {
+        let out_dir = std::env::var("OUT_DIR").expect("Cargo sets OUT_DIR for build scripts");
+        println!("cargo:rustc-link-search=native={out_dir}");
+    }
 }

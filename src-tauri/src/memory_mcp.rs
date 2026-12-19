@@ -1144,6 +1144,19 @@ fn render_shared_context(
         return instructions;
     };
 
+    // 主题清单放在正文最前面：Claude Code 会把超长的 hook 输出落盘、只展示
+    // 前 2 KB 预览，MCP instructions 也会被截断。放在 L3/L2 之后时（实测
+    // 7277/11201 字符处）Agent 只能看到预览，永远读不到记忆库有哪些主题。
+    if matches!(
+        scope,
+        SharedContextScope::Full | SharedContextScope::Prompt | SharedContextScope::SessionStart
+    ) {
+        instructions.push_str(&render_memory_library_hint(
+            &context.memory_topics,
+            context.hidden_memory_topics,
+        ));
+    }
+
     if matches!(
         scope,
         SharedContextScope::Full | SharedContextScope::Prompt | SharedContextScope::SessionStart
@@ -1169,11 +1182,6 @@ fn render_shared_context(
                 MEMORY_LAYER_INJECTION_TOKENS,
             ));
         }
-        // 随长期层一起注入：主题集合有上限且名称已截断，无需再走预算截断。
-        instructions.push_str(&render_memory_library_hint(
-            &context.memory_topics,
-            context.hidden_memory_topics,
-        ));
     }
 
     if matches!(
@@ -1879,6 +1887,34 @@ mod tests {
 
         // 读不到记忆库时不臆造主题提示。
         assert!(!render_shared_context(SharedContextScope::Prompt, None).contains("## Memory library"));
+    }
+
+    #[test]
+    fn memory_library_hint_precedes_long_layers_so_truncation_keeps_it() {
+        let context = SharedContextDocuments {
+            l2: Some("L2_ONLY_MARKER".to_string()),
+            l3: Some("L3_ONLY_MARKER".to_string()),
+            user_defined_l3: "- 手动条目".to_string(),
+            memory_topics: vec!["工作".to_string()],
+            hidden_memory_topics: 0,
+        };
+        // Claude Code 把超长 hook 输出落盘、只展示前 2 KB 预览；主题清单必须
+        // 落在预览范围内，否则 Agent 永远读不到它。
+        for (scope, label) in [
+            (SharedContextScope::SessionStart, "SessionStart"),
+            (SharedContextScope::Full, "Full"),
+            (SharedContextScope::Prompt, "Prompt"),
+        ] {
+            let rendered = render_shared_context(scope, Some(&context));
+            let hint = rendered.find("## Memory library").expect("memory library hint");
+            let long_term = rendered
+                .find("## Long-term preferences and constraints")
+                .expect("long-term section");
+            assert!(hint < long_term, "{label} put the topic list after the long-term layer");
+            let preview = rendered.chars().take(2048).collect::<String>();
+            assert!(preview.contains("## Memory library"), "{label} lost the hint in the preview");
+            assert!(preview.contains("工作"), "{label} lost the topic names in the preview");
+        }
     }
 
     #[test]

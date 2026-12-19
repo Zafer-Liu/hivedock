@@ -15,6 +15,7 @@ export const McpLibrary = lazy(() => import('../pages/McpLibrary').then(module =
 export const UsageAnalytics = lazy(() => import('../pages/UsageAnalytics').then(module => ({ default: module.UsageAnalytics })))
 export const PendingMemories = lazy(() => import('../pages/PendingMemories').then(module => ({ default: module.PendingMemories })))
 export const OrganizedConversations = lazy(() => import('../pages/OrganizedConversations').then(module => ({ default: module.OrganizedConversations })))
+export const MemoryDreaming = lazy(() => import('../pages/MemoryDreaming').then(module => ({ default: module.MemoryDreaming })))
 export const MemoryInjection = lazy(() => import('../pages/MemoryInjection').then(module => ({ default: module.MemoryInjection })))
 export const MemoryCapture = lazy(() => import('../pages/MemoryCapture').then(module => ({ default: module.MemoryCapture })))
 export const MemoryBrainGraph = lazy(() => import('../pages/MemoryBrainGraph').then(module => ({ default: module.MemoryBrainGraph })))

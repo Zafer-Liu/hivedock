@@ -189,12 +189,9 @@ export const McpErrorsSection = memo(function McpErrorsSection({
             </summary>
             <dl className="mt-2 grid gap-x-6 gap-y-2 rounded-lg bg-gray-50 px-4 py-3 text-xs dark:bg-gray-800 sm:grid-cols-2">
               <div><dt className="text-gray-500 dark:text-gray-400">{t('mcpLibrary.logSource')}</dt><dd className="mt-0.5 text-gray-800 dark:text-gray-200">{t(call.origin === 'stdio_relay' ? 'mcpLibrary.observationSourceRelay' : call.origin === 'memory_mcp' ? 'mcpLibrary.observationSourceMemoryMcp' : call.origin === 'transcript' ? 'mcpLibrary.observationSourceTranscript' : call.origin === 'dsh_plugin' ? 'mcpLibrary.observationSourcePlugin' : 'mcpLibrary.observationSourceProxy')} · {call.source}</dd></div>
-              <div><dt className="text-gray-500 dark:text-gray-400">{t('mcpLibrary.logClient')}</dt><dd className="mt-0.5 break-all font-mono text-gray-800 dark:text-gray-200">{call.session_id}</dd></div>
               <div><dt className="text-gray-500 dark:text-gray-400">{t('mcpLibrary.logPhase')}</dt><dd className="mt-0.5 text-gray-800 dark:text-gray-200">{call.error_phase ? t(`mcpLibrary.failurePhase.${call.error_phase}`) : '—'}</dd></div>
               <div><dt className="text-gray-500 dark:text-gray-400">{t('mcpLibrary.logKind')}</dt><dd className="mt-0.5 text-gray-800 dark:text-gray-200">{call.failure_kind ? t(`mcpLibrary.failureKind.${call.failure_kind}`) : '—'}</dd></div>
-              <div><dt className="text-gray-500 dark:text-gray-400">{t('mcpLibrary.logCode')}</dt><dd className="mt-0.5 font-mono text-gray-800 dark:text-gray-200">{call.error_code ?? '—'}</dd></div>
               <div><dt className="text-gray-500 dark:text-gray-400">{t('mcpLibrary.logResult')}</dt><dd className="mt-0.5 text-gray-800 dark:text-gray-200">{t(call.result_observed ? 'mcpLibrary.failureResultObserved' : 'mcpLibrary.failureResultMissing')}</dd></div>
-              {call.error_reason && <div className="sm:col-span-2"><dt className="text-gray-500 dark:text-gray-400">{t('mcpLibrary.logReason')}</dt><dd className="app-reading-measure mt-0.5 break-words text-gray-800 dark:text-gray-200">{call.error_reason}</dd></div>}
             </dl>
             <p className="app-reading-measure mt-2 px-2 text-xs leading-5 text-gray-600 dark:text-gray-300">{t(`mcpLibrary.failureAdvice.${call.failure_kind ?? call.error_category ?? 'unknown'}`, { defaultValue: t('mcpLibrary.failureAdvice.unknown') })}</p>
           </details>)}</div>

@@ -138,7 +138,23 @@ Every conversation an agent completes becomes raw events (L0). An LLM extracts 1
 - Supports **Codex, Claude Code, Qoder, WorkBuddy, MiniMax Code, Kimi, GitHub Copilot, ZCode, DeepSeek Harness, Gemini CLI, and Antigravity** — via hooks (Codex, Claude Code, Qoder, WorkBuddy, Gemini CLI, Antigravity), bridge plugin (DeepSeek Harness), or local transcript scanning (DeepSeek Harness zstd-compressed sessions are decoded in place)
 - Sessions land in a local SQLite ledger first, extraction runs async — nothing is lost when offline or before a model is configured; failed sessions can be re-run manually
 - **Pending Memories** and **Organized Conversations** panels show full conversations, extraction progress, and failure reasons
-- L1 cleaning & dedup ("dreaming"): local BGE semantic candidates + LLM arbitration, with rollback checkpoints
+- **Manual cleanup** reviews local BGE candidates and model proposals separately from **Dreaming**, the opt-in background consolidator.
+- For connection failures, timeouts, rate limits and temporary service errors, manual cleanup and Dreaming wait **1, 5, 15, then 30 minutes** after each failure. A longer provider delay takes precedence. You can pause while waiting. Only unfinished reviews are retried, never committed memory changes. An error appears after all four retries fail. Credentials, settings, permissions and daily budget limits are handled separately.
+- Dreaming screens up to 256 L1 items per page. As soon as independent groups are ready, it reviews them while preparing the next page and publishes proposals as they arrive. It prefetches at most one page, sends one review request at a time, alternates stages under CPU or memory pressure, and gives the reviewer more turns as the queue grows.
+- Local screening can continue while the model is throttled, unavailable or over budget. Cross-page timelines wait for the scan to finish. Early automatic changes wait for conflict checks and are revalidated before writing. Large labels resume at context page boundaries. Incomplete vector coverage is revisited, and edits made during a run are picked up on the next pass.
+- Only one instance runs a dream per local database. Dreaming saves progress after each page and review group without stopping. There is no fixed time or call limit per run. Automatic runs start when idle and yield to foreground work. Manual pauses persist across restarts until you select **Resume**. Every model attempt rechecks policy, including retries. An unreadable policy blocks automatic writes.
+- Review results count only changes made by the current operation. Switching conflict sources keeps edited drafts. Source excerpts are read from available L0 records rather than retained in dream journals.
+- Open **Dreaming** from the sidebar or Memory Center summary. In **Full automatic**, AI handles proposals and conflicts without a manual inbox. **Processed** shows the changes and the originals kept when a change did not qualify. Changing modes does not apply proposals from past completed runs.
+- Review-only and safe automatic runs keep manual review. Filter by proposal type, apply or skip up to 200 selections across pages, resolve conflicts individually and undo your decisions under **Processed**.
+- **Retries** lists groups that could not be processed and explains why. **Retry group** retries only that group. **Resume** continues the entire run.
+- **Dreaming → Settings → Daily budget** has no daily limits on calls, tokens or estimated cost by default. Set each limit separately and choose **Save budget**. Enter 0 to remove a limit. Existing saved limits are preserved. Usage is tracked per local day even without limits, including Start now and retries but excluding manual cleanup. Restarting or clearing history does not reset usage.
+- Requests reserve input bytes plus maximum output, then settle against reported usage. Missing receipts retain the estimate. Costs use catalog or custom USD rates per million tokens, not provider invoices. A cost cap pauses requests if pricing is unknown. Budget pauses preserve progress until limits change or the day rolls over; automatic resumes still require idle conditions.
+- Automatic changes and manually accepted proposals have separate undo controls. Full-auto cleanup can permanently remove expired L1 records and unreferenced L0 transcripts; these deletions cannot be undone.
+- **Local rules** check exact duplicates from the same source, session and event with matching text, labels, type, retention and event time. They also cover specific summary retention errors and expired closing templates. Mixed clusters still go to the model. Version, protection and open-conflict checks still apply.
+- **Conflicts**: Full automatic makes a separate metered AI check for conflicts with matching labels, type and retention and a unique latest event. It uses the latest source text only if AI confirms supersession and quotes that source. Recency alone is not enough. Otherwise it keeps all versions. Replacement links stay local, and automatic replacements can be undone without deleting transcripts. Evidence from multiple sessions or agents prevents automatic cold-session cleanup.
+- **Skip** affects only the current proposal. **Don’t suggest again** stops proposals and automatic changes of the same type for the same unchanged sources. Manual cleanup is unaffected. Clearing history keeps these preferences. Reset them in **Settings** after the run ends.
+- During screening, Overview shows how many related memories the current batch has compared and when progress last changed. Matches do not count toward the scanned total. After 45 seconds without progress, the screening trails stop and the elapsed time remains visible. This does not pause the run. The orbiting star and animated dots indicate ongoing review or final checks, not a percentage. Text and progress remain available with reduced motion enabled.
+- **Results** shows the selected run’s scan and review progress immediately, then fills in screening, merge, decision, undo and cost figures. The library backlog is counted separately, so switching runs does not wait on a recount. L0 bytes refer to removed text, not free disk space. Retrieval compares equal windows before and after a run within 14 days of local trace retention. No queries are replayed. Nonempty results do not measure accuracy. Missing prices and unavailable historical metrics appear as a dash.
 - **Import from a folder**: point the app at any transcript folder and extract memories from it directly
 
 ### 🔎 Search, ranking & paginated browse
@@ -161,7 +177,7 @@ The published L2 working memory and L3 Profile no longer depend on clicking butt
 
 | Channel | Mechanism | Best for |
 |---------|-----------|----------|
-| Hook injection | SessionStart injects L2 once; UserPromptSubmit injects L3 every turn (content-fingerprint gated — unchanged turns cost zero tokens) | Working context at start, durable preferences throughout |
+| Automatic delivery (Hook) | Sends long-term preferences and working memory at session start. Later prompts skip unchanged preferences already sent in that session. | Working context at start, durable preferences throughout |
 | Shared-memory MCP (`hivedock-memory`) | Agents call `recall_memory` for semantic search on demand | Task-specific recall without bloating context |
 
 **One-click setup**: install / uninstall the shared-memory MCP into **Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, DeepSeek Harness, Gemini CLI, Antigravity**, and manage capture/injection hooks for all hook-capable Agents. Per-device data directory overrides are supported. Client bindings use the stable launcher; after a database schema upgrade, HiveDock retires memory sessions that cannot prove support for the new schema so clients reconnect to the published runtime. Same-schema sessions are left running. For detailed hook, key storage, and relay rules, see the [online Help Documentation](https://hivedock-mainpage-production.up.railway.app/docs).
@@ -253,12 +269,12 @@ One catalog defines your MCP servers; HiveDock writes each client's native confi
 
 ### 📊 Token usage analytics
 
-![Token usage analytics: local ledger, cache hit & fingerprint gate](Images/animations/usage-system.gif)
+![Token usage, cache hits and duplicate deliveries avoided](Images/animations/usage-system.gif)
 
 Aggregates real input / output / cache usage from local transcripts across Agents — coverage includes Codex, Claude Code, Qoder, WorkBuddy, MiniMax Code, Kimi, GitHub Copilot, Gemini CLI, OpenCode, OpenClaw, and more — aligned with how providers bill:
 
 - Summary dashboard plus per-session usage records and live session activity
-- Injection dashboard: per-source session/prompt injection counts, fingerprint-gate hit rate, and estimated token cost
+- Injection summary: automatic deliveries, share of prompts that avoided duplicate delivery, and estimated tokens per client. The interface shows outcomes; internal checks remain in the logs.
 
 <a id="ports"></a>
 

@@ -6,7 +6,7 @@ import { DeployDialog } from '../features/skills/components/DeployDialog'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listen } from '@tauri-apps/api/event'
-import { BookOpenText, Check, ChevronRight, FileCode2, FolderSync, RefreshCw, Search, Sparkles, Copy, CheckCheck, Hash, Globe, Rocket, ShieldCheck, Layers, RotateCcw, Loader2, Trash2, X } from 'lucide-react'
+import { BookOpenText, Check, ChevronRight, FileCode2, FolderSync, RefreshCw, Search, Sparkles, Copy, CheckCheck, Globe, Rocket, ShieldCheck, Layers, RotateCcw, Loader2, Trash2, X } from 'lucide-react'
 import { useConfirmDialog } from '../components/ConfirmDialog'
 import { VirtualList } from '../components/VirtualList'
 import { useSkillFields } from '../store/skillStore'
@@ -644,11 +644,10 @@ export const SkillLibrary = memo(function SkillLibrary({ active = true, onOpenPu
                       </span>
                       <button
                         onClick={() => copyHash(selected.item.hash)}
-                        className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 font-mono text-gray-500 transition hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700"
+                        className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 font-medium text-gray-700 transition hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
                       >
-                        <Hash size={11} />
-                        {selected.item.hash.slice(0, 16)}…
                         {copied ? <CheckCheck size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                        {t(copied ? 'skills.checksumCopied' : 'skills.copyChecksum')}
                       </button>
                       <span className={`rounded-full px-2 py-0.5 font-medium ${selected.item.status === 'published' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/10 text-amber-800 dark:text-amber-300'}`}>
                         {selected.item.status === 'published' ? t('skills.detailStatusPublished') : t('skills.detailStatusDraft')} · v{selected.item.version}
