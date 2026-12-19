@@ -425,7 +425,7 @@ Standard endpoint: `POST http://127.0.0.1:<hook-port>/telemetry/events/{codex|wo
 
 ## 🗺️ What's New
 
-> **Current version `v2.1.3`** — see the full release history in **[CHANGELOG.md](./CHANGELOG.md)** and **[Releases](https://github.com/Zafer-Liu/hivedock/releases/latest)**
+> **Current version `v2.2.0`** — see the full release history in **[CHANGELOG.md](./CHANGELOG.md)** and **[Releases](https://github.com/Zafer-Liu/hivedock/releases/latest)**
 
 **v2.0.0 Highlights**
 

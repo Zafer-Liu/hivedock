@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.2.0](https://github.com/Zafer-Liu/hivedock/compare/v2.1.3...v2.2.0) (2026-12-19)
+
+### Features
+
+* **memory:** add background memory dreaming and optimize dreaming UI ([6d26541](https://github.com/Zafer-Liu/hivedock/commit/6d26541eddfbe6bdf48248d2cea45ef0b819932c))
+
 ## [2.1.3](https://github.com/Zafer-Liu/hivedock/compare/v2.1.2...v2.1.3) (2026-12-15)
 
 ### Bug Fixes
