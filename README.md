@@ -8,8 +8,8 @@
 Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Kimi, Copilot, Gemini CLI & 10+ clients — locally, in one native desktop app.
 
 [![Version](https://img.shields.io/github/v/release/Zafer-Liu/hivedock?label=Version&color=blue)](./CHANGELOG.md)
-[![Website](https://img.shields.io/badge/Website-HiveDock-F5A623?style=flat-square)](https://hivedock-mainpage-production.up.railway.app)
-[![Help Docs](https://img.shields.io/badge/Help%20Docs-15%20Guides-D97706?style=flat-square)](https://hivedock-mainpage-production.up.railway.app/docs)
+[![Website](https://img.shields.io/badge/Website-HiveDock-F5A623?style=flat-square)](https://easysi.si)
+[![Help Docs](https://img.shields.io/badge/Help%20Docs-15%20Guides-D97706?style=flat-square)](https://easysi.si/docs)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Zafer-Liu/hivedock?style=flat-square)](https://github.com/Zafer-Liu/hivedock/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/hivedock/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/hivedock/actions)
@@ -21,7 +21,7 @@ Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Ki
 
 <a href="https://trendshift.io/repositories/49930?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-49930" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/49930/daily?language=Rust" alt="Zafer-Liu%2Fhivedock | Trendshift" width="250" height="55"/></a>
 
-[🌐 Website](https://hivedock-mainpage-production.up.railway.app) · [📖 Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [📝 Changelog](./CHANGELOG.md) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
+[🌐 Website](https://easysi.si) · [📖 Help Docs](https://easysi.si/docs) · [📝 Changelog](./CHANGELOG.md) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
 
 **[简体中文](./README_ZH.md)** | English
 
@@ -45,7 +45,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 - **📚 Shared Skill Library**: scan, diff, publish, and equip `SKILL.md` skills across agents with content-hash drift detection, one-click rollback, and a curated marketplace.
 - **🔌 Unified MCP Center**: define MCP servers once, fan out native configs to 10+ clients, discover tools, and observe calls and errors locally without prompts ever leaving your machine.
 - **🧰 Developer Utilities**: real token usage analytics, port killer, live network & proxy speed tester, visual Windows environment variable editor, backups, and AES-256-GCM encrypted cloud memory sync. Chinese/English with HiveDock (`hive-light` / `hive-dark`) and Fluent (`light` / `dark`) themes.
-- **📖 Standalone Website & Help Docs**: interactive architecture demos and all 15 bilingual Memory & MCP help guides live at **[hivedock-mainpage-production.up.railway.app](https://hivedock-mainpage-production.up.railway.app)** ([/docs](https://hivedock-mainpage-production.up.railway.app/docs)).
+- **📖 Standalone Website & Help Docs**: interactive architecture demos and all 15 bilingual Memory & MCP help guides live at **[easysi.si](https://easysi.si)** ([/docs](https://easysi.si/docs)).
 
 ---
 
@@ -180,7 +180,7 @@ The published L2 working memory and L3 Profile no longer depend on clicking butt
 | Automatic delivery (Hook) | Sends long-term preferences and working memory at session start. Later prompts skip unchanged preferences already sent in that session. | Working context at start, durable preferences throughout |
 | Shared-memory MCP (`hivedock-memory`) | Agents call `recall_memory` for semantic search on demand | Task-specific recall without bloating context |
 
-**One-click setup**: install / uninstall the shared-memory MCP into **Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, DeepSeek Harness, Gemini CLI, Antigravity**, and manage capture/injection hooks for all hook-capable Agents. Per-device data directory overrides are supported. Client bindings use the stable launcher; after a database schema upgrade, HiveDock retires memory sessions that cannot prove support for the new schema so clients reconnect to the published runtime. Same-schema sessions are left running. For detailed hook, key storage, and relay rules, see the [online Help Documentation](https://hivedock-mainpage-production.up.railway.app/docs).
+**One-click setup**: install / uninstall the shared-memory MCP into **Claude Code, Claude Desktop, Codex CLI, Codex Desktop, Qoder, WorkBuddy, MiniMax Code, Kimi, ZCode, DeepSeek Harness, Gemini CLI, Antigravity**, and manage capture/injection hooks for all hook-capable Agents. Per-device data directory overrides are supported. Client bindings use the stable launcher; after a database schema upgrade, HiveDock retires memory sessions that cannot prove support for the new schema so clients reconnect to the published runtime. Same-schema sessions are left running. For detailed hook, key storage, and relay rules, see the [online Help Documentation](https://easysi.si/docs).
 
 ### 🔗 DeepSeek Harness bridge plugin
 
@@ -432,10 +432,10 @@ Standard endpoint: `POST http://127.0.0.1:<hook-port>/telemetry/events/{codex|wo
 - ✅ **Full Rebrand to HiveDock** (`Zafer-Liu/hivedock`) — new app icons, Hive Light / Hive Dark themes, live event-driven client capture & distribution topology, showcase animations, and `hivedock-memory` built-in MCP server (with backward compatibility for legacy configs and data paths)
 - ✅ **History Detail Archival & Safe Compaction (SQLite v11)** — compress cold `PostToolUse` payloads and MCP injection details into monthly local Zstd shards with transparent reads, SHA-256 verification, full restore, disk-budget-guarded manual `VACUUM`, opt-in foreground-yielding background scheduling, plus ingestion-side `PostToolUse` compaction so memory extraction stays focused on user dialogue and agent replies
 - ✅ **Paginated Memory Browse & Architecture Cleanup (SQLite v10)** — covering-index pagination, pin-only rank refresh, separated 2s/10s/120s polling, modularized Rust/React code, removal of legacy MindMemOS sidecar and unused dependencies, and tightened UI copy without internal layer jargon
-- ✅ **Official Homepage & Dedicated Help Docs** ([Website](https://hivedock-mainpage-production.up.railway.app) · [Help Docs](https://hivedock-mainpage-production.up.railway.app/docs)) — 15 searchable bilingual Memory & MCP guides with interactive walkthroughs
+- ✅ **Official Homepage & Dedicated Help Docs** ([Website](https://easysi.si) · [Help Docs](https://easysi.si/docs)) — 15 searchable bilingual Memory & MCP guides with interactive walkthroughs
 - ✅ **Reliability Fixes** — improved Windows tray registration & HiDPI handling, `BEGIN IMMEDIATE` retry for transient SQLite lock contention during interactive semantic recall, and MCP tab/filter isolation
 
-📖 [Help Docs](https://hivedock-mainpage-production.up.railway.app/docs) · [Full Changelog (CHANGELOG.md)](./CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
+📖 [Help Docs](https://easysi.si/docs) · [Full Changelog (CHANGELOG.md)](./CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
 
 ---
 

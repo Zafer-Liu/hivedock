@@ -7,8 +7,8 @@
 **终结多 Agent 失忆与重复配置：用一个本地桌面应用，让 Claude Code、Codex、DeepSeek、Kimi、Copilot 等 10+ 客户端共享同一份记忆、Skills 与 MCP。**
 
 [![版本](https://img.shields.io/github/v/release/Zafer-Liu/hivedock?label=%E7%89%88%E6%9C%AC&color=blue)](./CHANGELOG.md)
-[![官网主页](https://img.shields.io/badge/官网主页-HiveDock-F5A623?style=flat-square)](https://hivedock-mainpage-production.up.railway.app)
-[![帮助文档](https://img.shields.io/badge/帮助文档-15%20篇指南-D97706?style=flat-square)](https://hivedock-mainpage-production.up.railway.app/docs)
+[![官网主页](https://img.shields.io/badge/官网主页-HiveDock-F5A623?style=flat-square)](https://easysi.si)
+[![帮助文档](https://img.shields.io/badge/帮助文档-15%20篇指南-D97706?style=flat-square)](https://easysi.si/docs)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Zafer-Liu/hivedock?style=flat-square)](https://github.com/Zafer-Liu/hivedock/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/hivedock/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/hivedock/actions)
@@ -20,7 +20,7 @@
 
 <a href="https://trendshift.io/repositories/49930?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-49930" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/49930/daily?language=Rust" alt="Zafer-Liu%2Fhivedock | Trendshift" width="250" height="55"/></a>
 
-[🌐 官网主页](https://hivedock-mainpage-production.up.railway.app) · [📖 帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [📝 更新日志](./CHANGELOG.md) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
+[🌐 官网主页](https://easysi.si) · [📖 帮助文档](https://easysi.si/docs) · [📝 更新日志](./CHANGELOG.md) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
 
 [English](./README.md) | **简体中文**
 
@@ -46,7 +46,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 - **📚 共享 Skill 装备库**：集中扫描、对比、发布与装备 `SKILL.md` 技能，支持内容哈希漂移检测、一键回滚与精选技能市场。
 - **🔌 统一 MCP 中枢**：一处维护服务配置，一键分发至 10+ 客户端原生格式，支持工具发现与本机调用观测（Prompt 与工具内容绝不离机）。
 - **🧰 开发者工具箱**：真实 Token 用量统计、端口占用清理、实时网络与代理测速、可视化环境变量编辑、配置备份与 AES-256-GCM 端到端加密云同步；支持中英文、HiveDock 招牌主题（`hive-light` / `hive-dark`）与 Fluent 明暗界面。
-- **📖 独立官网与帮助文档中心**：交互式原理演示与原应用内全部 15 篇中英双语帮助说明已整合上线至 **[hivedock-mainpage-production.up.railway.app](https://hivedock-mainpage-production.up.railway.app)**（[帮助文档直达](https://hivedock-mainpage-production.up.railway.app/docs)）。
+- **📖 独立官网与帮助文档中心**：交互式原理演示与原应用内全部 15 篇中英双语帮助说明已整合上线至 **[easysi.si](https://easysi.si)**（[帮助文档直达](https://easysi.si/docs)）。
 
 ---
 
@@ -181,7 +181,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 | Hook 自动发送 | 会话开始时发送长期偏好和工作记忆；后续提问时，已确认发送过且没有变化的偏好不会重复发送 | 开局获得工作背景，全程遵循长期偏好 |
 | 共享记忆 MCP（`hivedock-memory`） | Agent 按需调用 `recall_memory` 语义检索 | 只取任务相关记忆，控制上下文体积 |
 
-**一键接入：** 为 **Claude Code、Claude Desktop、Codex CLI、Codex Desktop、Qoder、WorkBuddy、MiniMax Code、Kimi、ZCode、DeepSeek Harness、Gemini CLI、Antigravity** 一键安装 / 卸载共享记忆 MCP，并为所有支持 Hook 的 Agent 管理采集与注入 Hook；数据目录支持按设备自定义。客户端通过稳定启动器连接；数据库结构升级后，HiveDock 会结束无法证明支持新结构的记忆服务会话，让客户端重连到已发布的运行副本；结构版本相同的会话保持运行。完整的 Hook、密钥隔离与观测规则详见 [在线帮助文档](https://hivedock-mainpage-production.up.railway.app/docs)。
+**一键接入：** 为 **Claude Code、Claude Desktop、Codex CLI、Codex Desktop、Qoder、WorkBuddy、MiniMax Code、Kimi、ZCode、DeepSeek Harness、Gemini CLI、Antigravity** 一键安装 / 卸载共享记忆 MCP，并为所有支持 Hook 的 Agent 管理采集与注入 Hook；数据目录支持按设备自定义。客户端通过稳定启动器连接；数据库结构升级后，HiveDock 会结束无法证明支持新结构的记忆服务会话，让客户端重连到已发布的运行副本；结构版本相同的会话保持运行。完整的 Hook、密钥隔离与观测规则详见 [在线帮助文档](https://easysi.si/docs)。
 
 ### 🔗 DeepSeek Harness 桥接插件
 
@@ -441,10 +441,10 @@ Windows 的 `npm run dev` 会将 Cargo 构建目录设为 Medium 完整性，避
 - ✅ **品牌全面升级为 HiveDock**（`Zafer-Liu/hivedock`）——全新图标、蜂巢浅色/暗金主题、实时事件驱动的客户端采集与记忆分发拓扑图、动态演示素材，以及内置共享记忆 MCP `hivedock-memory`（自动兼容既有配置与本地/云端数据目录）
 - ✅ **历史明细归档、安全收缩与写入止血（SQLite v11）**——支持将超期 `PostToolUse` 载荷与 MCP 注入详情压缩外置到本地 Zstd 分片并透明回读，提供 SHA-256 校验、还原回库、孤儿清理、2.2 倍磁盘预算保护的手动 `VACUUM` 与默认关闭的前台让出后台定时归档；同时在 Hook 写入侧瘦身 `PostToolUse`，让记忆提取聚焦用户对话与助手回复
 - ✅ **记忆分页浏览、架构精简与文案审校（SQLite v10）**——覆盖索引分页加载、置顶仅刷新已加载排名、2s/10s/120s 轮询分离、模块化拆分前后端大文件、彻底下线遗留 MindMemOS sidecar 与零引用依赖，并清理界面冗余修饰与内部层级代号
-- ✅ **全新官网主页与独立帮助文档中心**（[官网](https://hivedock-mainpage-production.up.railway.app) · [帮助文档](https://hivedock-mainpage-production.up.railway.app/docs)）——15 篇双语记忆与 MCP 帮助指南及交互式演示
+- ✅ **全新官网主页与独立帮助文档中心**（[官网](https://easysi.si) · [帮助文档](https://easysi.si/docs)）——15 篇双语记忆与 MCP 帮助指南及交互式演示
 - ✅ **稳定性修复**——修复 Windows 托盘延迟注册与高 DPI 图标适配、交互式语义检索租约瞬时写锁竞争（`BEGIN IMMEDIATE` + 预算内重试）及 MCP 切页状态串态问题
 
-📖 [在线帮助文档](https://hivedock-mainpage-production.up.railway.app/docs) · [查看完整更新日志（CHANGELOG.md）](./CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
+📖 [在线帮助文档](https://easysi.si/docs) · [查看完整更新日志（CHANGELOG.md）](./CHANGELOG.md) · [Releases](https://github.com/Zafer-Liu/hivedock/releases)
 
 ---
 
