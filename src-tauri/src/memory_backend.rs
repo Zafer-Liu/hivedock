@@ -71,6 +71,19 @@ pub(crate) fn refinement_semantic_neighbours(
     local_semantic::search_refinement(store, config, memory_id, query, 5, domains, budget)
 }
 
+/// Offline warm-vector reader for Memory Dreaming Light Sleep clustering.
+/// Returns an empty map when semantic search is unconfigured or cold.
+pub(crate) fn dream_cached_vectors(
+    store: &crate::telemetry_store::TelemetryStore,
+    items: &[(String, String)],
+    budget: &crate::memory_retrieval::RecallBudget,
+) -> std::collections::HashMap<String, Vec<f32>> {
+    let Ok(Some(config)) = semantic_config_read_with_budget(store, Some(budget)) else {
+        return std::collections::HashMap::new();
+    };
+    local_semantic::load_dream_cached_vectors(config, items, budget).unwrap_or_default()
+}
+
 /// Queue a bounded native refresh after an approved refinement mutation. The
 /// cache is disposable; foreground retrieval always rechecks the L1 ledger.
 pub(crate) fn queue_refined_l1_index(store: crate::telemetry_store::TelemetryStore) -> Result<(), String> {

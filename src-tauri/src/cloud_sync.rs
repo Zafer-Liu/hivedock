@@ -357,25 +357,28 @@ fn http_client() -> reqwest::blocking::Client {
 // ---------- Tauri 命令 ----------
 
 #[tauri::command]
-pub fn cloud_vault_get_settings(
+pub async fn cloud_vault_get_settings(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<CloudVaultSettingsView, String> {
-    let config = vault_config(&telemetry)?;
-    Ok(CloudVaultSettingsView {
-        kind: config.remote.kind.as_str().to_string(),
-        url: config.remote.url,
-        user: config.remote.user,
-        pat_set: !config.remote.credential.is_empty(),
-        password_set: !config.password.is_empty(),
-        endpoint: config.remote.endpoint,
-        region: config.remote.region,
-        path_style: config.remote.path_style,
-        enabled: config.enabled,
-        auto_interval_min: telemetry
-            .app_setting_get::<i64>(SETTING_AUTO_INTERVAL_MIN)
-            .unwrap_or(0),
-        sync_models: config.sync_models,
-    })
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = vault_config(&store)?;
+        Ok(CloudVaultSettingsView {
+            kind: config.remote.kind.as_str().to_string(),
+            url: config.remote.url,
+            user: config.remote.user,
+            pat_set: !config.remote.credential.is_empty(),
+            password_set: !config.password.is_empty(),
+            endpoint: config.remote.endpoint,
+            region: config.remote.region,
+            path_style: config.remote.path_style,
+            enabled: config.enabled,
+            auto_interval_min: store
+                .app_setting_get_readonly::<i64>(SETTING_AUTO_INTERVAL_MIN)
+                .unwrap_or(0),
+            sync_models: config.sync_models,
+        })
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -584,10 +587,12 @@ pub async fn cloud_vault_pull(app: tauri::AppHandle) -> Result<CloudSyncReport, 
 }
 
 #[tauri::command]
-pub fn cloud_vault_list_conflicts(
+pub async fn cloud_vault_list_conflicts(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<Vec<CloudSyncConflict>, String> {
-    telemetry.cloud_sync_conflicts()
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.cloud_sync_conflicts())
+        .await.map_err(|error| error.to_string())?
 }
 
 /// Resolving is deliberately local and deterministic: it applies the selected
@@ -727,34 +732,37 @@ pub fn cloud_vault_resolve_conflict(
 }
 
 #[tauri::command]
-pub fn cloud_vault_status(
+pub async fn cloud_vault_status(
     telemetry: State<'_, TelemetryStore>,
 ) -> Result<CloudVaultStatus, String> {
-    let config = vault_config(&telemetry)?;
-    let enabled = config.enabled;
-    let target_ready = if config.remote.kind == RemoteKind::Baidu {
-        crate::baidu_gateway::setup()?.ready
-    } else {
-        !config.remote.url.trim().is_empty() && !config.remote.credential.is_empty()
-    };
-    let configured = target_ready && !config.password.is_empty();
-    let dirty = telemetry
-        .cloud_sync_meta_rows()?
-        .iter()
-        .filter(|(_, _, _, state, _)| state == "dirty")
-        .count() as u32;
-    let conflicts = telemetry.cloud_sync_conflicts()?.len() as u32;
-    Ok(CloudVaultStatus {
-        configured,
-        enabled,
-        dirty,
-        conflicts,
-        last_sync_at: telemetry.app_setting_get(SETTING_LAST_SYNC),
-        last_report: telemetry.app_setting_get("cloud_vault.last_report"),
-        auto_interval_min: telemetry
-            .app_setting_get::<i64>(SETTING_AUTO_INTERVAL_MIN)
-            .unwrap_or(0),
-    })
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = vault_config(&store)?;
+        let enabled = config.enabled;
+        let target_ready = if config.remote.kind == RemoteKind::Baidu {
+            crate::baidu_gateway::setup()?.ready
+        } else {
+            !config.remote.url.trim().is_empty() && !config.remote.credential.is_empty()
+        };
+        let configured = target_ready && !config.password.is_empty();
+        let dirty = store
+            .cloud_sync_meta_rows()?
+            .iter()
+            .filter(|(_, _, _, state, _)| state == "dirty")
+            .count() as u32;
+        let conflicts = store.cloud_sync_conflicts()?.len() as u32;
+        Ok(CloudVaultStatus {
+            configured,
+            enabled,
+            dirty,
+            conflicts,
+            last_sync_at: store.app_setting_get_readonly(SETTING_LAST_SYNC),
+            last_report: store.app_setting_get_readonly("cloud_vault.last_report"),
+            auto_interval_min: store
+                .app_setting_get_readonly::<i64>(SETTING_AUTO_INTERVAL_MIN)
+                .unwrap_or(0),
+        })
+    }).await.map_err(|error| error.to_string())?
 }
 
 /// 定时同步调度：每分钟检查一次设置（改设置无需重启），

@@ -186,48 +186,52 @@ fn config_status(config: &MemoryDomainConfig) -> MemoryDomainConfigStatus {
 }
 
 #[tauri::command]
-pub fn memory_domain_config_get() -> Result<MemoryDomainConfigStatus, String> {
-    let store = domain_store()?;
-    Ok(config_status(&load_config(&store)?))
+pub async fn memory_domain_config_get() -> Result<MemoryDomainConfigStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = domain_store()?;
+        Ok(config_status(&load_config(&store)?))
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn memory_domain_config_set(
+pub async fn memory_domain_config_set(
     update: MemoryDomainConfigUpdate,
 ) -> Result<MemoryDomainConfigStatus, String> {
-    let store = domain_store()?;
-    let current = load_config(&store)?;
-    let api_key = if update.clear_api_key {
-        String::new()
-    } else {
-        match update.api_key.as_deref().map(str::trim) {
-            Some(key) if !key.is_empty() => key.to_string(),
-            _ => current.api_key,
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = domain_store()?;
+        let current = load_config(&store)?;
+        let api_key = if update.clear_api_key {
+            String::new()
+        } else {
+            match update.api_key.as_deref().map(str::trim) {
+                Some(key) if !key.is_empty() => key.to_string(),
+                _ => current.api_key,
+            }
+        };
+        let proxy = update.proxy.prepare_for_storage(Some(&current.proxy))?;
+        let mut config = normalize_config(MemoryDomainConfig {
+            enabled: update.enabled,
+            provider: update.provider,
+            endpoint: update.endpoint,
+            model: update.model,
+            api_key,
+            timeout_ms: update.timeout_ms,
+            tag_threshold: update.tag_threshold,
+            route_threshold: update.route_threshold,
+            second_threshold: update.second_threshold,
+            proxy,
+        })?;
+        if config.provider == "jev" && config.api_key.is_empty() {
+            if let Ok(key) = std::env::var("TYPESAFE_API_KEY") {
+                config.api_key = key.trim().to_string();
+            }
         }
-    };
-    let proxy = update.proxy.prepare_for_storage(Some(&current.proxy))?;
-    let mut config = normalize_config(MemoryDomainConfig {
-        enabled: update.enabled,
-        provider: update.provider,
-        endpoint: update.endpoint,
-        model: update.model,
-        api_key,
-        timeout_ms: update.timeout_ms,
-        tag_threshold: update.tag_threshold,
-        route_threshold: update.route_threshold,
-        second_threshold: update.second_threshold,
-        proxy,
-    })?;
-    if config.provider == "jev" && config.api_key.is_empty() {
-        if let Ok(key) = std::env::var("TYPESAFE_API_KEY") {
-            config.api_key = key.trim().to_string();
+        if config.enabled && config.provider == "jev" && config.api_key.is_empty() {
+            return Err("启用 JEV 前请配置 TYPESAFE_API_KEY".into());
         }
-    }
-    if config.enabled && config.provider == "jev" && config.api_key.is_empty() {
-        return Err("启用 JEV 前请配置 TYPESAFE_API_KEY".into());
-    }
-    store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config)?;
-    Ok(config_status(&config))
+        store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config)?;
+        Ok(config_status(&config))
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -996,44 +1000,48 @@ pub struct MemoryDomainUpsertInput {
 }
 
 #[tauri::command]
-pub fn memory_domain_upsert(input: MemoryDomainUpsertInput) -> Result<MemoryDomain, String> {
-    let name = input.name.trim();
-    if name.is_empty() || name.chars().count() > 80 {
-        return Err("主题名称需为 1–80 个字符".into());
-    }
-    if input.description.chars().count() > 500 {
-        return Err("主题定义不能超过 500 个字符".into());
-    }
-    let mut aliases = input.aliases.into_iter()
-        .map(|alias| alias.trim().to_string())
-        .filter(|alias| !alias.is_empty())
-        .collect::<Vec<_>>();
-    aliases.sort();
-    aliases.dedup();
-    if aliases.len() > 20 || aliases.iter().any(|alias| alias.chars().count() > 40) {
-        return Err("主题别名最多 20 个，每个不超过 40 字符".into());
-    }
-    if input.id.as_deref().is_some_and(|id| id.trim().is_empty()) {
-        return Err("主题 ID 不能为空".into());
-    }
-    domain_store()?.save_memory_domain(
-        input.id.as_deref(),
-        name,
-        input.description.trim(),
-        &aliases,
-        input.enabled,
-    )
+pub async fn memory_domain_upsert(input: MemoryDomainUpsertInput) -> Result<MemoryDomain, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = input.name.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            return Err("主题名称需为 1–80 个字符".into());
+        }
+        if input.description.chars().count() > 500 {
+            return Err("主题定义不能超过 500 个字符".into());
+        }
+        let mut aliases = input.aliases.into_iter()
+            .map(|alias| alias.trim().to_string())
+            .filter(|alias| !alias.is_empty())
+            .collect::<Vec<_>>();
+        aliases.sort();
+        aliases.dedup();
+        if aliases.len() > 20 || aliases.iter().any(|alias| alias.chars().count() > 40) {
+            return Err("主题别名最多 20 个，每个不超过 40 字符".into());
+        }
+        if input.id.as_deref().is_some_and(|id| id.trim().is_empty()) {
+            return Err("主题 ID 不能为空".into());
+        }
+        domain_store()?.save_memory_domain(
+            input.id.as_deref(),
+            name,
+            input.description.trim(),
+            &aliases,
+            input.enabled,
+        )
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn memory_domain_delete(id: String) -> Result<(), String> {
-    if id.trim().is_empty() {
-        return Err("主题 ID 不能为空".into());
-    }
-    if id.trim() == crate::telemetry_store::PLAZA_DOMAIN_ID {
-        return Err("「广场获取」标签用于集中管理广场获取的记忆，不能删除；请在蜂巢广场卸载对应卡片".into());
-    }
-    domain_store()?.delete_memory_domain(id.trim())
+pub async fn memory_domain_delete(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if id.trim().is_empty() {
+            return Err("主题 ID 不能为空".into());
+        }
+        if id.trim() == crate::telemetry_store::PLAZA_DOMAIN_ID {
+            return Err("「广场获取」标签用于集中管理广场获取的记忆，不能删除；请在蜂巢广场卸载对应卡片".into());
+        }
+        domain_store()?.delete_memory_domain(id.trim())
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[derive(Clone, Serialize)]
@@ -1070,8 +1078,9 @@ fn classification_status_with_store(store: &TelemetryStore) -> Result<MemoryDoma
 /// Read persisted progress without calling the decision model. The page can
 /// reconstruct its queue after an interruption, including partially saved batches.
 #[tauri::command]
-pub fn memory_domain_classification_status() -> Result<MemoryDomainClassificationStatus, String> {
-    classification_status_with_store(&domain_store()?)
+pub async fn memory_domain_classification_status() -> Result<MemoryDomainClassificationStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || classification_status_with_store(&domain_store()?))
+        .await.map_err(|error| error.to_string())?
 }
 
 // SQLite's busy timeout and bounded retries may wait for an independent MCP

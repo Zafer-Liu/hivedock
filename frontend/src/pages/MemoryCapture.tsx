@@ -9,7 +9,8 @@ import { useVisiblePolling } from '../hooks/useVisiblePolling'
 import { ErrorRecovery, type RecoveryTarget } from '../components/ErrorRecovery'
 import type { HookStatus } from '../types/memory'
 import { MemoryBreadcrumb } from '../components/MemoryBreadcrumb'
-import { displayFullTime } from '../components/ConversationDialog'
+import { displayFullTime, sourceLabel } from '../components/ConversationDialog'
+import { extractionFailure, memoryMessage } from '../lib/memoryMessages'
 import { isCaptureReady, isInjectionReady } from '../lib/memoryAgentStatus'
 
 type HookAgentType = 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'dsh' | 'gemini' | 'antigravity'
@@ -125,7 +126,7 @@ export const MemoryCapture = memo(function MemoryCapture({ onBack, onOpenInjecti
           <div><MemoryBreadcrumb currentKey="memory.capture.title" onBack={onBack} /><h1 className="mt-1 font-semibold tracking-tight">{t('memory.capture.title')}</h1><p className="mt-1 max-w-2xl text-sm leading-6 text-slate-500 dark:text-slate-400">{t('memory.capture.desc')}</p></div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {notice && <span className={`rounded-lg px-3 py-2 text-xs ${notice.kind === 'ok' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`} role="status">{notice.text}</span>}
+          {notice && <span className={`rounded-lg px-3 py-2 text-xs ${notice.kind === 'ok' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-700 dark:text-red-300'}`} role="status">{notice.kind === 'err' ? memoryMessage(notice.text, t) : notice.text}</span>}
           <button type="button" onClick={() => { void handleRefresh() }} disabled={refreshing} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"><RefreshCw size={15} className={refreshing ? 'animate-spin motion-reduce:animate-none' : ''} />{t('memory.capture.refreshStatus')}</button>
         </div>
       </header>
@@ -230,9 +231,11 @@ export const MemoryCapture = memo(function MemoryCapture({ onBack, onOpenInjecti
                 <div key={`${log.at}-${log.state}-${log.detail}-${i}`} className="flex min-w-0 items-start gap-2 py-2 text-xs text-slate-600 dark:text-slate-300">
                   <span className="shrink-0 font-mono text-slate-500">{log.at}</span>
                   <span className={`shrink-0 rounded px-1.5 ${log.state === 'retrying' ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : log.state === 'working' ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300' : log.state === 'failed' ? 'bg-red-500/10 text-red-700 dark:text-red-300' : 'bg-violet-500/10 text-violet-600 dark:text-violet-400'}`}>
-                    {log.state === 'retrying' ? t('memory.capture.recordRetrying') : log.state === 'working' ? t('memory.capture.recordWorking') : log.state === 'failed' ? t('memory.capture.recordFailed') : t('memory.capture.recordStored')}
+                    {log.state === 'retrying' ? t('memory.capture.recordRetrying') : log.state === 'working' ? t('memory.capture.recordWorking') : log.state === 'failed' ? t('memory.capture.recordFailed') : log.state === 'cancelled' ? t('memory.capture.recordCancelled') : t('memory.capture.recordStored')}
                   </span>
-                  <span className="min-w-0 flex-1 break-words" title={log.detail}>{log.detail}</span>
+                  <span className="min-w-0 flex-1 break-words">{log.detail.startsWith('整理失败，已重试 3 次：')
+                    ? extractionFailure(log.detail.slice('整理失败，已重试 3 次：'.length), t)
+                    : memoryMessage(log.detail, t)}</span>
                 </div>
               ))}
           </div>
@@ -273,7 +276,7 @@ export const MemoryCapture = memo(function MemoryCapture({ onBack, onOpenInjecti
                         : t('memory.recordConversationUnavailable')
                 return <div key={event.id} className="px-3 py-2.5 text-xs">
                   <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
-                    <div className="min-w-0"><div className="flex flex-wrap items-center gap-1.5"><span className="rounded bg-violet-500/10 px-1.5 py-0.5 font-medium text-violet-700 dark:text-violet-300">{event.source}</span><span className="text-gray-700 dark:text-gray-200">{event.event_type}</span><span className="font-mono text-gray-500">{event.session_id}</span></div><p className="mt-1 truncate text-gray-500 dark:text-gray-400">{displayFullTime(event.occurred_at)}</p></div>
+                    <div className="min-w-0"><div className="flex flex-wrap items-center gap-1.5"><span className="rounded bg-violet-500/10 px-1.5 py-0.5 font-medium text-violet-700 dark:text-violet-300">{sourceLabel(event.source)}</span><span className="text-gray-700 dark:text-gray-200">{t(`memory.capture.event_${event.event_type}`, { defaultValue: t('memory.capture.eventOther') })}</span></div><p className="mt-1 truncate text-gray-500 dark:text-gray-400">{displayFullTime(event.occurred_at)}</p></div>
                     <span className={event.token_source === 'reported' ? 'self-center font-mono text-gray-700 dark:text-gray-200' : 'self-center text-gray-500'}>{event.token_source === 'reported' ? `${tokenTotal.toLocaleString()} tokens` : t('memory.tokenUnavailable')}</span>
                   </div>
                   {(event.event_type === 'Stop' || event.conversation_state === 'purged') && <div className={`mt-2 rounded-md px-2.5 py-2 ${event.conversation_state === 'full' ? 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-200' : 'bg-gray-100 text-gray-600 dark:bg-gray-700/60 dark:text-gray-300'}`}>

@@ -1,0 +1,413 @@
+/* One continuous sky, with an opaque reading area on the left. */
+.dream-scene {
+  --dream-paper: #eef5fc;
+  --dream-zenith: #4962ad;
+  --dream-horizon: #a4c9f3;
+  --dream-mist: #dcecff;
+  --dream-far: #86addb;
+  --dream-near: #527eb7;
+  --dream-light: #fff4c6;
+  --dream-star: #fff;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-items: center;
+  min-height: 196px;
+  overflow: hidden;
+  background: var(--dream-paper);
+  border: 1px solid var(--app-stroke);
+  border-radius: 8px;
+  color: var(--app-text);
+  container-type: inline-size;
+}
+
+/* ── Shared Fluent surfaces, controls, badges, banners & progress ── */
+.dream-card {
+  background: var(--app-surface);
+  border: 1px solid var(--app-stroke);
+  border-radius: 8px;
+}
+.dream-card-layer {
+  background: var(--app-layer);
+  border: 1px solid var(--app-stroke);
+  border-radius: 8px;
+}
+.dream-btn,
+.dream-btn-primary,
+.dream-btn-danger,
+.dream-btn-ghost {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: background-color 120ms var(--app-ease), border-color 120ms var(--app-ease), color 120ms var(--app-ease), filter 120ms var(--app-ease);
+}
+.dream-btn {
+  border: 1px solid var(--app-control-stroke);
+  border-bottom-color: var(--app-control-bottom);
+  background: var(--app-surface);
+  color: var(--app-text);
+}
+.dream-btn:enabled:hover { background: var(--app-hover); }
+.dream-btn-primary {
+  border: 1px solid transparent;
+  background: var(--app-accent);
+  color: var(--app-surface);
+}
+.dream-btn-primary:enabled:hover { filter: brightness(0.94); }
+.dream-btn-danger {
+  border: 1px solid color-mix(in srgb, #dc2626 30%, transparent);
+  background: var(--app-surface);
+  color: #b91c1c;
+}
+.dream-btn-danger:enabled:hover { background: color-mix(in srgb, #dc2626 8%, var(--app-surface)); }
+.dark .dream-btn-danger,
+:root[data-theme="hive-dark"] .dream-btn-danger {
+  border-color: color-mix(in srgb, #f87171 36%, transparent);
+  color: #fca5a5;
+}
+.dark .dream-btn-danger:enabled:hover,
+:root[data-theme="hive-dark"] .dream-btn-danger:enabled:hover {
+  background: color-mix(in srgb, #f87171 12%, var(--app-surface));
+}
+.dream-btn-ghost {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--app-secondary);
+}
+.dream-btn-ghost:enabled:hover {
+  background: var(--app-hover);
+  color: var(--app-text);
+}
+.dream-btn:disabled,
+.dream-btn-primary:disabled,
+.dream-btn-danger:disabled,
+.dream-btn-ghost:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.dream-btn:enabled:active,
+.dream-btn-primary:enabled:active,
+.dream-btn-danger:enabled:active { transform: scale(0.985); }
+
+.dream-input {
+  min-width: 0;
+  min-height: 32px;
+  border: 1px solid var(--app-control-stroke);
+  border-bottom-color: var(--app-control-bottom);
+  border-radius: 6px;
+  background: var(--app-surface);
+  padding: 5px 10px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-text);
+  transition: border-color 120ms var(--app-ease), background-color 120ms var(--app-ease);
+}
+.dream-input:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.dream-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 9999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dream-badge[data-tone="neutral"] {
+  background: var(--app-hover);
+  color: var(--app-secondary);
+  border: 1px solid var(--app-stroke);
+}
+.dream-badge[data-tone="accent"] {
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+  border: 1px solid color-mix(in srgb, var(--app-accent) 22%, transparent);
+}
+.dream-badge[data-tone="success"] {
+  background: color-mix(in srgb, #10b981 12%, transparent);
+  color: #047857;
+  border: 1px solid color-mix(in srgb, #10b981 24%, transparent);
+}
+.dream-badge[data-tone="warning"] {
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: #92400e;
+  border: 1px solid color-mix(in srgb, #f59e0b 28%, transparent);
+}
+.dream-badge[data-tone="danger"] {
+  background: color-mix(in srgb, #ef4444 12%, transparent);
+  color: #b91c1c;
+  border: 1px solid color-mix(in srgb, #ef4444 26%, transparent);
+}
+.dark .dream-badge[data-tone="success"],
+:root[data-theme="hive-dark"] .dream-badge[data-tone="success"] { color: #6ee7b7; }
+.dark .dream-badge[data-tone="warning"],
+:root[data-theme="hive-dark"] .dream-badge[data-tone="warning"] { color: #fcd34d; }
+.dark .dream-badge[data-tone="danger"],
+:root[data-theme="hive-dark"] .dream-badge[data-tone="danger"] { color: #fca5a5; }
+
+.dream-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--app-stroke);
+  background: var(--app-layer);
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--app-text);
+}
+.dream-banner[data-tone="info"] {
+  border-color: color-mix(in srgb, var(--app-accent) 26%, transparent);
+  background: var(--app-accent-soft);
+}
+.dream-banner[data-tone="success"] {
+  border-color: color-mix(in srgb, #10b981 28%, transparent);
+  background: color-mix(in srgb, #10b981 10%, var(--app-surface));
+  color: #065f46;
+}
+.dream-banner[data-tone="warning"] {
+  border-color: color-mix(in srgb, #f59e0b 32%, transparent);
+  background: color-mix(in srgb, #f59e0b 10%, var(--app-surface));
+  color: #78350f;
+}
+.dream-banner[data-tone="danger"] {
+  border-color: color-mix(in srgb, #ef4444 30%, transparent);
+  background: color-mix(in srgb, #ef4444 10%, var(--app-surface));
+  color: #991b1b;
+}
+.dark .dream-banner[data-tone="success"],
+:root[data-theme="hive-dark"] .dream-banner[data-tone="success"] { color: #a7f3d0; }
+.dark .dream-banner[data-tone="warning"],
+:root[data-theme="hive-dark"] .dream-banner[data-tone="warning"] { color: #fde68a; }
+.dark .dream-banner[data-tone="danger"],
+:root[data-theme="hive-dark"] .dream-banner[data-tone="danger"] { color: #fecaca; }
+
+.dream-progress {
+  height: 6px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--app-stroke);
+}
+.dream-progress-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 9999px;
+  background: var(--app-accent);
+  transform-origin: left center;
+  transition: transform 220ms var(--app-ease);
+}
+.dream-progress-fill[data-tone="warning"] { background: #d97706; }
+.dream-progress-fill[data-tone="danger"] { background: #dc2626; }
+.dark .dream-progress-fill[data-tone="warning"],
+:root[data-theme="hive-dark"] .dream-progress-fill[data-tone="warning"] { background: #f59e0b; }
+.dark .dream-progress-fill[data-tone="danger"],
+:root[data-theme="hive-dark"] .dream-progress-fill[data-tone="danger"] { background: #ef4444; }
+
+.dream-divider-v {
+  width: 1px;
+  height: 18px;
+  background: var(--app-stroke);
+  flex-shrink: 0;
+}
+
+.dream-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  color: var(--app-secondary);
+  transition: background-color 120ms var(--app-ease), color 120ms var(--app-ease);
+}
+.dream-icon-btn:enabled:hover { background: var(--app-hover); color: var(--app-text); }
+.dream-icon-btn[data-danger="true"]:enabled:hover {
+  background: color-mix(in srgb, #ef4444 10%, transparent);
+  color: #b91c1c;
+}
+.dark .dream-icon-btn[data-danger="true"]:enabled:hover,
+:root[data-theme="hive-dark"] .dream-icon-btn[data-danger="true"]:enabled:hover {
+  color: #fca5a5;
+}
+.dream-icon-btn:disabled { cursor: not-allowed; opacity: 0.5; }
+
+.dream-tabs {
+  scrollbar-width: none;
+}
+.dream-tabs::-webkit-scrollbar { display: none; }
+.dark .dream-scene {
+  --dream-paper: #182439;
+  --dream-zenith: #101836;
+  --dream-horizon: #40578e;
+  --dream-mist: #7e9fc6;
+  --dream-far: #324b7b;
+  --dream-near: #192c52;
+  --dream-light: #c9f5ff;
+  --dream-star: #dcf6ff;
+}
+:root[data-theme="hive-light"] .dream-scene {
+  --dream-paper: #fcf4e5;
+  --dream-zenith: #89678c;
+  --dream-horizon: #efb591;
+  --dream-mist: #fff0d1;
+  --dream-far: #d89c77;
+  --dream-near: #966a69;
+  --dream-light: #fff0bb;
+}
+:root[data-theme="hive-dark"] .dream-scene {
+  --dream-paper: #251d1a;
+  --dream-zenith: #211936;
+  --dream-horizon: #875357;
+  --dream-mist: #e2a866;
+  --dream-far: #613b42;
+  --dream-near: #382329;
+  --dream-light: #ffdc84;
+  --dream-star: #fff1c8;
+}
+.dream-scene[data-compact="true"] { min-height: 154px; }
+.dream-scene-art {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: -1;
+  width: min(68%, 760px);
+  height: 100%;
+  pointer-events: none;
+  mask-image: linear-gradient(to right, transparent 0%, transparent 18%, black 60%);
+}
+.dream-scene[data-compact="true"] .dream-scene-art { max-width: 530px; }
+.dream-scene-content {
+  padding: 22px clamp(18px, 3cqi, 36px);
+  width: 56%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dream-scene-content :where(p, time, dt) { color: inherit; }
+.dream-scene-content :where(time, dt) { opacity: .82; }
+.dream-scene-content dl > div { padding-block: 6px; }
+.dream-scene[data-state="paused"] .dream-scene-art,
+.dream-scene[data-state="failed"] .dream-scene-art { opacity: .68; }
+.dream-flare { transform-box: fill-box; transform-origin: center; opacity: .72; }
+.dream-scene[data-state="complete"] .dream-flare { opacity: 1; }
+.dream-sweep { --dash: 1; stroke-dasharray: var(--dash) 110; opacity: 0; }
+.dream-tail { --dash: 9; }
+.dream-scan-activity { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.dream-scan-activity::before {
+  content: '';
+  flex: 0 0 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--app-accent);
+}
+.dream-scene[data-screening="waiting"] .dream-scan-activity::before { background: var(--app-secondary); }
+.dream-scene[data-screening="waiting"][data-reviewing="false"] .dream-scene-art { opacity: .72; }
+/* The activity cue is independent of the numeric progress bar. */
+.dream-activity, .dream-orbit { display: none; }
+.dream-activity > i {
+  width: .25em;
+  height: .25em;
+  min-width: 3px;
+  min-height: 3px;
+  border-radius: 50%;
+  background: var(--app-accent);
+}
+.dream-scene[data-offscreen], .dream-activity[data-offscreen] { --dream-play: paused; }
+.dream-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr)); gap: 24px 36px; }
+.dream-results > * { min-width: 0; }
+/* Give the SVG room to crop its edges without cutting into the crescent
+   when long labels make the scene taller in a narrow content pane. */
+@container (max-width: 44rem) {
+  .dream-scene-content { width: 62%; padding: 16px; }
+  .dream-scene-art { width: 86%; mask-image: linear-gradient(to right, transparent 50%, black 71%); }
+}
+@container (max-width: 30rem) {
+  .dream-scene-content { width: 100%; padding-bottom: 110px; }
+  .dream-scene-art { inset: auto 0 0; width: 100%; height: 110px; mask-image: linear-gradient(to bottom, transparent, black 35%); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dream-scene-art { transition: opacity 180ms var(--app-ease); }
+  .dream-scene[data-compact="true"] .dream-moon { animation: dream-rise 540ms var(--app-ease); }
+  .dream-scene[data-state="running"] .dream-moon { animation: dream-rise 420ms var(--app-ease); }
+  .dream-orbit { display: inline; }
+  .dream-comet {
+    transform-origin: 0 0;
+    animation: dream-revolve 3.6s linear infinite;
+  }
+  .dream-activity { display: inline-flex; flex-shrink: 0; align-items: center; gap: .18em; }
+  .dream-activity > i { animation: dream-beat 1.2s ease-in-out infinite; }
+  .dream-activity > i:nth-child(2) { animation-delay: -1s; }
+  .dream-activity > i:nth-child(3) { animation-delay: -.8s; }
+  .dream-trail:nth-child(2) { --arrival-delay: 100ms; }
+  .dream-trail:nth-child(3) { --arrival-delay: 190ms; }
+  .dream-sweep { animation: dream-gather 1080ms cubic-bezier(.35,0,.2,1) var(--arrival-delay, 0ms) both; }
+  .dream-scene[data-screening="live"] .dream-trail:nth-child(2) { --arrival-delay: -1s; }
+  .dream-scene[data-screening="live"] .dream-trail:nth-child(3) { --arrival-delay: -2s; }
+  .dream-scene[data-screening="live"] .dream-sweep {
+    animation-duration: 3s;
+    animation-iteration-count: infinite;
+    animation-timing-function: ease-in-out;
+  }
+  .dream-scene[data-screening="live"] .dream-scan-activity::before {
+    animation: dream-signal 1.5s ease-in-out infinite alternate;
+  }
+  .dream-comet, .dream-activity > i, .dream-sweep,
+  .dream-scene[data-screening="live"] .dream-scan-activity::before {
+    animation-play-state: var(--dream-play, running);
+  }
+  .dream-scene[data-state="complete"] .dream-flare { animation: dream-settle 620ms var(--app-ease); }
+  .dream-scene[data-state="complete"] .dream-moon { animation: dream-rise 540ms var(--app-ease); }
+  .dream-tabs button[aria-current="page"]::after { animation: dream-select 180ms var(--app-ease); }
+}
+.dream-tabs button { position: relative; }
+.dream-tabs button[aria-current="page"]::after {
+  content: '';
+  position: absolute;
+  inset: auto 8px 0;
+  height: 2.5px;
+  border-radius: 2px 2px 0 0;
+  background: var(--app-accent);
+}
+@keyframes dream-rise {
+  from { transform: translateY(12px); opacity: .35; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes dream-revolve {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes dream-beat {
+  0%, 65%, 100% { opacity: .32; transform: scale(.8); }
+  32% { opacity: 1; transform: scale(1.16); }
+}
+@keyframes dream-signal {
+  from { transform: scale(.72); opacity: .55; }
+  to { transform: scale(1.15); opacity: 1; }
+}
+@keyframes dream-gather {
+  0% { stroke-dashoffset: var(--dash); opacity: 0; }
+  18%, 80% { opacity: 1; }
+  100% { stroke-dashoffset: calc(var(--dash) - 100); opacity: 0; }
+}
+@keyframes dream-settle {
+  from { transform: scale(.3); opacity: .2; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes dream-select { from { transform: scaleX(.3); opacity: .5; } }
+@media (forced-colors: active) {
+  .dream-scene-art { display: none; }
+  .dream-scene-content { width: 100%; padding: 16px; }
+  .dream-tabs button[aria-current="page"] { text-decoration: underline; }
+}

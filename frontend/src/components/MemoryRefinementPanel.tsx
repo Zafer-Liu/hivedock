@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, Loader2, RefreshCw, Trash2, Undo2 } from 'lucide-react'
 import { sourceLabel } from './ConversationDialog'
-import { formatLocalDateMinute as formatTime } from '../lib/dateTime'
+import { memoryMessage, reviewExplanation } from '../lib/memoryMessages'
+import { formatLocalDateMinute as formatTime, formatLocalDateTime } from '../lib/dateTime'
 import { useConfirmDialog } from './ConfirmDialog'
 import { RefinementHistoryMenu } from './RefinementHistoryMenu'
-import type { MemoryDomainItem, RefinementAction, RefinementDeleteSelection, RefinementHistorySnapshot, RefinementMemory, RefinementRun, RefinementSelection } from '../types/memory'
+import type { MemoryDomainItem, RefinementAction, RefinementDeleteSelection, RefinementHistorySnapshot, RefinementMemory, RefinementRun, RefinementSelection, ReviewRetry } from '../types/memory'
 
 const ACTION_PAGE_SIZE = 5
 const ORIGINAL_PAGE_SIZE = 3
@@ -98,11 +99,13 @@ function LabelEditor({ domainIds, domains, label, disabled, onChange }: {
   const [editing, setEditing] = useState(false)
   const selectedIds = domainIds.filter((domainId) => domainId !== 'unclassified')
   const choices = domains.filter((domain) => domain.id !== 'unclassified')
-  const missingIds = selectedIds.filter((domainId) => !choices.some((domain) => domain.id === domainId))
+  const missing = selectedIds.filter(id => !choices.some(domain => domain.id === id))
+    .map((id, index) => ({ id, name: t('memory.refinementMissingLabel', { number: index + 1 }) }))
+  const available = [...choices, ...missing]
   return <>
     <div role="group" aria-label={label} className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
       <span className="shrink-0 text-gray-600 dark:text-gray-300">{label}:</span>
-      {selectedIds.length > 0 ? selectedIds.map((domainId) => <span key={domainId} className="max-w-full break-words rounded bg-gray-100 px-1.5 py-0.5 text-gray-700 [overflow-wrap:anywhere] dark:bg-gray-700 dark:text-gray-200">{domains.find((domain) => domain.id === domainId)?.name ?? domainId}</span>)
+      {selectedIds.length > 0 ? selectedIds.map((domainId) => <span key={domainId} className="max-w-full break-words rounded bg-gray-100 px-1.5 py-0.5 text-gray-700 [overflow-wrap:anywhere] dark:bg-gray-700 dark:text-gray-200">{available.find((domain) => domain.id === domainId)?.name}</span>)
         : <span className="text-gray-600 dark:text-gray-300">{t('memory.refinementUnclassified')}</span>}
       {onChange && <button type="button" disabled={disabled} aria-expanded={editing} aria-controls={`${id}-choices`} aria-describedby={`${id}-hint`} title={t('memory.refinementLabelDraftHint')} onClick={() => setEditing((previous) => !previous)} className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded px-1 font-medium text-violet-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 disabled:opacity-50 dark:text-violet-300">
         <ChevronRight size={12} className={editing ? 'rotate-90' : ''} aria-hidden="true" />{t('memory.refinementEditLabels')}
@@ -112,11 +115,11 @@ function LabelEditor({ domainIds, domains, label, disabled, onChange }: {
     {onChange && <fieldset id={`${id}-choices`} hidden={!editing} disabled={disabled} aria-describedby={`${id}-hint`} className="min-w-0 basis-full">
       <legend className="sr-only">{label}</legend>
       <div className="flex max-h-40 flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto">
-        {[...choices.map((domain) => ({ id: domain.id, name: domain.name })), ...missingIds.map((domainId) => ({ id: domainId, name: domainId }))].map((domain) => <label key={domain.id} className="inline-flex min-h-8 max-w-full items-center gap-2 text-xs text-gray-700 dark:text-gray-200">
+        {available.map((domain) => <label key={domain.id} className="inline-flex min-h-8 max-w-full items-center gap-2 text-xs text-gray-700 dark:text-gray-200">
           <input type="checkbox" checked={selectedIds.includes(domain.id)} onChange={(event) => onChange(event.target.checked ? [...selectedIds, domain.id].sort() : selectedIds.filter((domainId) => domainId !== domain.id))} className="h-4 w-4 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 disabled:opacity-50" />
           <span className="break-words [overflow-wrap:anywhere]">{domain.name}</span>
         </label>)}
-        {choices.length === 0 && missingIds.length === 0 && <p className="text-xs text-gray-600 dark:text-gray-300">{t('memory.refinementNoLabels')}</p>}
+        {available.length === 0 && <p className="text-xs text-gray-600 dark:text-gray-300">{t('memory.refinementNoLabels')}</p>}
         <button type="button" className={buttonClass} disabled={disabled || selectedIds.length === 0} onClick={() => onChange([])}>{t('memory.refinementClearLabels')}</button>
       </div>
     </fieldset>}
@@ -136,10 +139,9 @@ function OriginalRecords({ originals, domains }: { originals: RefinementMemory[]
       <MemoryMetadata memory={memory} />
       <dl className="space-y-1 break-words text-xs text-gray-600 [overflow-wrap:anywhere] dark:text-gray-300">
         <div><dt className="inline font-medium">{t('memory.refinementSource')}: </dt><dd className="inline">{memory.source ? sourceLabel(memory.source) : t('common.none')}</dd></div>
-        {memory.session_id && <div><dt className="inline font-medium">{t('memory.refinementSession')}: </dt><dd className="inline">{memory.session_id}</dd></div>}
         {memory.event_time && <div><dt className="inline font-medium">{t('memory.refinementEventTime')}: </dt><dd className="inline"><time dateTime={memory.event_time}>{formatTime(memory.event_time)}</time></dd></div>}
         {memory.updated_at && <div><dt className="inline font-medium">{t('memory.refinementUpdated')}: </dt><dd className="inline"><time dateTime={memory.updated_at}>{formatTime(memory.updated_at)}</time></dd></div>}
-        <div><dt className="inline font-medium">{t('memory.refinementDomains')}: </dt><dd className="inline">{memory.domains.filter((domainId) => domainId !== 'unclassified').map((domainId) => domains.find((domain) => domain.id === domainId)?.name ?? domainId).join(' · ') || t('memory.refinementUnclassified')}</dd></div>
+        <div><dt className="inline font-medium">{t('memory.refinementDomains')}: </dt><dd className="inline">{memory.domains.filter((domainId) => domainId !== 'unclassified').map((domainId) => domains.find((domain) => domain.id === domainId)?.name ?? t('memory.recallTrace.unknownDomain')).join(' · ') || t('memory.refinementUnclassified')}</dd></div>
       </dl>
       {memory.source_excerpt && <details className="text-xs text-gray-600 dark:text-gray-300">
         <summary className="cursor-pointer font-medium">{t('memory.refinementSourceExcerpt')}</summary>
@@ -177,6 +179,8 @@ function ActionReview({ action, number, selected, draft, conflictChoice, conflic
   const id = useId()
   const selectable = isSelectable(action)
   const editable = isEditable(action)
+  const explain = (text: string) => reviewExplanation(text, action.originals, t)
+  const evidence = action.evidence.filter(text => !action.originals.some(original => text.trim() === original.id))
   const conflictSource = action.originals.find((memory) => memory.id === conflictSourceId)
   const hasRecommendation = action.originals.some((memory) => memory.id === action.recommended_source_id)
   const unresolved = action.kind === 'conflict' && !conflictSource
@@ -214,9 +218,9 @@ function ActionReview({ action, number, selected, draft, conflictChoice, conflic
           </> : action.content && <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-gray-800 [overflow-wrap:anywhere] dark:text-gray-100">{action.content}</p>}
           {action.kind !== 'conflict' ? <MemoryMetadata memory={action} /> : conflictSource && <MemoryMetadata memory={conflictSource} />}
         </div>}
-        <div><h5 className="text-xs font-semibold text-gray-800 dark:text-gray-100">{t('memory.refinementReason')}</h5><p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-gray-700 [overflow-wrap:anywhere] dark:text-gray-200">{action.reason}</p></div>
-        {action.evidence.length > 0 && <div><h5 className="text-xs font-semibold text-gray-800 dark:text-gray-100">{t('memory.refinementEvidence')}</h5><ul className="mt-1 max-h-48 list-disc space-y-1 overflow-y-auto pl-5 text-xs leading-5 text-gray-600 dark:text-gray-300">{action.evidence.map((evidence, index) => <li key={index} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{evidence}</li>)}</ul></div>}
-        {action.message && <p className="whitespace-pre-wrap break-words text-xs leading-5 text-amber-900 [overflow-wrap:anywhere] dark:text-amber-200">{action.message}</p>}
+        <div><h5 className="text-xs font-semibold text-gray-800 dark:text-gray-100">{t('memory.refinementReason')}</h5><p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-gray-700 [overflow-wrap:anywhere] dark:text-gray-200">{explain(action.reason)}</p></div>
+        {evidence.length > 0 && <div><h5 className="text-xs font-semibold text-gray-800 dark:text-gray-100">{t('memory.refinementEvidence')}</h5><ul className="mt-1 max-h-48 list-disc space-y-1 overflow-y-auto pl-5 text-xs leading-5 text-gray-600 dark:text-gray-300">{evidence.map((text, index) => <li key={index} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{explain(text)}</li>)}</ul></div>}
+        {action.message && <p className="whitespace-pre-wrap break-words text-xs leading-5 text-amber-900 [overflow-wrap:anywhere] dark:text-amber-200">{memoryMessage(explain(action.message), t)}</p>}
       </div>
       {action.kind === 'conflict' && <details className="text-xs text-gray-600 dark:text-gray-300">
         <summary className="w-fit cursor-pointer rounded font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600">{t('memory.refinementReviewOriginals', { count: action.originals.length })}</summary>
@@ -241,7 +245,10 @@ function ActionReview({ action, number, selected, draft, conflictChoice, conflic
   </article>
 }
 
-export function MemoryRefinementPanel({ domains, onChanged }: { domains: readonly MemoryDomainItem[]; onChanged: () => Promise<void> }) {
+export function MemoryRefinementPanel({ domains, onChanged }: {
+  domains: readonly MemoryDomainItem[]
+  onChanged: () => Promise<void>
+}) {
   const { t } = useTranslation()
   const id = useId()
   const { confirm, confirmDialog } = useConfirmDialog()
@@ -262,7 +269,7 @@ export function MemoryRefinementPanel({ domains, onChanged }: { domains: readonl
   const [labelDrafts, setLabelDrafts] = useState<Record<string, string[]>>({})
   const [conflictChoices, setConflictChoices] = useState<Record<string, string>>({})
   const [conflictDrafts, setConflictDrafts] = useState<Record<string, Record<string, string>>>({})
-  const [suggesting, setSuggesting] = useState<{ runId: string; actionId: string } | null>(null)
+  const [suggesting, setSuggesting] = useState<{ runId: string; actionId: string; retry?: ReviewRetry | null } | null>(null)
   const [reviewRefreshNeeded, setReviewRefreshNeeded] = useState(false)
   const suggestionInFlight = useRef(false)
   const [page, setPage] = useState(0)
@@ -435,6 +442,8 @@ export function MemoryRefinementPanel({ domains, onChanged }: { domains: readonl
   const archiveCount = selectedActions.filter((action) => action.kind === 'archive').length
   const pendingActions = useMemo(() => run?.actions.filter(isSelectable) ?? [], [run])
   const safeActions = pendingActions.filter((action) => ['rewrite', 'merge', 'metadata'].includes(action.kind)).slice(0, MAX_SELECTIONS)
+  // Unlike Dreaming, this panel has no separate processed tab. A stale
+  // proposal must remain visible with its explanation of the skipped write.
   const visibleActions = useMemo(() => run?.actions.filter((action) => action.status !== 'applied' && action.status !== 'deleted') ?? [], [run])
   const pages = Math.max(1, Math.ceil(visibleActions.length / ACTION_PAGE_SIZE))
   const currentPage = Math.min(page, pages - 1)
@@ -509,7 +518,11 @@ export function MemoryRefinementPanel({ domains, onChanged }: { domains: readonl
     setSuggesting({ runId, actionId: action.id })
     clearError('suggest')
     try {
-      const next = await invoke<RefinementRun>('memory_refinement_suggest', { runId, actionId: action.id })
+      const progress = new Channel<ReviewRetry | null>((retry) => {
+        if (mounted.current) setSuggesting(current => current?.runId === runId && current.actionId === action.id
+          ? { ...current, retry } : current)
+      })
+      const next = await invoke<RefinementRun>('memory_refinement_suggest', { runId, actionId: action.id, progress })
       if (!mounted.current || selectedRunId.current !== runId) return
       const recommendation = next.actions.find((item) => item.id === action.id && item.status === 'pending' && item.recommended_source_id)
       const sourceId = recommendation?.recommended_source_id
@@ -732,15 +745,26 @@ export function MemoryRefinementPanel({ domains, onChanged }: { domains: readonl
     </div>
     {opening && <p role="status" className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300"><Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />{t('memory.refinementLoadingRun')}</p>}
     {(Object.keys(errorLabels) as ErrorKey[]).map((key) => errors[key] ? <div key={key} role="alert" className="space-y-1 rounded-md border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-800 dark:border-red-900/70 dark:bg-red-950/30 dark:text-red-200">
-      <p className="font-semibold">{t(errorLabels[key])}</p><p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{errors[key]}</p>
+      <p className="font-semibold">{t(errorLabels[key])}</p><p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{memoryMessage(errors[key], t)}</p>
       <p>{t(key === 'poll' ? 'memory.refinementPollRetryHint' : key === 'refresh' ? 'memory.refinementRefreshRetryHint' : 'memory.refinementRetryHint')}</p>
       {key === 'open' && run && <button type="button" className={buttonClass} disabled={controlsDisabled} onClick={() => { void openRun(run.id) }}>{t('memory.refinementReloadRun')}</button>}
     </div> : null)}
     {success && <p role="status" className="rounded-md bg-green-50 p-3 text-xs leading-5 text-green-800 dark:bg-green-950/30 dark:text-green-200">{t(`memory.refinementSuccess_${success}`)}</p>}
+    {suggesting?.retry && <div className="flex flex-wrap items-center gap-2 text-xs">
+      <span role="status">{t('memory.refinementSuggestionRetry', {
+        attempt: suggesting.retry.attempt, time: formatLocalDateTime(suggesting.retry.at),
+      })}</span>
+      <button type="button" className={buttonClass} onClick={() => {
+        void invoke('memory_refinement_cancel', { runId: suggesting.runId, actionId: suggesting.actionId })
+          .catch((error: unknown) => showError('suggest', error))
+      }}>{t('memory.refinementCancelSuggestion')}</button>
+    </div>}
     {run && <>
       {(running || canResume) && <div className="flex flex-wrap items-center gap-2">
-        {running && (run.activity || run.last_batch_summary) && <div role="status" aria-live="polite" className="min-w-0 flex-1 space-y-0.5 text-xs leading-5">
-          {run.activity && <p className="text-sky-800 dark:text-sky-200">{run.activity}</p>}
+        {running && (run.retry || run.activity || run.last_batch_summary) && <div role="status" aria-live="polite" className="min-w-0 flex-1 space-y-0.5 text-xs leading-5">
+          {run.retry && run.status === 'analyzing' ? <p className="text-[var(--app-secondary)]">
+            {t('memory.reviewRetryAt', { attempt: run.retry.attempt, time: formatLocalDateTime(run.retry.at) })}
+          </p> : run.activity && <p className="text-sky-800 dark:text-sky-200">{run.activity}</p>}
           {run.last_batch_summary && <p className="text-gray-600 dark:text-gray-300">{run.last_batch_summary}</p>}
         </div>}
         {!running && canResume && <div role="status" className="min-w-0 flex-1 space-y-0.5 text-xs tabular-nums leading-5 text-gray-600 dark:text-gray-300">
@@ -752,7 +776,7 @@ export function MemoryRefinementPanel({ domains, onChanged }: { domains: readonl
       </div>}
       {run.warnings.length > 0 && <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
         <h4 className="flex items-center gap-2 font-semibold"><AlertTriangle size={14} aria-hidden="true" />{t('memory.refinementWarnings')}</h4>
-        <ul className="mt-1 max-h-40 list-disc space-y-1 overflow-y-auto pl-5">{run.warnings.map((warning, index) => <li key={index} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{warning}</li>)}</ul>
+        <ul className="mt-1 max-h-40 list-disc space-y-1 overflow-y-auto pl-5">{run.warnings.map((warning, index) => <li key={index} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{memoryMessage(warning, t)}</li>)}</ul>
       </div>}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">

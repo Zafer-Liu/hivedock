@@ -36,6 +36,40 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
     ).map_err(|error| error.to_string())
 }
 
+/// Index only pending sources, not whole run snapshots. Both reviewers share
+/// this protection even though their history and review controls are separate.
+pub(super) fn initialize_conflict_index(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS memory_review_conflict_sources (
+            dreaming INTEGER NOT NULL, run_id TEXT NOT NULL, action_id TEXT NOT NULL,
+            memory_id TEXT NOT NULL, signature TEXT NOT NULL,
+            PRIMARY KEY(dreaming, run_id, action_id, memory_id)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_review_conflict_source ON memory_review_conflict_sources(memory_id, signature);"
+    ).map_err(|e| e.to_string())?;
+    for dreaming in [false, true] {
+        let (work, inputs) = work_tables(dreaming);
+        let owner = i64::from(dreaming);
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS clear_{work}_conflicts AFTER DELETE ON {work}
+             BEGIN DELETE FROM memory_review_conflict_sources WHERE dreaming={owner} AND run_id=OLD.id; END;
+             INSERT OR IGNORE INTO memory_review_conflict_sources(dreaming,run_id,action_id,memory_id,signature)
+             WITH pending AS MATERIALIZED (
+                 SELECT w.id AS run_id, json_extract(a.value,'$.id') AS action_id,
+                        json_extract(m.value,'$.id') AS memory_id
+                   FROM {work} w, json_each(CASE WHEN json_valid(w.view_json) THEN w.view_json END,'$.actions') a,
+                        json_each(a.value,'$.originals') m
+                  WHERE json_extract(a.value,'$.kind')='conflict' AND json_extract(a.value,'$.status')='pending'
+             )
+             SELECT {owner}, p.run_id, p.action_id, p.memory_id, json_extract(item.value,'$.signature')
+               FROM {inputs} i JOIN (SELECT DISTINCT run_id FROM pending) ids ON ids.run_id=i.run_id
+               JOIN json_each(CASE WHEN json_valid(i.payload) THEN i.payload END,'$.inventory') item
+               JOIN pending p ON p.run_id=i.run_id AND p.memory_id=json_extract(item.value,'$.view.id');"
+        )).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn rows(conn: &Connection, sql: &str, id: &str) -> Result<Vec<Value>, String> {
     let mut statement = conn.prepare(sql).map_err(|error| error.to_string())?;
     let names: Vec<_> = statement.column_names().iter().map(|name| name.to_string()).collect();
@@ -62,19 +96,24 @@ fn string(row: &Value, field: &str) -> String {
     row.get(field).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-fn digest(value: &impl serde::Serialize) -> Result<String, String> {
+pub(super) fn digest(value: &impl serde::Serialize) -> Result<String, String> {
     Ok(super::hex(&Sha256::digest(serde_json::to_vec(value).map_err(|error| error.to_string())?)))
 }
 
-fn snapshot(conn: &Connection, id: &str) -> Result<Option<MemoryState>, String> {
+pub(super) fn snapshot(conn: &Connection, id: &str) -> Result<Option<MemoryState>, String> {
+    snapshot_with_details(conn, id, true)
+}
+
+fn snapshot_with_details(conn: &Connection, id: &str, details: bool) -> Result<Option<MemoryState>, String> {
     let Some(row) = rows(conn, "SELECT * FROM local_memory_items WHERE id = ?1", id)?.pop() else { return Ok(None) };
     let domains = rows(conn, "SELECT * FROM local_memory_domains WHERE memory_id = ?1 ORDER BY domain_id, source", id)?;
-    let importance = rows(conn, "SELECT * FROM memory_importance WHERE memory_id = ?1", id)?;
+    let importance = if details { rows(conn, "SELECT * FROM memory_importance WHERE memory_id = ?1", id)? } else { Vec::new() };
     let manual: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM memory_refinement_edits WHERE memory_id = ?1)", [id], |row| row.get(0))
         .map_err(|error| error.to_string())?;
-    let effective_importance = super::memory_queries::importance_records_on(conn, &[id.to_string()])?;
+    // Peer-only pins have no local score row. Use the same instant-based
+    // decision for context, publication and transactional apply as for delete.
     let protected = row["user_defined"].as_i64().unwrap_or(0) != 0 || manual
-        || effective_importance.iter().any(|item| item.pinned)
+        || pinned_memory_ids(conn, &[id.to_owned()])?.contains(id)
         // Before explicit edit tracking existed, conservative protection of
         // locally modified rows is preferable to rewriting a user's edit.
         || row["created_at"] != row["updated_at"]
@@ -90,54 +129,93 @@ fn snapshot(conn: &Connection, id: &str) -> Result<Option<MemoryState>, String> 
             domains: domain_ids, source_excerpt: None,
         },
         row, domains, importance, signature, protected,
-        provenance: rows(conn, "SELECT * FROM memory_refinement_provenance WHERE memory_id = ?1 ORDER BY source_id", id)?,
-        layers: rows(conn, "SELECT * FROM memory_layer_sources WHERE source_layer = 'l1' AND source_id = ?1 ORDER BY document_id", id)?,
+        provenance: if details { rows(conn, "SELECT * FROM memory_refinement_provenance WHERE memory_id = ?1 ORDER BY source_id", id)? } else { Vec::new() },
+        layers: if details { rows(conn, "SELECT * FROM memory_layer_sources WHERE source_layer = 'l1' AND source_id = ?1 ORDER BY document_id", id)? } else { Vec::new() },
     }))
 }
 
-fn save(conn: &Connection, run: &StoredRun) -> Result<(), String> {
+// The transaction logic is shared, but each workload owns separate records.
+fn work_tables(dreaming: bool) -> (&'static str, &'static str) {
+    if dreaming { ("memory_dream_work", "memory_dream_work_inputs") }
+    else { ("memory_refinement_runs", "memory_refinement_inputs") }
+}
+
+fn save_with_serialized_inputs(conn: &Connection, run: &StoredRun, payload: &str, view_json: &str, inputs_json: Option<&str>) -> Result<(), String> {
+    let (work, inputs) = work_tables(run.dreaming);
     conn.execute(
-        "INSERT INTO memory_refinement_runs(id, payload, view_json, updated_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, view_json = excluded.view_json, updated_at = excluded.updated_at",
-        params![run.view.id, serde_json::to_string(run).map_err(|error| error.to_string())?,
-            serde_json::to_string(&run.view).map_err(|error| error.to_string())?, run.view.updated_at],
+        &format!("INSERT INTO {work}(id, payload, view_json, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, view_json = excluded.view_json, updated_at = excluded.updated_at"),
+        params![run.view.id, payload, view_json, run.view.updated_at],
     ).map_err(|error| error.to_string())?;
-    let has_inputs: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM memory_refinement_inputs WHERE run_id = ?1)",
+    let has_inputs: bool = conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {inputs} WHERE run_id = ?1)"),
         [&run.view.id], |row| row.get(0)).map_err(|error| error.to_string())?;
     if !has_inputs {
-        // Immutable whole-library data is serialized once, not every four-item
-        // checkpoint. Polling/history reads only the public view projection.
-        let inputs = json!({"inventory": run.inventory, "tasks": run.tasks,
-            "task_domains": run.task_domains, "task_targets": run.task_targets,
-            "targets": run.targets, "review_version": run.review_version});
-        conn.execute("INSERT INTO memory_refinement_inputs(run_id, payload) VALUES (?1, ?2)",
-            params![run.view.id, serde_json::to_string(&inputs).map_err(|error| error.to_string())?])
+        let serialized;
+        let inputs_payload = match inputs_json {
+            Some(existing) => existing,
+            None => {
+                // Immutable whole-library data is serialized once, not every four-item
+                // checkpoint. Polling/history reads only the public view projection.
+                let inputs = json!({"inventory": run.inventory, "tasks": run.tasks,
+                    "task_domains": run.task_domains, "task_targets": run.task_targets,
+                    "targets": run.targets, "review_version": run.review_version});
+                serialized = serde_json::to_string(&inputs).map_err(|error| error.to_string())?;
+                &serialized
+            }
+        };
+        conn.execute(&format!("INSERT INTO {inputs}(run_id, payload) VALUES (?1, ?2)"),
+            params![run.view.id, inputs_payload])
             .map_err(|error| error.to_string())?;
     }
+    sync_conflict_index(conn, run)?;
+    if run.dreaming { super::dreaming::update_review_counts_on(conn, &run.view)?; }
     Ok(())
 }
 
-fn load(conn: &Connection, id: &str) -> Result<StoredRun, String> {
-    #[derive(serde::Deserialize)]
-    struct Inputs {
-        inventory: Vec<MemoryState>, tasks: Vec<Vec<usize>>, targets: HashSet<usize>, review_version: String,
-        #[serde(default)]
-        task_domains: Vec<String>,
-        #[serde(default)]
-        task_targets: Vec<Vec<usize>>,
-    }
-    let (payload, inputs): (String, String) = conn.query_row(
-        "SELECT r.payload, i.payload FROM memory_refinement_runs r
-         JOIN memory_refinement_inputs i ON i.run_id = r.id WHERE r.id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional().map_err(|error| error.to_string())?.ok_or("未找到完整的记忆精炼记录")?;
-    let mut run: StoredRun = serde_json::from_str(&payload).map_err(|error| format!("精炼记录损坏：{error}"))?;
-    let inputs: Inputs = serde_json::from_str(&inputs).map_err(|error| format!("精炼输入损坏：{error}"))?;
+fn save(conn: &Connection, run: &StoredRun) -> Result<(), String> {
+    let payload = serde_json::to_string(run).map_err(|error| error.to_string())?;
+    let view_json = serde_json::to_string(&run.view).map_err(|error| error.to_string())?;
+    save_with_serialized_inputs(conn, run, &payload, &view_json, None)
+}
+
+#[derive(serde::Deserialize)]
+struct StoredInputs {
+    inventory: Vec<MemoryState>,
+    tasks: Vec<Vec<usize>>,
+    targets: HashSet<usize>,
+    review_version: String,
+    #[serde(default)]
+    task_domains: Vec<String>,
+    #[serde(default)]
+    task_targets: Vec<Vec<usize>>,
+}
+
+#[derive(serde::Deserialize)]
+struct InventoryOnlyInputs {
+    inventory: Vec<MemoryState>,
+}
+
+fn parse_stored_run(payload: &str, inputs: &str) -> Result<StoredRun, String> {
+    let mut run: StoredRun = serde_json::from_str(payload).map_err(|error| format!("精炼记录损坏：{error}"))?;
+    let inputs: StoredInputs = serde_json::from_str(inputs).map_err(|error| format!("精炼输入损坏：{error}"))?;
     run.inventory = inputs.inventory;
     run.tasks = inputs.tasks;
     run.task_domains = inputs.task_domains;
     run.task_targets = inputs.task_targets;
     run.targets = inputs.targets;
     run.review_version = inputs.review_version;
+    memory_refinement::normalize_notices(&mut run.view);
+    Ok(run)
+}
+
+fn load_progress_for_mutation(conn: &Connection, id: &str, dreaming: bool) -> Result<StoredRun, String> {
+    let (work, inputs) = work_tables(dreaming);
+    let payload: String = conn.query_row(
+        &format!("SELECT r.payload FROM {work} r
+         WHERE r.id = ?1 AND EXISTS(SELECT 1 FROM {inputs} i WHERE i.run_id = r.id)"),
+        [id], |row| row.get(0),
+    ).optional().map_err(|error| error.to_string())?.ok_or("未找到完整的记忆精炼记录")?;
+    let mut run: StoredRun = serde_json::from_str(&payload).map_err(|error| format!("精炼记录损坏：{error}"))?;
     memory_refinement::normalize_notices(&mut run.view);
     Ok(run)
 }
@@ -169,7 +247,7 @@ fn remove(conn: &Connection, id: &str, now: &str) -> Result<(), String> {
     super::l1_sync::mark_deleted(conn, id, now).map(|_| ())
 }
 
-fn pinned_memory_ids(conn: &Connection, ids: &[String]) -> Result<HashSet<String>, String> {
+pub(super) fn pinned_memory_ids(conn: &Connection, ids: &[String]) -> Result<HashSet<String>, String> {
     if ids.is_empty() { return Ok(HashSet::new()); }
     let placeholders = (1..=ids.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
     // Include peer-only states when no local score exists. Parse actual instants
@@ -304,23 +382,79 @@ fn replace_refinement_domains(conn: &Connection, memory_id: &str, domain_ids: &[
     Ok(())
 }
 
-fn saved_progress(conn: &Connection, id: &str) -> Result<Option<StoredRun>, String> {
-    let payload: Option<String> = conn.query_row("SELECT payload FROM memory_refinement_runs WHERE id = ?1", [id], |row| row.get(0))
+fn saved_progress(conn: &Connection, id: &str, dreaming: bool) -> Result<Option<StoredRun>, String> {
+    let (work, _) = work_tables(dreaming);
+    let payload: Option<String> = conn.query_row(&format!("SELECT payload FROM {work} WHERE id = ?1"), [id], |row| row.get(0))
         .optional().map_err(|error| error.to_string())?;
     payload.map(|payload| serde_json::from_str(&payload).map_err(|error| error.to_string())).transpose()
 }
 
-fn merge_review_decisions(worker: &mut StoredRun, saved: &StoredRun) {
-    for reviewed in &saved.view.actions {
-        if let Some(action) = worker.view.actions.iter_mut().find(|action| action.id == reviewed.id) {
-            if reviewed.status != "pending" || reviewed.recommended_source_id.is_some() { *action = reviewed.clone(); }
-        } else {
-            worker.view.actions.push(reviewed.clone());
+fn sync_conflict_index(conn: &Connection, run: &StoredRun) -> Result<(), String> {
+    let conflicts: Vec<_> = run.view.actions.iter().filter(|a| a.kind == "conflict").collect();
+    if conflicts.is_empty() { return Ok(()); }
+    // Only publication can introduce new proposals. Decision-only saves omit
+    // the inventory and can only retire existing entries.
+    let signatures: HashMap<_, _> = run.inventory.iter()
+        .map(|state| (state.view.id.as_str(), state.signature.as_str()))
+        .chain(run.dream_sources.iter().map(|(id, sig)| (id.as_str(), sig.as_str()))).collect();
+    for action in conflicts {
+        if action.status != "pending" {
+            conn.execute("DELETE FROM memory_review_conflict_sources WHERE dreaming=?1 AND run_id=?2 AND action_id=?3",
+                params![run.dreaming, run.view.id, action.id]).map_err(|e| e.to_string())?;
+        } else if !signatures.is_empty() {
+            for source in &action.originals {
+                let signature = signatures.get(source.id.as_str()).ok_or("冲突来源缺少版本信息")?;
+                conn.execute("INSERT OR IGNORE INTO memory_review_conflict_sources
+                    (dreaming, run_id, action_id, memory_id, signature) VALUES (?1,?2,?3,?4,?5)",
+                    params![run.dreaming, run.view.id, action.id, source.id, signature]).map_err(|e| e.to_string())?;
+            }
         }
     }
-    // Only review transactions create recovery journals. Their latest version
-    // must survive any stale background snapshot, including final publication.
-    worker.changes = saved.changes.clone();
+    Ok(())
+}
+
+fn blocked_by_pending_conflict(conn: &Connection, state: &MemoryState) -> Result<bool, String> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM memory_review_conflict_sources WHERE memory_id=?1 AND signature=?2)",
+        params![state.view.id, state.signature], |row| row.get(0)).map_err(|e| e.to_string())
+}
+
+// A conflict blocks other changes, but cannot block its own adjudication.
+// Never exclude another action, a different run or a manual review.
+fn other_conflict(conn: &Connection, state: &MemoryState, run: &str, action: &str) -> Result<bool, String> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM memory_review_conflict_sources
+        WHERE memory_id=?1 AND signature=?2 AND NOT (dreaming=1 AND run_id=?3 AND action_id=?4))",
+        params![state.view.id, state.signature, run, action], |row| row.get(0)).map_err(|e| e.to_string())
+}
+
+fn still_cold(conn: &Connection, state: &MemoryState) -> Result<bool, String> {
+    // An imported peer signal may precede creation of a local importance row.
+    let recalled: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memory_importance WHERE memory_id=?1 AND recall_count > 0)
+             OR EXISTS(SELECT 1 FROM memory_user_state_peer WHERE memory_id=?1 AND recall_count > 0)",
+        [&state.view.id], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    let pinned = pinned_memory_ids(conn, std::slice::from_ref(&state.view.id))?.contains(&state.view.id);
+    Ok(crate::memory_dreaming::is_cold_session(state, i64::from(recalled), pinned))
+}
+
+fn merge_review_decisions(worker: &mut StoredRun, saved: StoredRun) {
+    // Publication is on the hot path for every group. Match by ID once rather
+    // than scanning the entire growing list for each persisted decision.
+    let mut positions: HashMap<_, _> = worker.view.actions.iter().enumerate()
+        .map(|(index, action)| (action.id.clone(), index)).collect();
+    for reviewed in saved.view.actions {
+        if let Some(&index) = positions.get(&reviewed.id) {
+            if reviewed.status != "pending" || reviewed.recommended_source_id.is_some() {
+                worker.view.actions[index] = reviewed;
+            }
+        } else {
+            positions.insert(reviewed.id.clone(), worker.view.actions.len());
+            worker.view.actions.push(reviewed);
+        }
+    }
+    // Only review transactions create recovery journals. Move the authoritative
+    // journal into the worker instead of duplicating all before/after snapshots.
+    worker.changes = saved.changes;
     for warning in &saved.view.warnings {
         // Analysis owns the current semantic outcome and history counters.
         // An apply/index notice based on an older view cannot revive a fault
@@ -332,10 +466,19 @@ fn merge_review_decisions(worker: &mut StoredRun, saved: &StoredRun) {
     }
 }
 
-fn publish_background(conn: &Connection, run: &mut StoredRun, checked: &[usize]) -> Result<(), String> {
-    let saved = saved_progress(conn, &run.view.id)?.ok_or("精炼记录已删除或不存在，停止保存旧任务进度")?;
+pub(super) fn publish_background(conn: &Connection, run: &mut StoredRun, checked: &[usize]) -> Result<(), String> {
+    let saved = saved_progress(conn, &run.view.id, run.dreaming)?.ok_or("精炼记录已删除或不存在，停止保存旧任务进度")?;
     let published_ids: HashSet<_> = saved.view.actions.iter().map(|action| action.id.clone()).collect();
-    merge_review_decisions(run, &saved);
+    merge_review_decisions(run, saved);
+    if run.dreaming {
+        let mut suppressed = HashSet::new();
+        for action in &run.view.actions {
+            if action.status == "pending" && !published_ids.contains(&action.id) && super::dream_feedback::rejected(conn, action)? {
+                suppressed.insert(action.id.clone());
+            }
+        }
+        run.view.actions.retain(|a| !suppressed.contains(&a.id));
+    }
     // The request may have been in flight while another review edited/deleted
     // its source. Publish those new proposals as stale instead of actionable.
     let inventory = &run.inventory;
@@ -349,6 +492,13 @@ fn publish_background(conn: &Connection, run: &mut StoredRun, checked: &[usize])
                 _ => { valid = false; break; }
             }
         }
+        if valid && run.dream_cluster.is_some() {
+            for original in &action.originals {
+                if let Some(state) = inventory.iter().find(|memory| memory.view.id == original.id) {
+                    run.dream_sources.entry(original.id.clone()).or_insert_with(|| state.signature.clone());
+                }
+            }
+        }
         if !valid {
             action.status = "stale".into();
             action.message = Some("来源在分析期间已修改或删除，本建议未应用".into());
@@ -356,15 +506,51 @@ fn publish_background(conn: &Connection, run: &mut StoredRun, checked: &[usize])
     }
     for &index in checked {
         let memory = &run.inventory[index];
-        conn.execute(
-            "INSERT OR REPLACE INTO memory_refinement_reviews(memory_id, signature, rule_version, reviewed_at)
-             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS(SELECT 1 FROM local_memory_items WHERE id = ?1)",
-            params![memory.view.id, memory.signature, run.review_version, chrono::Utc::now().to_rfc3339()],
-        ).map_err(|error| error.to_string())?;
+        let now = chrono::Utc::now();
+        if run.dreaming {
+            // A resumed v14 worker might otherwise reinstate a checkpoint
+            // invalidated by an inbox trigger while the model was running.
+            if snapshot_with_details(conn, &memory.view.id, false)?.is_none_or(|current| current.signature != memory.signature) {
+                continue;
+            }
+            super::dreaming::record_review(conn, &memory.view.id, &memory.signature, &run.review_version,
+                crate::memory_dreaming::dream_recheck_at(&memory.view, now, false))?;
+        } else {
+            conn.execute(
+                "INSERT OR REPLACE INTO memory_refinement_reviews(memory_id, signature, rule_version, reviewed_at)
+                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS(SELECT 1 FROM local_memory_items WHERE id = ?1)",
+                params![memory.view.id, memory.signature, run.review_version, now.to_rfc3339()],
+            ).map_err(|error| error.to_string())?;
+        }
     }
     run.view.updated_at = chrono::Utc::now().to_rfc3339();
     memory_refinement::normalize_notices(&mut run.view);
     save(conn, run)
+}
+
+// A stopped or completed autonomous job must never leave a human task. This
+// runs in the same transaction as finishing the queue and retiring its inputs.
+pub(super) fn close_automatic_work(conn: &Connection, id: &str) -> Result<(), String> {
+    if !super::dreaming::autonomous_on(conn, id)? { return Ok(()); }
+    let Some(mut run) = saved_progress(conn, id, true)? else { return Ok(()) };
+    let mut changed = !run.dream_deferred.is_empty();
+    run.dream_deferred.clear();
+    for action in &mut run.view.actions {
+        if action.status == "pending" {
+            action.status = "kept".into();
+            action.message = None;
+            changed = true;
+        }
+    }
+    if changed {
+        run.view.updated_at = chrono::Utc::now().to_rfc3339();
+        save(conn, &run)?;
+    }
+    let kept = run.view.actions.iter().filter(|a| a.status == "kept").count();
+    conn.execute("UPDATE memory_dream_runs SET pending_review_count=0, conflicts_count=0,
+        summary_json=json_set(summary_json,'$.auto_kept',?2) WHERE refinement_run_id=?1",
+        params![id, kept]).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn history_snapshot(conn: &Connection) -> Result<RefinementHistorySnapshot, String> {
@@ -391,10 +577,40 @@ fn ensure_history_sync_compatibility(conn: &Connection, id: Option<&str>) -> Res
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum ApplyScope<'a> {
+    Manual,
+    DreamDecision,
+    DreamReplacement,
+    DreamAutoConflict,
+    DreamAutomatic(&'a [String]),
+}
+
+#[derive(Clone, Copy)]
+enum UndoScope<'a> {
+    ManualRun,
+    DreamAutomatic,
+    DreamDecision(&'a str),
+}
+
 impl TelemetryStore {
+    fn refinement_inventory_index(&self, id: &str, dreaming: bool) -> Result<HashMap<String, MemoryState>, String> {
+        let (work, inputs) = work_tables(dreaming);
+        let raw: String = self.with_read_connection(|conn| {
+            conn.query_row(
+                &format!("SELECT i.payload FROM {inputs} i
+                 JOIN {work} r ON r.id = i.run_id WHERE i.run_id = ?1"),
+                [id], |row| row.get(0),
+            ).optional().map_err(|error| error.to_string())?.ok_or_else(|| "未找到完整的记忆精炼记录".to_string())
+        })?;
+        // Immutable snapshot JSON is parsed outside SQLite locks so mutations
+        // never stall readers or other writers on multi-megabyte deserialization.
+        let inputs: InventoryOnlyInputs = serde_json::from_str(&raw).map_err(|error| format!("精炼输入损坏：{error}"))?;
+        Ok(inputs.inventory.into_iter().map(|state| (state.view.id.clone(), state)).collect())
+    }
+
     pub(crate) fn refinement_history_snapshot(&self) -> Result<RefinementHistorySnapshot, String> {
-        let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-        history_snapshot(&conn)
+        self.with_read_connection(|conn| history_snapshot(conn))
     }
 
     pub(crate) fn refinement_clear(&self, expected_revision: &str) -> Result<usize, String> {
@@ -412,12 +628,46 @@ impl TelemetryStore {
 
     /// Creation is explicit. Progress saves cannot recreate a forgotten run.
     pub(crate) fn refinement_create(&self, run: &StoredRun) -> Result<(), String> {
+        self.create_work(run, None)
+    }
+
+    pub(crate) fn create_paged_dream_work(&self, record: &super::dreaming::DreamRunRecord, version: String) -> Result<StoredRun, String> {
+        let mut run = empty_work(None, true, true, Vec::new(), HashSet::new(), 0, version);
+        run.view.id = record.id.clone();
+        run.view.total = record.scanned_count;
+        run.view.processed = record.skipped_clean_count;
+        run.view.remaining = run.view.total.saturating_sub(run.view.processed);
+        run.view.total_batches = record.summary.total_clusters;
+        self.create_dream_work(&run, super::dream_queue::PLAN_MARKER, record)?;
+        Ok(run)
+    }
+
+    pub(crate) fn create_dream_work(&self, run: &StoredRun, plan_json: &str, record: &super::dreaming::DreamRunRecord) -> Result<(), String> {
+        if !run.dreaming || record.id != run.view.id { return Err("梦境计划与工作记录不一致".into()); }
+        self.create_work(run, Some((plan_json, record)))
+    }
+
+    fn create_work(&self, run: &StoredRun, plan: Option<(&str, &super::dreaming::DreamRunRecord)>) -> Result<(), String> {
+        // Serialize immutable snapshot JSON before acquiring the writer mutex.
+        let payload = serde_json::to_string(run).map_err(|error| error.to_string())?;
+        let view_json = serde_json::to_string(&run.view).map_err(|error| error.to_string())?;
+        let inputs = json!({"inventory": run.inventory, "tasks": run.tasks,
+            "task_domains": run.task_domains, "task_targets": run.task_targets,
+            "targets": run.targets, "review_version": run.review_version});
+        let inputs_json = serde_json::to_string(&inputs).map_err(|error| error.to_string())?;
         let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM memory_refinement_runs WHERE id=?1)", [&run.view.id], |row| row.get(0))
+        let (work, _) = work_tables(run.dreaming);
+        let exists: bool = tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {work} WHERE id=?1)"), [&run.view.id], |row| row.get(0))
             .map_err(|error| error.to_string())?;
         if exists { return Err("同一精炼记录已存在，请刷新历史记录".into()); }
-        save(&tx, run)?;
+        save_with_serialized_inputs(&tx, run, &payload, &view_json, Some(&inputs_json))?;
+        if let Some((plan_json, record)) = plan {
+            let updated = tx.execute("UPDATE memory_dream_jobs SET plan_json = ?2 WHERE dream_id = ?1 AND plan_json IS NULL",
+                params![run.view.id, plan_json]).map_err(|error| error.to_string())?;
+            if updated != 1 { return Err("梦境队列已取消或计划已保存".into()); }
+            super::dreaming::save_record_on(&tx, record)?;
+        }
         tx.commit().map_err(|error| error.to_string())
     }
 
@@ -442,23 +692,29 @@ impl TelemetryStore {
         tx.commit().map_err(|error| error.to_string())
     }
 
+    pub(crate) fn dream_work_progress(&self, id: &str) -> Result<StoredRun, String> {
+        self.with_read_connection(|conn| saved_progress(conn, id, true))?
+            .ok_or_else(|| "未找到梦境建议记录".into())
+    }
+
     pub(crate) fn refinement_sync_reviews(&self, run: &mut StoredRun) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-        let saved = saved_progress(&conn, &run.view.id)?.ok_or("精炼记录已删除或不存在，停止旧任务")?;
-        merge_review_decisions(run, &saved);
+        let saved = self.with_read_connection(|conn| saved_progress(conn, &run.view.id, run.dreaming))?
+            .ok_or("审查记录已删除或不存在，停止旧任务")?;
+        merge_review_decisions(run, saved);
         memory_refinement::normalize_notices(&mut run.view);
         Ok(())
     }
 
     pub(crate) fn refinement_current_candidates(&self, candidates: &[MemoryState]) -> Result<Vec<MemoryState>, String> {
-        let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-        let mut current = Vec::new();
-        for candidate in candidates {
-            if snapshot(&conn, &candidate.view.id)?.is_some_and(|state| state.signature == candidate.signature) {
-                current.push(candidate.clone());
+        self.with_read_connection(|conn| {
+            let mut current = Vec::new();
+            for candidate in candidates {
+                if snapshot(conn, &candidate.view.id)?.is_some_and(|state| state.signature == candidate.signature) {
+                    current.push(candidate.clone());
+                }
             }
-        }
-        Ok(current)
+            Ok(current)
+        })
     }
 
     pub(crate) fn refinement_save_conflict_recommendation(
@@ -466,7 +722,7 @@ impl TelemetryStore {
     ) -> Result<RefinementRun, String> {
         let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-        let mut run = load(&tx, id)?;
+        let mut run = load_progress_for_mutation(&tx, id, false)?;
         let index = run.view.actions.iter().position(|action| action.id == action_id).ok_or("未找到冲突建议，请刷新记录")?;
         let action = &run.view.actions[index];
         if action.kind != "conflict" || action.status != "pending" { return Err("该冲突项已处理，未覆盖已有决定".into()); }
@@ -500,10 +756,10 @@ impl TelemetryStore {
         Ok(run.view)
     }
 
-    pub(crate) fn refinement_append_warnings(&self, id: &str, warnings: Vec<String>) -> Result<RefinementRun, String> {
+    pub(crate) fn refinement_append_warnings(&self, id: &str, warnings: Vec<String>, dreaming: bool) -> Result<RefinementRun, String> {
         let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-        let mut run = saved_progress(&tx, id)?.ok_or("未找到记忆精炼记录")?;
+        let mut run = saved_progress(&tx, id, dreaming)?.ok_or("未找到记忆精炼记录")?;
         for warning in warnings {
             if !run.view.warnings.contains(&warning) && run.view.warnings.len() < 30 { run.view.warnings.push(warning); }
         }
@@ -523,27 +779,45 @@ impl TelemetryStore {
     }
 
     pub(crate) fn refinement_view(&self, id: &str) -> Result<RefinementRun, String> {
-        let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-        let payload: String = conn.query_row("SELECT view_json FROM memory_refinement_runs WHERE id = ?1", [id], |row| row.get(0))
-            .optional().map_err(|error| error.to_string())?.ok_or("未找到记忆精炼记录")?;
+        let payload: String = self.with_read_connection(|conn| {
+            conn.query_row("SELECT view_json FROM memory_refinement_runs WHERE id = ?1", [id], |row| row.get(0))
+                .optional().map_err(|error| error.to_string())?.ok_or_else(|| "未找到记忆精炼记录".to_string())
+        })?;
         let mut view: RefinementRun = serde_json::from_str(&payload).map_err(|error| error.to_string())?;
         memory_refinement::normalize_notices(&mut view);
         Ok(view)
     }
 
     pub(crate) fn refinement_load(&self, id: &str) -> Result<StoredRun, String> {
-        let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-        load(&conn, id)
+        self.work_load(id, false)
+    }
+
+    pub(crate) fn dream_work_load(&self, id: &str) -> Result<StoredRun, String> {
+        self.work_load(id, true)
+    }
+
+    fn work_load(&self, id: &str, dreaming: bool) -> Result<StoredRun, String> {
+        let (work, input_table) = work_tables(dreaming);
+        let (payload, inputs): (String, String) = self.with_read_connection(|conn| {
+            conn.query_row(
+                &format!("SELECT r.payload, i.payload FROM {work} r
+                 JOIN {input_table} i ON i.run_id = r.id WHERE r.id = ?1"),
+                [id], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional().map_err(|error| error.to_string())?.ok_or_else(|| "未找到完整的记忆精炼记录".to_string())
+        })?;
+        parse_stored_run(&payload, &inputs)
     }
 
     pub(crate) fn refinement_history(&self, active_id: Option<&str>) -> Result<Vec<RefinementRun>, String> {
-        let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-        let mut statement = conn.prepare("SELECT view_json FROM memory_refinement_runs ORDER BY updated_at DESC LIMIT 20")
-            .map_err(|error| error.to_string())?;
-        let payloads = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
+        let payloads: Vec<String> = self.with_read_connection(|conn| {
+            let mut statement = conn.prepare("SELECT view_json FROM memory_refinement_runs ORDER BY updated_at DESC LIMIT 20")
+                .map_err(|error| error.to_string())?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+        })?;
         let mut result = Vec::new();
         for payload in payloads {
-            let mut view: RefinementRun = serde_json::from_str(&payload.map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+            let mut view: RefinementRun = serde_json::from_str(&payload).map_err(|error| error.to_string())?;
             if matches!(view.status.as_str(), "analyzing" | "cancelling") && active_id != Some(view.id.as_str()) {
                 view.status = "cancelled".into();
             }
@@ -553,66 +827,105 @@ impl TelemetryStore {
         Ok(result)
     }
 
-    pub(crate) fn refinement_prepare(&self, domain_id: Option<String>, incremental: bool) -> Result<StoredRun, String> {
-        let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-        if let Some(domain) = domain_id.as_deref() {
-            let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM memory_domains WHERE id = ?1)", [domain], |row| row.get(0))
-                .map_err(|error| error.to_string())?;
-            if !exists { return Err("选择的记忆领域已不存在，请刷新领域列表".into()); }
-        }
-        let ids = {
-            let mut statement = conn.prepare(
-                "SELECT id FROM local_memory_items m
-                 WHERE (?1 IS NULL
-                    OR EXISTS(SELECT 1 FROM local_memory_domains d WHERE d.memory_id = m.id AND d.domain_id = ?1)
-                    OR (?1 = 'unclassified' AND NOT EXISTS(
-                        SELECT 1 FROM local_memory_domains d WHERE d.memory_id = m.id AND d.domain_id != 'unclassified')))
-                 ORDER BY m.updated_at DESC, m.id",
-            ).map_err(|error| error.to_string())?;
-            let result = statement.query_map([domain_id.as_deref()], |row| row.get::<_, String>(0))
-                .map_err(|error| error.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
-            result
-        };
-        let embedding_config: Option<String> = conn.query_row(
-            "SELECT value_json FROM app_settings WHERE setting_key = 'memory_semantic_embedding'", [], |row| row.get(0),
-        ).optional().map_err(|error| error.to_string())?;
-        // A domain-only pass does not establish global comparison coverage;
-        // embedding configuration changes also invalidate relation checkpoints.
-        let review_version = digest(&(memory_refinement::RULE_VERSION, &domain_id, embedding_config))?;
-        let mut inventory = Vec::new();
-        let mut targets = HashSet::new();
-        let mut protected = 0;
-        for id in ids {
-            if let Some(state) = snapshot(&conn, &id)? {
-                if domain_id.as_deref().is_some_and(|domain| !memory_refinement::in_domain(&state.view, domain)) { continue; }
-                if state.protected { protected += 1; }
-                else {
-                    let checked: bool = incremental && conn.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM memory_refinement_reviews WHERE memory_id = ?1 AND signature = ?2 AND rule_version = ?3)",
-                        params![id, state.signature, review_version], |row| row.get::<_, bool>(0),
-                    ).map_err(|error| error.to_string())?;
-                    if !checked { targets.insert(inventory.len()); }
-                }
-                inventory.push(state);
+    fn refinement_inputs(
+        &self, domain_id: Option<&str>, incremental: bool, dreaming: bool, details: bool,
+    ) -> Result<(Vec<MemoryState>, HashSet<usize>, usize, String), String> {
+        self.with_read_connection(|conn| {
+            let tx = conn.transaction().map_err(|error| error.to_string())?;
+            let conn = &tx;
+            if let Some(domain) = domain_id {
+                let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM memory_domains WHERE id = ?1)", [domain], |row| row.get(0))
+                    .map_err(|error| error.to_string())?;
+                if !exists { return Err("选择的记忆领域已不存在，请刷新领域列表".into()); }
             }
-        }
-        let plan = memory_refinement::build_tasks(&inventory, &targets, domain_id.as_deref());
+            let ids = {
+                let mut statement = conn.prepare(
+                    "SELECT id FROM local_memory_items m
+                     WHERE (?1 IS NULL
+                        OR EXISTS(SELECT 1 FROM local_memory_domains d WHERE d.memory_id = m.id AND d.domain_id = ?1)
+                        OR (?1 = 'unclassified' AND NOT EXISTS(
+                            SELECT 1 FROM local_memory_domains d WHERE d.memory_id = m.id AND d.domain_id != 'unclassified')))
+                     ORDER BY m.updated_at DESC, m.id",
+                ).map_err(|error| error.to_string())?;
+                let result = statement.query_map([domain_id], |row| row.get::<_, String>(0))
+                    .map_err(|error| error.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+                result
+            };
+            let embedding_config: Option<String> = conn.query_row(
+                "SELECT value_json FROM app_settings WHERE setting_key = 'memory_semantic_embedding'", [], |row| row.get(0),
+            ).optional().map_err(|error| error.to_string())?;
+            // A domain-only pass does not establish global comparison coverage;
+            // embedding configuration changes also invalidate relation checkpoints.
+            let review_version = if dreaming {
+                digest(&(crate::memory_dreaming::DREAM_RULE_VERSION, &embedding_config))?
+            } else {
+                digest(&(memory_refinement::RULE_VERSION, &domain_id, embedding_config))?
+            };
+            let now = chrono::Utc::now().timestamp();
+            let mut inventory = Vec::new();
+            let mut targets = HashSet::new();
+            let mut protected = 0;
+            for (index, id) in ids.into_iter().enumerate() {
+                if let Some(state) = snapshot_with_details(conn, &id, details)? {
+                    if domain_id.is_some_and(|domain| !memory_refinement::in_domain(&state.view, domain)) { continue; }
+                    if state.protected { protected += 1; }
+                    else {
+                        let checked = if !incremental { false } else if dreaming {
+                            super::dreaming::reviewed_on(conn, &id, &state.signature, &review_version, now)?
+                        } else {
+                            conn.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM memory_refinement_reviews WHERE memory_id = ?1 AND signature = ?2 AND rule_version = ?3)",
+                                params![id, state.signature, review_version], |row| row.get::<_, bool>(0),
+                            ).map_err(|error| error.to_string())?
+                        };
+                        if !checked { targets.insert(if details { inventory.len() } else { index }); }
+                    }
+                    if details { inventory.push(state); }
+                }
+            }
+            Ok((inventory, targets, protected, review_version))
+        })
+    }
+
+    pub(crate) fn refinement_prepare(&self, domain_id: Option<String>, incremental: bool) -> Result<StoredRun, String> {
+        self.prepare_refinement_run(domain_id, incremental, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dream_prepare(&self) -> Result<StoredRun, String> {
+        self.prepare_refinement_run(None, true, true)
+    }
+
+    fn prepare_refinement_run(&self, domain_id: Option<String>, incremental: bool, dreaming: bool) -> Result<StoredRun, String> {
+        let (inventory, targets, protected, review_version) = self.refinement_inputs(domain_id.as_deref(), incremental, dreaming, true)?;
+        Ok(empty_work(domain_id, incremental, dreaming, inventory, targets, protected, review_version))
+    }
+}
+
+pub(super) fn empty_work(domain_id: Option<String>, incremental: bool, dreaming: bool, inventory: Vec<MemoryState>,
+    targets: HashSet<usize>, protected: usize, review_version: String) -> StoredRun {
+        let plan = if dreaming { Default::default() }
+            else { memory_refinement::build_tasks(&inventory, &targets, domain_id.as_deref()) };
         let total_batches = plan.tasks.len();
         let now = chrono::Utc::now().to_rfc3339();
-        Ok(StoredRun {
+        StoredRun {
+            decision: Default::default(),
             view: RefinementRun {
                 id: uuid::Uuid::new_v4().to_string(), created_at: now.clone(), updated_at: now,
                 status: "ready".into(), domain_id, incremental, total: targets.len(), processed: 0,
                 protected, remaining: targets.len(), actions: Vec::new(), warnings: Vec::new(),
-                activity: None, cursor_batch: 0, total_batches,
+                activity: None, retry: None, cursor_batch: 0, total_batches,
                 completed_batches: 0, retry_batches: 0, last_batch_summary: None,
             }, inventory, tasks: plan.tasks, task_domains: plan.domains, task_targets: plan.targets,
             targets, reviewed: HashSet::new(), quality_reviewed: HashSet::new(), seen_pairs: HashSet::new(),
-            degraded_targets: HashSet::new(), retry_tasks: HashSet::new(), completed_tasks: HashSet::new(),
-            review_version, cursor: 0, changes: Vec::new(), semantic_progress: None,
-        })
-    }
+            degraded_targets: HashSet::new(), retry_tasks: HashSet::new(), dream_retry_pass: 0, completed_tasks: HashSet::new(),
+            dream_cluster: None, local_reviewed_cluster: None, dream_action_start: 0, dream_sources: HashMap::new(), dream_quality: HashSet::new(),
+            dream_deferred: HashMap::new(),
+            review_version, cursor: 0, changes: Vec::new(), dreaming, semantic_progress: None,
+        }
+}
 
+impl TelemetryStore {
     #[cfg(test)]
     pub(crate) fn refinement_checkpoint(&self, run: &StoredRun, indices: &[usize]) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
@@ -630,12 +943,42 @@ impl TelemetryStore {
     }
 
     pub(crate) fn refinement_skip(&self, id: &str, action_ids: Vec<String>) -> Result<StoredRun, String> {
+        self.skip_work(id, action_ids, false, false)
+    }
+
+    pub(crate) fn dream_skip(&self, id: &str, action_ids: Vec<String>) -> Result<StoredRun, String> {
+        if !(1..=200).contains(&action_ids.len()) { return Err("请每次选择 1–200 条梦境建议".into()); }
+        self.skip_work(id, action_ids, true, false)
+    }
+
+    pub(crate) fn dream_reject(&self, id: &str, action_id: String) -> Result<StoredRun, String> {
+        self.skip_work(id, vec![action_id], true, true)
+    }
+
+    fn skip_work(&self, id: &str, action_ids: Vec<String>, dreaming: bool, remember: bool) -> Result<StoredRun, String> {
         let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-        let mut run = load(&tx, id)?;
+        let mut run = load_progress_for_mutation(&tx, id, dreaming)?;
+        if dreaming && super::dreaming::autonomous_on(&tx, id)? { return Err("深度自动任务不需要人工审阅".into()); }
         let selected: HashSet<_> = action_ids.into_iter().collect();
+        if dreaming && selected.len() > 1 && run.view.actions.iter().any(|a| a.kind == "conflict" && selected.contains(&a.id)) {
+            return Err("来源冲突需要逐条确认，不能批量跳过".into());
+        }
+        if remember {
+            let action = run.view.actions.iter().find(|a| selected.contains(&a.id) && a.status == "pending")
+                .ok_or("建议已处理，未记录拒绝偏好")?;
+            super::dream_feedback::reject(&tx, id, action)?;
+        }
         for action in &mut run.view.actions {
-            if action.status == "pending" && selected.contains(&action.id) { action.status = "skipped".into(); }
+            if !selected.contains(&action.id) { continue; }
+            match action.status.as_str() {
+                "pending" => {
+                    action.status = "skipped".into();
+                    run.decision.changed.push(action.id.clone());
+                }
+                "stale" => run.decision.stale.push(action.id.clone()),
+                _ => run.decision.already_processed.push(action.id.clone()),
+            }
         }
         run.view.updated_at = chrono::Utc::now().to_rfc3339();
         save(&tx, &run)?;
@@ -652,7 +995,9 @@ impl TelemetryStore {
         let remote_deleted: HashSet<_> = remote_deleted_ids.iter().map(String::as_str).collect();
         let payloads: Vec<String> = {
             let mut statement = tx.prepare(
-                "SELECT r.payload FROM memory_refinement_runs r WHERE EXISTS(
+                "SELECT r.payload FROM (
+                    SELECT payload FROM memory_refinement_runs UNION ALL SELECT payload FROM memory_dream_work
+                 ) r WHERE EXISTS(
                      SELECT 1 FROM json_each(r.payload, '$.changes') c
                      JOIN json_each(c.value, '$.after') a
                      JOIN local_memory_items m ON m.id = json_extract(a.value, '$.view.id')
@@ -721,27 +1066,115 @@ impl TelemetryStore {
     }
 
     pub(crate) fn refinement_apply(&self, id: &str, selections: Vec<RefinementSelection>) -> Result<StoredRun, String> {
+        self.apply_refinement_actions(id, selections, ApplyScope::Manual)
+    }
+
+    pub(crate) fn dream_apply_reviewed(&self, id: &str, selections: Vec<RefinementSelection>) -> Result<StoredRun, String> {
+        self.apply_refinement_actions(id, selections, ApplyScope::DreamDecision)
+    }
+
+    pub(crate) fn refinement_apply_automatic(&self, id: &str, selections: Vec<RefinementSelection>, purge_ids: &[String]) -> Result<StoredRun, String> {
+        self.apply_refinement_actions(id, selections, ApplyScope::DreamAutomatic(purge_ids))
+    }
+
+    pub(crate) fn dream_confirm_replacement(&self, id: &str, selection: RefinementSelection) -> Result<StoredRun, String> {
+        self.apply_refinement_actions(id, vec![selection], ApplyScope::DreamReplacement)
+    }
+
+    // A pending conflict's index holds the exact version that was published.
+    // Do not send stale, pinned, rejected or disputed sources for adjudication.
+    pub(crate) fn dream_conflict_current(&self, work: &str, action: &RefinementAction) -> Result<bool, String> {
+        self.with_read_connection(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            if !super::dreaming::autonomous_on(&tx, work)? || super::dream_feedback::rejected(&tx, action)? {
+                return Ok(false);
+            }
+            for original in &action.originals {
+                let Some(current) = snapshot_with_details(&tx, &original.id, false)? else { return Ok(false) };
+                if current.protected || other_conflict(&tx, &current, work, &action.id)? { return Ok(false); }
+                let matches: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM memory_review_conflict_sources
+                    WHERE dreaming=1 AND run_id=?1 AND action_id=?2 AND memory_id=?3 AND signature=?4)",
+                    params![work, action.id, original.id, current.signature], |r| r.get(0)).map_err(|e| e.to_string())?;
+                if !matches { return Ok(false); }
+            }
+            Ok(true)
+        })
+    }
+
+    // No free-form content or labels cross this boundary. The selected text is
+    // read from the journal and the live versions are checked under the lock.
+    pub(crate) fn dream_auto_conflict(&self, id: &str, action_id: String, source: Option<String>) -> Result<(), String> {
+        self.apply_refinement_actions(id, vec![RefinementSelection {
+            action_id, content: None, domain_ids: None, conflict_source_id: source,
+        }], ApplyScope::DreamAutoConflict).map(|_| ())
+    }
+
+    fn apply_refinement_actions(&self, id: &str, selections: Vec<RefinementSelection>, scope: ApplyScope<'_>) -> Result<StoredRun, String> {
+        let dreaming = !matches!(scope, ApplyScope::Manual);
+        let adjudicating = matches!(scope, ApplyScope::DreamAutoConflict);
+        let automatic = adjudicating || matches!(scope, ApplyScope::DreamAutomatic(_));
+        let replacement = adjudicating || matches!(scope, ApplyScope::DreamReplacement);
         if selections.is_empty() || selections.len() > 200 { return Err("请每次选择 1–200 条精炼建议".into()); }
+        let inventory_by_id = self.refinement_inventory_index(id, dreaming)?;
         let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-        let mut run = load(&tx, id)?;
+        let mut run = load_progress_for_mutation(&tx, id, dreaming)?;
+        let autonomous = dreaming && super::dreaming::autonomous_on(&tx, id)?;
+        if adjudicating {
+            if !autonomous { return Err("该轮未授权 AI 裁决冲突".into()); }
+            super::dream_control::authorize_write(&tx, id, true)?;
+        } else if let ApplyScope::DreamAutomatic(purge) = scope {
+            super::dream_control::authorize_write(&tx, id, !purge.is_empty())?;
+        }
         let now = chrono::Utc::now().to_rfc3339();
+        let batch_review = dreaming && !automatic && selections.len() > 1;
         let mut selected = HashSet::new();
-        for selection in selections {
+        'apply: for mut selection in selections {
             if !selected.insert(selection.action_id.clone()) { continue; }
             let Some(index) = run.view.actions.iter().position(|action| action.id == selection.action_id) else {
                 return Err("精炼建议不存在，请重新加载记录".into());
             };
             let action = run.view.actions[index].clone();
-            if action.status != "pending" { continue; }
+            if batch_review && action.kind == "conflict" { return Err("来源冲突需要逐条裁决".into()); }
+            if replacement && action.kind != "conflict" { return Err("只能对待审冲突逐项确认替代".into()); }
+            if action.status != "pending" {
+                if action.status == "stale" { run.decision.stale.push(action.id); }
+                else { run.decision.already_processed.push(action.id); }
+                continue;
+            }
+            if autonomous && !automatic { return Err("深度自动任务不需要人工审阅".into()); }
+            if automatic && action.kind == "conflict" && !adjudicating { continue; }
+            if automatic && super::dream_feedback::rejected(&tx, &action)? { continue; }
+            if adjudicating {
+                let basis = crate::memory_dreaming::replacement_basis(&action)
+                    .filter(|m| Some(m.id.as_str()) == selection.conflict_source_id.as_deref());
+                let Some(basis) = basis else {
+                    run.view.actions[index].status = "kept".into();
+                    run.view.actions[index].message = None;
+                    continue;
+                };
+                selection.content = Some(basis.memory.clone());
+            }
             let mut before = Vec::new();
             for original in &action.originals {
                 let Some(current) = snapshot(&tx, &original.id)? else { break; };
-                let expected = run.inventory.iter().find(|state| state.view.id == original.id);
-                if current.protected || expected.is_none_or(|state| state.signature != current.signature) { break; }
+                let signature = inventory_by_id.get(&original.id).map(|state| &state.signature)
+                    .or_else(|| run.dream_sources.get(&original.id));
+                if current.protected || signature != Some(&current.signature) { break; }
+                let blocked = if adjudicating {
+                    other_conflict(&tx, &current, id, &action.id)?
+                } else { (automatic || batch_review) && blocked_by_pending_conflict(&tx, &current)? };
+                if blocked {
+                    if batch_review { return Err("所选记忆涉及待审来源冲突，请先逐条处理冲突".into()); }
+                    continue 'apply;
+                }
+                if automatic && action.kind == "archive" && !still_cold(&tx, &current)? {
+                    continue 'apply;
+                }
                 before.push(current);
             }
             if before.len() != action.originals.len() {
+                run.decision.stale.push(action.id.clone());
                 run.view.actions[index].status = "stale".into();
                 run.view.actions[index].message = Some("原记忆已修改、置顶或删除，已跳过；请重新分析".into());
                 continue;
@@ -769,6 +1202,9 @@ impl TelemetryStore {
             let keep_id = if action.kind == "archive" { None } else {
                 let id = create_refined_copy(&tx, &before[0], content, &memory_type, &durability, &now)?;
                 inherit_sources(&tx, &id, &before)?;
+                if replacement {
+                    super::dream_feedback::confirm_replacement(&tx, &run.view.id, &action.id, &id, &before)?;
+                }
                 if let Some(domain_ids) = selection.domain_ids.as_deref() {
                     replace_refinement_domains(&tx, &id, domain_ids, &now)?;
                 }
@@ -779,13 +1215,26 @@ impl TelemetryStore {
                 Some(id) => vec![snapshot(&tx, &id)?.ok_or("精炼后记忆不可用")?],
                 None => Vec::new(),
             };
-            run.changes.push(AppliedChange { action_id: action.id.clone(), before, after, removed_ids });
+            let mut change = AppliedChange { action_id: action.id.clone(), automatic, before, after, removed_ids, purged_l0: 0 };
+            if action.kind == "merge" && matches!(scope, ApplyScope::DreamAutomatic(ids) if ids.contains(&action.id)) {
+                let stats = super::dreaming::purge_duplicate_sources(&tx, &change)?;
+                super::dream_health::record_purge(&tx, &run.view.id, &stats)?;
+                change.purged_l0 = stats.count;
+                if stats.count > 0 { run.view.actions[index].evidence.clear(); }
+            }
+            run.decision.changed.push(action.id.clone());
+            run.changes.push(change);
             run.view.actions[index].content = content.to_string();
             run.view.actions[index].memory_type = memory_type;
             run.view.actions[index].durability = durability;
             run.view.actions[index].status = "applied".into();
-            run.view.actions[index].message = selection.conflict_source_id.as_deref().map(|source_id|
-                format!("已人工确认冲突并保存最终内容，依据：{source_id}；全部原始来源保留，可撤销"));
+            if adjudicating {
+                run.view.actions[index].recommended_source_id = selection.conflict_source_id;
+                run.view.actions[index].message = None;
+            } else {
+                run.view.actions[index].message = selection.conflict_source_id.as_deref().map(|source_id|
+                    format!("已人工确认冲突并保存最终内容，依据：{source_id}；全部原始来源保留，可撤销"));
+            }
         }
         let applied_ids: HashSet<_> = run.view.actions.iter().filter(|action| action.status == "applied")
             .map(|action| action.id.clone()).collect();
@@ -807,20 +1256,35 @@ impl TelemetryStore {
     }
 
     pub(crate) fn refinement_delete(&self, id: &str, selections: Vec<RefinementDeleteSelection>) -> Result<StoredRun, String> {
+        self.delete_refinement_actions(id, selections, false).map(|(run, _)| run)
+    }
+
+    pub(crate) fn refinement_delete_automatic(&self, id: &str, selections: Vec<RefinementDeleteSelection>) -> Result<(StoredRun, usize), String> {
+        self.delete_refinement_actions(id, selections, true)
+    }
+
+    fn delete_refinement_actions(&self, id: &str, selections: Vec<RefinementDeleteSelection>, automatic: bool) -> Result<(StoredRun, usize), String> {
+        let dreaming = automatic;
         if selections.is_empty() || selections.len() > 200 { return Err("请每次选择 1–200 组关联记忆".into()); }
+        let inventory_by_id = self.refinement_inventory_index(id, dreaming)?;
         let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-        let mut run = load(&tx, id)?;
+        let mut run = load_progress_for_mutation(&tx, id, dreaming)?;
+        if automatic { super::dream_control::authorize_write(&tx, id, true)?; }
         let mut selected = HashSet::new();
         let mut plans = Vec::new();
         let mut purge_sources = HashSet::new();
         // Validate every group before deleting any row. A confirmation based on
         // a pending proposal must never delete a newer applied result silently.
-        for selection in selections {
+        'delete: for selection in selections {
             if !selected.insert(selection.action_id.clone()) { continue; }
             let index = run.view.actions.iter().position(|action| action.id == selection.action_id)
                 .ok_or("精炼建议不存在，删除未执行，请刷新记录")?;
             let action = &run.view.actions[index];
+            if automatic && (action.kind != "archive" || action.status != "pending" || action.originals.len() != 1
+                || super::dream_feedback::rejected(&tx, action)?) {
+                continue;
+            }
             if action.status == "deleted" {
                 // A retried request also repairs a stale client that recreated
                 // an already-retired ID. It never expands to a new identity.
@@ -837,9 +1301,20 @@ impl TelemetryStore {
             }
             let mut expected = HashMap::<String, MemoryState>::new();
             for original in &action.originals {
-                let state = run.inventory.iter().find(|memory| memory.view.id == original.id)
-                    .ok_or("无法确定完整关联范围，删除未执行，请重新分析")?;
-                expected.insert(original.id.clone(), state.clone());
+                if let Some(state) = inventory_by_id.get(&original.id) {
+                    expected.insert(original.id.clone(), state.clone());
+                } else if automatic && run.dream_sources.contains_key(&original.id) {
+                    let live = snapshot(&tx, &original.id)?;
+                    if let Some(live) = live.filter(|m| run.dream_sources.get(&original.id) == Some(&m.signature)) {
+                        expected.insert(original.id.clone(), live);
+                    } else {
+                        run.view.actions[index].status = "stale".into();
+                        run.view.actions[index].message = Some("来源已更改或删除，未执行自动清理".into());
+                        continue 'delete;
+                    }
+                } else {
+                    return Err("无法确定完整关联范围，删除未执行，请重新分析".into());
+                }
             }
             if expected.is_empty() { return Err("关联记忆范围为空，删除未执行".into()); }
             let required: HashSet<String> = if action.status == "applied" {
@@ -853,21 +1328,35 @@ impl TelemetryStore {
             ids.sort();
             let pinned = pinned_memory_ids(&tx, &ids)?;
             let mut before = Vec::new();
+            let mut blocked = None;
             for memory_id in &ids {
                 match snapshot(&tx, memory_id)? {
                     Some(current) => {
-                        if current.row["user_defined"].as_i64().unwrap_or(0) != 0 {
-                            return Err("包含用户自定义记忆，删除未执行；请在记忆列表逐条确认".into());
-                        }
-                        if pinned.contains(memory_id) { return Err("包含置顶记忆，删除未执行；请先取消置顶再确认".into()); }
-                        if expected.get(memory_id).is_none_or(|state| state.signature != current.signature) {
-                            return Err("关联记忆在分析后已变化，删除未执行；请重新核对或分析".into());
+                        blocked = if current.row["user_defined"].as_i64().unwrap_or(0) != 0 {
+                            Some("包含用户自定义记忆，删除未执行；请在记忆列表逐条确认")
+                        } else if pinned.contains(memory_id) {
+                            Some("包含置顶记忆，删除未执行；请先取消置顶再确认")
+                        } else if (automatic && current.protected) || expected.get(memory_id).is_none_or(|state| state.signature != current.signature) {
+                            Some("关联记忆在分析后已变化，删除未执行；请重新核对或分析")
+                        } else { None };
+                        if blocked.is_some() { break; }
+                        if automatic && (blocked_by_pending_conflict(&tx, &current)? || !still_cold(&tx, &current)?) {
+                            continue 'delete;
                         }
                         before.push(current);
                     }
-                    None if required.contains(memory_id) => return Err("关联记忆已不存在或生成了新版本，删除未执行；请重新核对记忆列表".into()),
+                    None if required.contains(memory_id) => {
+                        blocked = Some("关联记忆已不存在或生成了新版本，删除未执行；请重新核对记忆列表");
+                        break;
+                    }
                     None => {}, // Previously retired originals of an applied group.
                 }
+            }
+            if let Some(message) = blocked {
+                if !automatic { return Err(message.into()); }
+                run.view.actions[index].status = "stale".into();
+                run.view.actions[index].message = Some(message.into());
+                continue;
             }
             // For an applied group, the original L1 IDs may already be gone.
             // Their confirmed snapshots still identify the original ledger rows.
@@ -881,6 +1370,7 @@ impl TelemetryStore {
         }
         let now = chrono::Utc::now().to_rfc3339();
         let mut deleted = HashSet::new();
+        let first_new_change = run.changes.len();
         for (index, ids, before) in plans {
             for memory_id in &ids {
                 if deleted.insert(memory_id.clone()) { remove(&tx, memory_id, &now)?; }
@@ -891,15 +1381,23 @@ impl TelemetryStore {
                     if !change.removed_ids.contains(memory_id) { change.removed_ids.push(memory_id.clone()); }
                 }
             } else {
-                run.changes.push(AppliedChange { action_id, before, after: Vec::new(), removed_ids: ids });
+                run.changes.push(AppliedChange { action_id, automatic, before, after: Vec::new(), removed_ids: ids, purged_l0: 0 });
             }
             if run.view.actions[index].status != "deleted" {
                 run.view.actions[index].status = "deleted".into();
                 run.view.actions[index].message = Some("本组关联记忆已删除；没有其他记忆引用的已整理原文已在本机清理。审阅记录保留，记忆删除将随云同步传播。".into());
             }
         }
-        super::conversation_purge::purge_unreferenced(&tx, &purge_sources)?;
+        let stats = super::conversation_purge::purge_unreferenced_stats(&tx, &purge_sources)?;
+        let purged_l0 = stats.count;
+        if automatic {
+            super::dream_health::record_purge(&tx, &run.view.id, &stats)?;
+            if let Some(change) = run.changes.get_mut(first_new_change) { change.purged_l0 = purged_l0; }
+        }
         for action in &mut run.view.actions {
+            if automatic && purged_l0 > 0 && action.originals.iter().any(|m| deleted.contains(&m.id)) {
+                action.evidence.clear();
+            }
             if action.status == "pending" && action.originals.iter().any(|memory| deleted.contains(&memory.id)) {
                 action.status = "stale".into();
                 action.message = Some("部分来源已随关联组删除，本建议已失效；未选择的其他记忆保持不变".into());
@@ -909,15 +1407,38 @@ impl TelemetryStore {
         run.view.updated_at = now;
         save(&tx, &run)?;
         tx.commit().map_err(|error| error.to_string())?;
-        Ok(run)
+        Ok((run, purged_l0))
     }
 
     pub(crate) fn refinement_undo(&self, id: &str) -> Result<StoredRun, String> {
+        self.undo_refinement_actions(id, UndoScope::ManualRun)
+    }
+
+    pub(crate) fn refinement_undo_automatic(&self, id: &str) -> Result<StoredRun, String> {
+        self.undo_refinement_actions(id, UndoScope::DreamAutomatic)
+    }
+
+    pub(crate) fn dream_undo_decision(&self, id: &str, action_id: &str) -> Result<StoredRun, String> {
+        self.undo_refinement_actions(id, UndoScope::DreamDecision(action_id))
+    }
+
+    fn undo_refinement_actions(&self, id: &str, scope: UndoScope<'_>) -> Result<StoredRun, String> {
         let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-        let mut run = load(&tx, id)?;
+        let mut run = load_progress_for_mutation(&tx, id, !matches!(scope, UndoScope::ManualRun))?;
+        if let UndoScope::DreamDecision(target) = scope {
+            if !run.changes.iter().any(|change| !change.automatic && change.action_id == target)
+                || !run.view.actions.iter().any(|action| action.id == target && action.status == "applied") {
+                return Err("该建议不是可撤销的人工采用项，请刷新明细".into());
+            }
+        }
         let now = chrono::Utc::now().to_rfc3339();
         for change in run.changes.iter().rev() {
+            match scope {
+                UndoScope::DreamAutomatic if !change.automatic => continue,
+                UndoScope::DreamDecision(target) if change.automatic || change.action_id != target => continue,
+                _ => {}
+            }
             let Some(index) = run.view.actions.iter().position(|action| action.id == change.action_id && action.status == "applied") else { continue; };
             let mut safe = true;
             for expected in &change.after {
@@ -927,6 +1448,9 @@ impl TelemetryStore {
                 if snapshot(&tx, removed)?.is_some() { safe = false; }
             }
             if !safe {
+                if matches!(scope, UndoScope::DreamDecision(_)) {
+                    return Err("记忆已经有后续修改，未撤销本项，以免覆盖新内容".into());
+                }
                 run.view.actions[index].message = Some("精炼后记忆已有后续修改，本组未撤销，避免覆盖新内容".into());
                 continue;
             }
@@ -1002,6 +1526,7 @@ impl TelemetryStore {
                         .map_err(|error| error.to_string())?;
                 }
             }
+            run.decision.changed.push(change.action_id.clone());
             run.view.actions[index].status = "reverted".into();
             run.view.actions[index].message = Some("已撤销本组修改，原始内容以新版本恢复；旧 ID 的删除标记继续保留".into());
         }
@@ -1026,21 +1551,22 @@ impl TelemetryStore {
     }
 
     pub(crate) fn refinement_support(&self, ids: &[String]) -> Result<HashMap<String, (HashSet<String>, HashSet<String>)>, String> {
-        let conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
-        let mut result = HashMap::new();
-        let mut statement = conn.prepare("SELECT payload FROM memory_refinement_provenance WHERE memory_id = ?1")
-            .map_err(|error| error.to_string())?;
-        for id in ids {
-            let mut sessions = HashSet::new();
-            let mut agents = HashSet::new();
-            let payloads = statement.query_map([id], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
-            for payload in payloads {
-                let memory: RefinementMemory = serde_json::from_str(&payload.map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
-                if !memory.session_id.is_empty() { sessions.insert(format!("{}:{}", memory.source, memory.session_id)); }
-                if !memory.source.is_empty() { agents.insert(memory.source); }
+        self.with_read_connection(|conn| {
+            let mut result = HashMap::new();
+            let mut statement = conn.prepare("SELECT payload FROM memory_refinement_provenance WHERE memory_id = ?1")
+                .map_err(|error| error.to_string())?;
+            for id in ids {
+                let mut sessions = HashSet::new();
+                let mut agents = HashSet::new();
+                let payloads = statement.query_map([id], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
+                for payload in payloads {
+                    let memory: RefinementMemory = serde_json::from_str(&payload.map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+                    if !memory.session_id.is_empty() { sessions.insert(format!("{}:{}", memory.source, memory.session_id)); }
+                    if !memory.source.is_empty() { agents.insert(memory.source); }
+                }
+                if !sessions.is_empty() || !agents.is_empty() { result.insert(id.clone(), (sessions, agents)); }
             }
-            if !sessions.is_empty() || !agents.is_empty() { result.insert(id.clone(), (sessions, agents)); }
-        }
-        Ok(result)
+            Ok(result)
+        })
     }
 }

@@ -8,25 +8,33 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::Duration;
 
 mod review;
+pub(crate) mod retry;
+pub(crate) use review::{judge_dream_conflict, ReviewFailure};
 mod proposal_json;
+pub(crate) mod dream_local;
 
 pub(crate) const RULE_VERSION: &str = "l1-refinement-by-label-v2";
 const MAX_BATCH_TARGETS: usize = 3;
 const MAX_STATIC_CONTEXT: usize = 1;
 const MAX_BATCH_CANDIDATES: usize = 5;
+pub(crate) const REVIEW_BATCH_LIMITS: (usize, Duration) = (review::MAX_CALLS_PER_BATCH, review::BATCH_BUDGET);
 const MAX_BATCHES_PER_SLICE: usize = 25;
 const SLICE_PAUSE_NOTICE: &str = "本段已完成（每次最多分析 25 批），可先审阅已有建议，或点击“继续分析剩余记忆”继续下一段";
 static ACTIVE: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
-static SUGGESTING: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+struct SuggestionJob {
+    key: (String, String),
+    cancel: Arc<AtomicBool>,
+}
+static SUGGESTING: Mutex<Vec<SuggestionJob>> = Mutex::new(Vec::new());
 
 struct SuggestionGuard((String, String));
 impl Drop for SuggestionGuard {
     fn drop(&mut self) {
-        if let Ok(mut active) = SUGGESTING.lock() { active.retain(|key| key != &self.0); }
+        if let Ok(mut active) = SUGGESTING.lock() { active.retain(|job| job.key != self.0); }
     }
 }
 
-struct ActiveGuard(String);
+pub(crate) struct ActiveGuard(String);
 
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
@@ -34,6 +42,10 @@ impl Drop for ActiveGuard {
             if active.as_ref().is_some_and(|(id, _)| id == &self.0) { *active = None; }
         }
     }
+}
+
+pub(crate) fn is_active() -> bool {
+    ACTIVE.lock().map(|guard| guard.is_some()).unwrap_or(true)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -86,6 +98,8 @@ pub struct RefinementRun {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<retry::Pending>,
     #[serde(default)]
     pub cursor_batch: usize,
     #[serde(default)]
@@ -119,6 +133,10 @@ pub(crate) struct MemoryState {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct AppliedChange {
     pub action_id: String,
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
+    pub purged_l0: usize,
     pub before: Vec<MemoryState>,
     pub after: Vec<MemoryState>,
     pub removed_ids: Vec<String>,
@@ -131,9 +149,27 @@ pub(crate) struct SemanticProgress {
     pub legacy_history: bool,
 }
 
+/// A receipt belongs to one committed mutation, never to a later journal read.
+#[derive(Clone, Default, Serialize)]
+pub(crate) struct DecisionReceipt {
+    pub changed: Vec<String>,
+    pub already_processed: Vec<String>,
+    pub stale: Vec<String>,
+}
+
+// Evidence for a proposal published before cross-page conflicts are known.
+// Not an authorization: the writer must recheck policy and source versions.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct DeferredDreamEvidence {
+    pub pairs: Vec<((String, String), f32)>,
+    pub cold: HashSet<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct StoredRun {
     pub view: RefinementRun,
+    #[serde(skip)]
+    pub decision: DecisionReceipt,
     #[serde(skip_serializing, default)]
     pub inventory: Vec<MemoryState>,
     #[serde(skip_serializing, default)]
@@ -154,11 +190,29 @@ pub(crate) struct StoredRun {
     #[serde(default)]
     pub retry_tasks: HashSet<usize>,
     #[serde(default)]
+    pub dream_retry_pass: u8,
+    // Only the active cluster is hydrated for a paged job. Persisted review
+    // identities must therefore use memory IDs, not cluster-local offsets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dream_cluster: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_reviewed_cluster: Option<i64>,
+    #[serde(default)]
+    pub dream_action_start: usize,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub dream_sources: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub dream_quality: HashSet<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub dream_deferred: HashMap<String, DeferredDreamEvidence>,
+    #[serde(default)]
     pub completed_tasks: HashSet<usize>,
     #[serde(skip_serializing, default)]
     pub review_version: String,
     pub cursor: usize,
     pub changes: Vec<AppliedChange>,
+    #[serde(default)]
+    pub dreaming: bool,
     #[serde(default)]
     pub semantic_progress: Option<SemanticProgress>,
 }
@@ -224,6 +278,27 @@ mod tests {
         run.view.remaining = 0;
         normalize_notices(&mut run.view);
         assert_eq!(run.view.warnings, vec!["HTTP 401"]);
+    }
+
+    #[test]
+    fn manual_retry_notice_is_saved_without_advancing_work_and_cleared_on_pause() {
+        let mut run = empty_run();
+        run.view.status = "analyzing".into();
+        run.view.remaining = 1;
+        run.view.retry = retry::schedule(2, None, chrono::Utc::now());
+        run.view.warnings.push(retry::EXHAUSTED.into());
+        normalize_notices(&mut run.view);
+        assert!(run.view.warnings.is_empty());
+        let mut encoded = serde_json::to_value(&run.view).unwrap();
+        let mut loaded: RefinementRun = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(loaded.retry, run.view.retry);
+        assert_eq!(loaded.processed, run.view.processed);
+        assert_eq!(loaded.retry_batches, 0);
+        loaded.status = "cancelled".into();
+        normalize_notices(&mut loaded);
+        assert!(loaded.retry.is_none());
+        encoded.as_object_mut().unwrap().remove("retry");
+        assert!(serde_json::from_value::<RefinementRun>(encoded).unwrap().retry.is_none());
     }
 
     #[test]
@@ -492,7 +567,7 @@ fn parse_proposals(text: &str) -> Result<Vec<Proposal>, String> {
 
 // Lexical neighbours are a bounded fallback, not a duplicate decision. The
 // configured semantic index supplies additional cross-wording neighbours later.
-fn terms(text: &str) -> HashSet<String> {
+pub(crate) fn terms(text: &str) -> HashSet<String> {
     let mut result = HashSet::new();
     let mut latin = String::new();
     let mut previous = None;
@@ -724,7 +799,13 @@ fn accept_proposals(
         let recommended_source_id = if proposal.kind == "conflict" { proposal.recommended_source_id } else { None };
         run.view.actions.push(RefinementAction {
             id: uuid::Uuid::new_v4().to_string(), kind: proposal.kind,
-            originals: originals.into_iter().map(|memory| memory.view.clone()).collect(),
+            originals: originals.into_iter().map(|memory| {
+                let mut view = memory.view.clone();
+                // Dreaming resolves excerpts from the live L0 at display time;
+                // copying them into the journal would outlive a later purge.
+                if run.dreaming { view.source_excerpt = None; }
+                view
+            }).collect(),
             content, memory_type, durability, reason: proposal.reason.trim().to_string(),
             evidence: proposal.evidence.into_iter().take(8).map(|item| item.chars().take(800).collect()).collect(),
             status: "pending".into(), message: None, recommended_source_id,
@@ -750,11 +831,13 @@ pub(crate) fn normalize_notices(view: &mut RefinementRun) {
         warning != "模型达到输出长度上限，已改用双条/单条与较短来源片段有限重试；成功小组会单独保存"
             && !((complete || running) && (warning == "精炼模型本批超时；已生成的建议保留，可继续分析"
                 || warning == "精炼模型没有返回有效的 JSON 建议" || warning == SLICE_PAUSE_NOTICE
+                || warning == retry::EXHAUSTED
                 || review::is_connection_error(warning)))
             && !(complete && (warning.starts_with("部分小组格式修复后仍未通过校验")
                 || warning == "部分小组在缩批后仍超出长度或时间预算，已保留重试并继续后续批次；完成后可继续分析剩余记忆"))
     });
     if !running { view.activity = None; }
+    if view.status != "analyzing" { view.retry = None; }
 }
 
 fn is_legacy_semantic_notice(warning: &str) -> bool {
@@ -816,7 +899,10 @@ fn semantic_error_mode(error: &str) -> &str {
 }
 
 fn warn_once(run: &mut StoredRun, message: String) {
-    if !run.view.warnings.contains(&message) && run.view.warnings.len() < 30 { run.view.warnings.push(message); }
+    if run.view.warnings.contains(&message) { return; }
+    // Even a long run with a full notice list must show its terminal error.
+    if message == retry::EXHAUSTED { run.view.warnings.truncate(29); }
+    if run.view.warnings.len() < 30 { run.view.warnings.push(message); }
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -875,9 +961,14 @@ fn accept_review(
     pairs: &HashSet<(String, String)>, quality_ids: &HashSet<String>, quality_indices: &[usize],
 ) {
     accept_proposals(run, candidates, proposals, domain, pairs, quality_ids);
+    record_coverage(run, pairs, quality_ids, quality_indices);
+}
+
+fn record_coverage(run: &mut StoredRun, pairs: &HashSet<(String, String)>, quality_ids: &HashSet<String>, quality_indices: &[usize]) {
     run.seen_pairs.extend(pairs.iter().cloned());
     let reviewed: Vec<_> = quality_indices.iter().copied()
         .filter(|&index| quality_ids.contains(&run.inventory[index].view.id)).collect();
+    if run.dream_cluster.is_some() { run.dream_quality.extend(quality_ids.iter().cloned()); }
     run.quality_reviewed.extend(reviewed);
 }
 
@@ -893,25 +984,88 @@ pub(crate) fn record_task_result(run: &mut StoredRun, complete: bool) {
     run.view.retry_batches = run.retry_tasks.len();
 }
 
-// None is cancellation; false keeps this batch retryable while later batches
-// continue. Length and timeout failures share bounded smaller-group retries.
-async fn review_batch(
-    store: &TelemetryStore, run: &mut StoredRun, provider: &llm::LlmProvider,
+async fn on_run_io<T, F>(slot: &mut Option<StoredRun>, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut StoredRun) -> Result<T, String> + Send + 'static,
+{
+    let mut run = slot.take().ok_or("精炼任务状态不可用")?;
+    let (run, result) = tauri::async_runtime::spawn_blocking(move || {
+        let result = work(&mut run);
+        (run, result)
+    }).await.map_err(|error| format!("精炼后台任务失败：{error}"))?;
+    *slot = Some(run);
+    result
+}
+
+pub(crate) async fn publish_run_io(store: &TelemetryStore, slot: &mut Option<StoredRun>, checked: Vec<usize>) -> Result<(), String> {
+    let store = store.clone();
+    on_run_io(slot, move |run| store.refinement_publish(run, &checked)).await
+}
+
+async fn sync_and_candidates_io(
+    store: &TelemetryStore, slot: &mut Option<StoredRun>, candidates: &[MemoryState],
+) -> Result<Vec<MemoryState>, String> {
+    let store = store.clone();
+    let candidates = candidates.to_vec();
+    on_run_io(slot, move |run| {
+        store.refinement_sync_reviews(run)?;
+        store.refinement_current_candidates(&candidates)
+    }).await
+}
+
+async fn publish_review_io(
+    store: &TelemetryStore, slot: &mut Option<StoredRun>, candidates: &[MemoryState], proposals: Vec<Proposal>,
+    domain: &str, requested_pairs: &HashSet<(String, String)>, requested_quality: &HashSet<String>,
+    quality_indices: &[usize],
+) -> Result<(), String> {
+    let store = store.clone();
+    let candidates = candidates.to_vec();
+    let domain = domain.to_string();
+    let requested_pairs = requested_pairs.clone();
+    let requested_quality = requested_quality.clone();
+    let quality_indices = quality_indices.to_vec();
+    on_run_io(slot, move |run| {
+        publish_review(&store, run, &candidates, proposals, &domain, &requested_pairs, &requested_quality, &quality_indices)
+    }).await
+}
+
+pub(crate) enum BatchReviewOutcome {
+    Reviewed(bool),
+    Yield(&'static str),
+    InputRejected,
+    Daily(crate::telemetry_store::dream_budget::DailyPause),
+    Cancelled,
+    Transient { status: Option<u16>, retry_after_seconds: Option<u64> },
+}
+
+// Only deterministic output size/format issues need smaller groups. A service
+// outage or timeout goes straight to the delayed scheduler, even during repair.
+pub(crate) async fn review_batch_with_calls(
+    store: &TelemetryStore, slot: &mut Option<StoredRun>, provider: &llm::LlmProvider,
     candidates: &[MemoryState], domain: &str, quality_indices: &[usize],
-    force_compact: bool, cancel: &AtomicBool,
-) -> Result<Option<bool>, String> {
-    store.refinement_sync_reviews(run)?;
-    let live_candidates = store.refinement_current_candidates(candidates)?;
-    let pairs = allowed_pairs(run, &live_candidates, domain);
-    let quality_ids = pending_quality_in(run, quality_indices, &live_candidates);
-    if pairs.is_empty() && quality_ids.is_empty() { run.view.activity = None; return Ok(Some(true)); }
-    let batch_no = run.cursor + 1;
-    let total_batches = run.tasks.len();
-    let actions_before = run.view.actions.len();
-    run.view.activity = Some(format!("正在分析第 {batch_no} / {total_batches} 批（{} 条候选记忆）…", live_candidates.len()));
-    run.view.updated_at = chrono::Utc::now().to_rfc3339();
-    store.refinement_publish(run, &[])?;
-    let mut budget = review::BatchBudget::new();
+    force_compact: bool, cancel: &AtomicBool, limits: Option<(usize, std::time::Instant)>,
+) -> Result<(BatchReviewOutcome, usize), String> {
+    let live_candidates = sync_and_candidates_io(store, slot, candidates).await?;
+    let (pairs, quality_ids, batch_no, total_batches, actions_before) = {
+        let run = slot.as_mut().ok_or("精炼任务状态不可用")?;
+        let pairs = allowed_pairs(run, &live_candidates, domain);
+        let quality_ids = pending_quality_in(run, quality_indices, &live_candidates);
+        if pairs.is_empty() && quality_ids.is_empty() { run.view.activity = None; return Ok((BatchReviewOutcome::Reviewed(true), 0)); }
+        let (batch_no, total_batches) = if run.dream_cluster.is_some() {
+            (run.view.completed_batches + 1, run.view.total_batches)
+        } else { (run.cursor + 1, run.tasks.len()) };
+        let actions_before = run.view.actions.len();
+        run.view.activity = Some(format!("正在分析第 {batch_no} / {total_batches} 批（{} 条候选记忆）…", live_candidates.len()));
+        run.view.updated_at = chrono::Utc::now().to_rfc3339();
+        (pairs, quality_ids, batch_no, total_batches, actions_before)
+    };
+    publish_run_io(store, slot, Vec::new()).await?;
+    let mut budget = limits.map_or_else(review::BatchBudget::new,
+        |(calls, deadline)| review::BatchBudget::limited(calls, Some(deadline)));
+    if let Some(run) = slot.as_ref().filter(|run| run.dreaming) {
+        budget.dream = Some((store.clone(), run.view.id.clone()));
+    }
     let mut format_error = None;
     let mut had_length = false;
     let mut had_timeout = false;
@@ -919,42 +1073,55 @@ async fn review_batch(
     match review::request(provider, &live_candidates, domain, &pairs, &quality_ids, concise,
         review::timeout(provider, false), cancel, &mut budget).await {
         Ok(proposals) => {
-            run.view.activity = None;
-            publish_review(store, run, &live_candidates, proposals, domain, &pairs, &quality_ids, quality_indices)?;
-            let added = run.view.actions.len().saturating_sub(actions_before);
-            run.view.last_batch_summary = Some(if added > 0 {
-                format!("第 {batch_no} 批分析成功（新增 {added} 项建议）")
-            } else {
-                format!("第 {batch_no} 批分析成功（当前组无需修改）")
-            });
-            return Ok(Some(true));
+            if let Some(run) = slot.as_mut() { run.view.activity = None; }
+            publish_review_io(store, slot, &live_candidates, proposals, domain, &pairs, &quality_ids, quality_indices).await?;
+            if let Some(run) = slot.as_mut() {
+                let added = run.view.actions.len().saturating_sub(actions_before);
+                run.view.last_batch_summary = Some(if added > 0 {
+                    format!("第 {batch_no} 批分析成功（新增 {added} 项建议）")
+                } else {
+                    format!("第 {batch_no} 批分析成功（当前组无需修改）")
+                });
+            }
+            return Ok((BatchReviewOutcome::Reviewed(true), budget.calls));
         }
-        Err(review::ReviewFailure::Cancelled) => return Ok(None),
-        Err(review::ReviewFailure::Network(message) | review::ReviewFailure::Other(message)) => return Err(message),
+        Err(review::ReviewFailure::Cancelled) => return Ok((BatchReviewOutcome::Cancelled, budget.calls)),
+        Err(review::ReviewFailure::Daily(pause)) => return Ok((BatchReviewOutcome::Daily(pause), budget.calls)),
+        Err(review::ReviewFailure::Yield(reason)) => return Ok((BatchReviewOutcome::Yield(reason), budget.calls)),
+        Err(review::ReviewFailure::InputRejected) => return Ok((BatchReviewOutcome::InputRejected, budget.calls)),
+        Err(review::ReviewFailure::Transient { status, retry_after_seconds }) => {
+            return Ok((BatchReviewOutcome::Transient { status, retry_after_seconds }, budget.calls));
+        }
+        Err(review::ReviewFailure::Other(message)) => return Err(message),
         Err(review::ReviewFailure::Format(message)) => { format_error = Some(message); }
         Err(review::ReviewFailure::Length) => { had_length = true; }
-        Err(review::ReviewFailure::Timeout | review::ReviewFailure::Budget) => { had_timeout = true; }
+        Err(review::ReviewFailure::Budget) => { had_timeout = true; }
     }
     let retry_reason = if format_error.is_some() { "输出格式异常" } else if had_length { "达到输出长度上限" } else { "请求超时" };
-    run.view.activity = Some(format!("第 {batch_no} / {total_batches} 批（{retry_reason}）正在缩小范围重试，已有建议可继续审阅和应用"));
-    store.refinement_publish(run, &[])?;
+    if let Some(run) = slot.as_mut() {
+        run.view.activity = Some(format!("第 {batch_no} / {total_batches} 批（{retry_reason}）正在缩小范围重试，已有建议可继续审阅和应用"));
+    }
+    publish_run_io(store, slot, Vec::new()).await?;
     let mut attempted = HashSet::new();
     loop {
-        if cancel.load(Ordering::Acquire) { return Ok(None); }
-        store.refinement_sync_reviews(run)?;
-        let live_candidates = store.refinement_current_candidates(candidates)?;
-        let pairs = allowed_pairs(run, &live_candidates, domain);
-        let quality_ids = pending_quality_in(run, quality_indices, &live_candidates);
-        if pairs.is_empty() && quality_ids.is_empty() {
-            run.view.activity = None;
-            let added = run.view.actions.len().saturating_sub(actions_before);
-            run.view.last_batch_summary = Some(if added > 0 {
-                format!("第 {batch_no} 批缩批重试后全部完成（新增 {added} 项建议）")
-            } else {
-                format!("第 {batch_no} 批缩批重试后全部完成（当前组无需修改）")
-            });
-            return Ok(Some(true));
-        }
+        if cancel.load(Ordering::Acquire) { return Ok((BatchReviewOutcome::Cancelled, budget.calls)); }
+        let live_candidates = sync_and_candidates_io(store, slot, candidates).await?;
+        let (pairs, quality_ids) = {
+            let run = slot.as_mut().ok_or("精炼任务状态不可用")?;
+            let pairs = allowed_pairs(run, &live_candidates, domain);
+            let quality_ids = pending_quality_in(run, quality_indices, &live_candidates);
+            if pairs.is_empty() && quality_ids.is_empty() {
+                run.view.activity = None;
+                let added = run.view.actions.len().saturating_sub(actions_before);
+                run.view.last_batch_summary = Some(if added > 0 {
+                    format!("第 {batch_no} 批缩批重试后全部完成（新增 {added} 项建议）")
+                } else {
+                    format!("第 {batch_no} 批缩批重试后全部完成（当前组无需修改）")
+                });
+                return Ok((BatchReviewOutcome::Reviewed(true), budget.calls));
+            }
+            (pairs, quality_ids)
+        };
         if budget.exhausted() { break; }
         let Some(unit) = next_retry_unit(&pairs, &quality_ids, &attempted) else { break };
         attempted.insert(unit.clone());
@@ -964,16 +1131,24 @@ async fn review_batch(
         };
         let unit_quality: HashSet<_> = quality_ids.intersection(&ids).cloned().collect();
         let unit_candidates: Vec<_> = live_candidates.iter().filter(|memory| ids.contains(&memory.view.id)).cloned().collect();
-        run.view.activity = Some(format!("第 {batch_no} / {total_batches} 批缩批重试中（第 {} / {} 次请求），已生成建议可立即处理", budget.calls + 1, review::MAX_CALLS_PER_BATCH));
-        store.refinement_publish(run, &[])?;
+        if let Some(run) = slot.as_mut() {
+            run.view.activity = Some(format!("第 {batch_no} / {total_batches} 批缩批重试中（第 {} / {} 次请求），已生成建议可立即处理", budget.calls + 1, review::MAX_CALLS_PER_BATCH));
+        }
+        publish_run_io(store, slot, Vec::new()).await?;
         match review::request(provider, &unit_candidates, domain, &unit_pairs, &unit_quality, true,
             review::timeout(provider, true), cancel, &mut budget).await {
             Ok(proposals) => {
-                run.view.activity = None;
-                publish_review(store, run, &unit_candidates, proposals, domain, &unit_pairs, &unit_quality, quality_indices)?;
+                if let Some(run) = slot.as_mut() { run.view.activity = None; }
+                publish_review_io(store, slot, &unit_candidates, proposals, domain, &unit_pairs, &unit_quality, quality_indices).await?;
             }
-            Err(review::ReviewFailure::Cancelled) => return Ok(None),
-            Err(review::ReviewFailure::Network(message) | review::ReviewFailure::Other(message)) => return Err(message),
+            Err(review::ReviewFailure::Cancelled) => return Ok((BatchReviewOutcome::Cancelled, budget.calls)),
+            Err(review::ReviewFailure::Daily(pause)) => return Ok((BatchReviewOutcome::Daily(pause), budget.calls)),
+            Err(review::ReviewFailure::Yield(reason)) => return Ok((BatchReviewOutcome::Yield(reason), budget.calls)),
+            Err(review::ReviewFailure::InputRejected) => return Ok((BatchReviewOutcome::InputRejected, budget.calls)),
+            Err(review::ReviewFailure::Transient { status, retry_after_seconds }) => {
+                return Ok((BatchReviewOutcome::Transient { status, retry_after_seconds }, budget.calls));
+            }
+            Err(review::ReviewFailure::Other(message)) => return Err(message),
             Err(review::ReviewFailure::Budget) => { had_timeout = true; break; }
             Err(review::ReviewFailure::Format(message)) => { format_error = Some(message); }
             Err(review::ReviewFailure::Length) => {
@@ -981,67 +1156,143 @@ async fn review_batch(
                 // No seen-pair/quality checkpoint is written for a failed unit.
                 // Try independent groups within the remaining request budget.
             }
-            Err(review::ReviewFailure::Timeout) => {
-                had_timeout = true;
-            }
         }
-        run.view.updated_at = chrono::Utc::now().to_rfc3339();
-        store.refinement_publish(run, &[])?;
+        if let Some(run) = slot.as_mut() { run.view.updated_at = chrono::Utc::now().to_rfc3339(); }
+        publish_run_io(store, slot, Vec::new()).await?;
     }
-    run.view.activity = None;
-    let added = run.view.actions.len().saturating_sub(actions_before);
-    let added_note = if added > 0 { format!("，本批已保存 {added} 项建议") } else { String::new() };
-    let fail_reason = match (format_error.is_some(), had_length, had_timeout) {
-        (true, _, _) => "格式校验未通过",
-        (_, true, true) => "部分达到输出上限或超时",
-        (_, true, false) => "达到模型输出长度上限",
-        _ => "超出时间或调用次数预算",
-    };
-    run.view.last_batch_summary = Some(format!("第 {batch_no} 批未完全完成（{fail_reason}{added_note}），已保留重试并继续下一批"));
-    if let Some(message) = format_error {
-        warn_once(run, format!("部分小组格式修复后仍未通过校验，已保留重试；{message}"));
-    } else {
+    // Format repair and smaller inputs are part of a single review pass. If
+    // they still leave malformed answers, delay before re-requesting only the
+    // uncovered comparisons. Do not also enqueue an immediate retry pass.
+    if format_error.is_some() {
+        return Ok((BatchReviewOutcome::Transient { status: None, retry_after_seconds: None }, budget.calls));
+    }
+    if let Some(run) = slot.as_mut() {
+        run.view.activity = None;
+        let added = run.view.actions.len().saturating_sub(actions_before);
+        let added_note = if added > 0 { format!("，本批已保存 {added} 项建议") } else { String::new() };
+        let fail_reason = match (had_length, had_timeout) {
+            (true, true) => "部分达到输出上限或超时",
+            (true, false) => "达到模型输出长度上限",
+            _ => "超出时间或调用次数预算",
+        };
+        run.view.last_batch_summary = Some(format!("第 {batch_no} 批未完全完成（{fail_reason}{added_note}），已保留重试并继续下一批"));
         warn_once(run, "部分小组在缩批后仍超出长度或时间预算，已保留重试并继续后续批次；完成后可继续分析剩余记忆".into());
     }
-    Ok(Some(false))
+    Ok((BatchReviewOutcome::Reviewed(false), budget.calls))
 }
 
-async fn analyze(store: &TelemetryStore, run: &mut StoredRun, cancel: &AtomicBool) -> Result<bool, String> {
-    let provider = llm::memory_extraction_provider()?;
-    let semantic_enabled = store.app_setting_get::<serde_json::Value>("memory_semantic_embedding")
-        .is_some_and(|value| !value.is_null());
-    if run.task_domains.len() != run.tasks.len() || run.task_targets.len() != run.tasks.len() {
-        return Err("此记录使用旧版分析策略，请新建按标签分析；已有建议仍可审阅或撤销".into());
+async fn review_batch(
+    store: &TelemetryStore, slot: &mut Option<StoredRun>, provider: &mut llm::LlmProvider,
+    mut candidates: Vec<MemoryState>, domain: &str, quality_indices: &[usize],
+    force_compact: bool, cancel: &AtomicBool,
+) -> Result<Option<bool>, String> {
+    let mut pending = slot.as_ref().and_then(|run| run.view.retry);
+    let mut failures = pending.map_or(0, |retry| retry.attempt);
+    loop {
+        if let Some(next) = pending.take() {
+            if !retry::wait_until(next.at, cancel, None).await? { return Ok(None); }
+            let current = refinement_io(llm::memory_extraction_provider).await?;
+            if current.id != provider.id || current.base_url != provider.base_url || current.model != provider.model {
+                return Err("清洗模型已更改，已保留进度，请确认设置后继续分析".into());
+            }
+            *provider = current;
+            if let Some(run) = slot.as_mut() { run.view.retry = None; }
+        }
+        if cancel.load(Ordering::Acquire) { return Ok(None); }
+        // A source excerpt may have been cleaned up during a long wait.
+        let reader = store.clone();
+        candidates = refinement_io(move || {
+            for state in &mut candidates {
+                state.view.source_excerpt = reader.refinement_source_excerpt(state)?;
+            }
+            Ok(candidates)
+        }).await?;
+        // Re-read saved decisions and source versions on every pass. Successful
+        // smaller units were checkpointed and are no longer in the request.
+        let (outcome, _) = review_batch_with_calls(store, slot, provider, &candidates,
+            domain, quality_indices, force_compact || failures > 0, cancel, None).await?;
+        match outcome {
+            BatchReviewOutcome::Reviewed(complete) => return Ok(Some(complete)),
+            BatchReviewOutcome::Cancelled | BatchReviewOutcome::Yield(_) => return Ok(None),
+            BatchReviewOutcome::InputRejected => return Err("模型拒绝了这组输入".into()),
+            BatchReviewOutcome::Daily(_) => return Err("梦境每日预算不足".into()),
+            BatchReviewOutcome::Transient { retry_after_seconds, .. } => {
+                failures = failures.saturating_add(1);
+                let next = retry::schedule(failures, retry_after_seconds, chrono::Utc::now()).ok_or(retry::EXHAUSTED)?;
+                let run = slot.as_mut().ok_or("精炼任务状态不可用")?;
+                run.view.retry = Some(next);
+                run.view.activity = None;
+                publish_run_io(store, slot, Vec::new()).await?;
+                pending = Some(next);
+            }
+        }
     }
-    run.view.cursor_batch = run.cursor;
-    run.view.total_batches = run.tasks.len();
-    run.view.completed_batches = run.completed_tasks.len();
-    run.view.retry_batches = run.retry_tasks.len();
-    let last_tasks = last_target_tasks(run);
+}
+
+async fn analyze(store: &TelemetryStore, slot: &mut Option<StoredRun>, cancel: &AtomicBool) -> Result<bool, String> {
+    let setting_store = store.clone();
+    let (mut provider, semantic_enabled) = refinement_io(move || {
+        let provider = llm::memory_extraction_provider()?;
+        let semantic_enabled = setting_store.app_setting_get_readonly::<serde_json::Value>("memory_semantic_embedding")
+            .is_some_and(|value| !value.is_null());
+        Ok((provider, semantic_enabled))
+    }).await?;
+    let last_tasks = {
+        let run = slot.as_mut().ok_or("精炼任务状态不可用")?;
+        if run.task_domains.len() != run.tasks.len() || run.task_targets.len() != run.tasks.len() {
+            return Err("此记录使用旧版分析策略，请新建按标签分析；已有建议仍可审阅或撤销".into());
+        }
+        run.view.cursor_batch = run.cursor;
+        run.view.total_batches = run.tasks.len();
+        run.view.completed_batches = run.completed_tasks.len();
+        run.view.retry_batches = run.retry_tasks.len();
+        last_target_tasks(run)
+    };
     let mut batches_executed = 0usize;
     let mut consecutive_failures = 0usize;
-    while run.cursor < run.tasks.len() {
+    loop {
         if cancel.load(Ordering::Acquire) { break; }
-        if run.completed_tasks.contains(&run.cursor) {
-            // Revisit the cursor cheaply after an earlier failed batch retries;
-            // successful model work must never be billed again on resume.
-            let checked = finish_batch(run, &last_tasks, true);
-            if !checked.is_empty() { store.refinement_publish(run, &checked)?; }
-            continue;
-        }
-        if batches_executed >= MAX_BATCHES_PER_SLICE {
-            return Ok(true);
-        }
-        let indices = run.tasks[run.cursor].clone();
-        let domain = run.task_domains[run.cursor].clone();
-        let mut candidates: Vec<_> = indices.iter().map(|&index| run.inventory[index].clone())
-            .filter(|memory| in_domain(&memory.view, &domain)).collect();
-        if candidates.is_empty() { return Err("标签分组与记忆快照不一致，请新建分析".into()); }
+        enum Step { Done, Paused, Skip(Vec<usize>), Work { candidates: Vec<MemoryState>, domain: String, quality_indices: Vec<usize>, cursor: usize, total_tasks: usize } }
+        let step = {
+            let run = slot.as_mut().ok_or("精炼任务状态不可用")?;
+            if run.cursor >= run.tasks.len() {
+                Step::Done
+            } else if run.completed_tasks.contains(&run.cursor) {
+                // Revisit the cursor cheaply after an earlier failed batch retries;
+                // successful model work must never be billed again on resume.
+                Step::Skip(finish_batch(run, &last_tasks, true))
+            } else if batches_executed >= MAX_BATCHES_PER_SLICE {
+                Step::Paused
+            } else {
+                let indices = run.tasks[run.cursor].clone();
+                let domain = run.task_domains[run.cursor].clone();
+                let candidates: Vec<_> = indices.iter().map(|&index| run.inventory[index].clone())
+                    .filter(|memory| in_domain(&memory.view, &domain)).collect();
+                if candidates.is_empty() { return Err("标签分组与记忆快照不一致，请新建分析".into()); }
+                let quality_indices = run.task_targets[run.cursor].clone();
+                Step::Work { candidates, domain, quality_indices, cursor: run.cursor, total_tasks: run.tasks.len() }
+            }
+        };
+        let (mut candidates, domain, quality_indices) = match step {
+            Step::Done => break,
+            Step::Paused => return Ok(true),
+            Step::Skip(checked) => {
+                if !checked.is_empty() { publish_run_io(store, slot, checked).await?; }
+                continue;
+            }
+            Step::Work { candidates, domain, quality_indices, cursor, total_tasks } => {
+                if semantic_enabled && domain != "unclassified" {
+                    if let Some(run) = slot.as_mut() {
+                        run.view.activity = Some(format!("正在检索第 {} / {} 批的语义相似记忆…", cursor + 1, total_tasks));
+                        run.view.updated_at = chrono::Utc::now().to_rfc3339();
+                    }
+                    publish_run_io(store, slot, Vec::new()).await?;
+                }
+                (candidates, domain, quality_indices)
+            }
+        };
         let mut semantic_covered = true;
         if semantic_enabled && domain != "unclassified" {
-            run.view.activity = Some(format!("正在检索第 {} / {} 批的语义相似记忆…", run.cursor + 1, run.tasks.len()));
-            run.view.updated_at = chrono::Utc::now().to_rfc3339();
-            store.refinement_publish(run, &[])?;
             let query_id = candidates[0].view.id.clone();
             let query = candidates[0].view.memory.clone();
             let domains = Some(vec![domain.clone()]);
@@ -1063,41 +1314,41 @@ async fn analyze(store: &TelemetryStore, run: &mut StoredRun, cancel: &AtomicBoo
                 },
             };
             search_budget.cancel();
-            match neighbours {
-                Ok(neighbours) => {
-                    semantic_covered = neighbours.mode == "semantic";
-                    record_semantic_result(run, neighbours.mode);
-                    let max_add = if candidates.len() <= 1 { 3 } else { 2 };
-                    let mut added = 0usize;
-                    for neighbour in neighbours.memories {
-                        if added >= max_add || candidates.len() >= MAX_BATCH_CANDIDATES { break; }
-                        if candidates.iter().any(|memory| memory.view.id == neighbour.id) { continue; }
-                        if let Some(memory) = run.inventory.iter().find(|memory| memory.view.id == neighbour.id
-                            && in_domain(&memory.view, &domain)) {
-                            candidates.push(memory.clone());
-                            added += 1;
+            if let Some(run) = slot.as_mut() {
+                match neighbours {
+                    Ok(neighbours) => {
+                        semantic_covered = neighbours.mode == "semantic";
+                        record_semantic_result(run, neighbours.mode);
+                        let max_add = if candidates.len() <= 1 { 3 } else { 2 };
+                        let mut added = 0usize;
+                        for neighbour in neighbours.memories {
+                            if added >= max_add || candidates.len() >= MAX_BATCH_CANDIDATES { break; }
+                            if candidates.iter().any(|memory| memory.view.id == neighbour.id) { continue; }
+                            if let Some(memory) = run.inventory.iter().find(|memory| memory.view.id == neighbour.id
+                                && in_domain(&memory.view, &domain)) {
+                                candidates.push(memory.clone());
+                                added += 1;
+                            }
                         }
                     }
-                }
-                Err(error) => {
-                    semantic_covered = false;
-                    record_semantic_result(run, semantic_error_mode(&error));
+                    Err(error) => {
+                        semantic_covered = false;
+                        record_semantic_result(run, semantic_error_mode(&error));
+                    }
                 }
             }
         }
         if cancel.load(Ordering::Acquire) { break; }
-        let quality_indices = run.task_targets[run.cursor].clone();
-        // Source excerpts are bounded and included only for this review group.
-        for state in &mut candidates {
-            state.view.source_excerpt = store.refinement_source_excerpt(state)?;
-        }
         let force_compact = consecutive_failures >= 1;
-        let Some(complete) = review_batch(store, run, &provider, &candidates, &domain, &quality_indices, force_compact, cancel).await? else { break };
+        let Some(complete) = review_batch(store, slot, &mut provider, candidates, &domain, &quality_indices, force_compact, cancel).await? else { break };
         batches_executed += 1;
         if complete { consecutive_failures = 0; } else { consecutive_failures += 1; }
-        record_task_result(run, complete);
-        let checked = finish_batch(run, &last_tasks, semantic_covered);
-        store.refinement_publish(run, &checked)?;
+        let checked = {
+            let run = slot.as_mut().ok_or("精炼任务状态不可用")?;
+            record_task_result(run, complete);
+            finish_batch(run, &last_tasks, semantic_covered)
+        };
+        publish_run_io(store, slot, checked).await?;
     }
     Ok(false)
 }
@@ -1115,20 +1366,26 @@ fn activate(store: TelemetryStore, mut run: StoredRun, create: bool) -> Result<R
     if create { store.refinement_create(&run)?; }
     else { store.refinement_publish(&mut run, &[])?; }
     let view = run.view.clone();
-    *active = Some((run.view.id.clone(), cancel.clone()));
+    let run_id = run.view.id.clone();
+    *active = Some((run_id.clone(), cancel.clone()));
     tauri::async_runtime::spawn(async move {
-        let _active_guard = ActiveGuard(run.view.id.clone());
-        let result = analyze(&store, &mut run, &cancel).await;
-        run.view.status = if cancel.load(Ordering::Acquire) { "cancelled" }
-            else if matches!(result, Ok(true)) { "ready" }
-            else if result.is_err() || !run.retry_tasks.is_empty() { "failed" } else { "ready" }.into();
-        if matches!(result, Ok(true)) {
-            warn_once(&mut run, SLICE_PAUSE_NOTICE.into());
-        } else if let Err(error) = result {
-            warn_once(&mut run, error);
+        let _active_guard = ActiveGuard(run_id);
+        let mut slot = Some(run);
+        let result = analyze(&store, &mut slot, &cancel).await;
+        if let Some(run) = slot.as_mut() {
+            run.view.status = if cancel.load(Ordering::Acquire) { "cancelled" }
+                else if matches!(result, Ok(true)) { "ready" }
+                else if result.is_err() || !run.retry_tasks.is_empty() { "failed" } else { "ready" }.into();
+            if matches!(result, Ok(true)) {
+                warn_once(run, SLICE_PAUSE_NOTICE.into());
+            } else if let Err(error) = result {
+                warn_once(run, error);
+            }
+            run.view.updated_at = chrono::Utc::now().to_rfc3339();
         }
-        run.view.updated_at = chrono::Utc::now().to_rfc3339();
-        if let Err(error) = store.refinement_publish(&mut run, &[]) { eprintln!("[memory-refinement] save failed: {error}"); }
+        if let Err(error) = publish_run_io(&store, &mut slot, Vec::new()).await {
+            eprintln!("[memory-refinement] save failed: {error}");
+        }
     });
     Ok(view)
 }
@@ -1227,7 +1484,7 @@ pub async fn memory_refinement_forget(
             return Err("该记录仍在分析中，请先取消分析并等待停止后再删除记录".into());
         }
         let suggesting = SUGGESTING.lock().map_err(|_| "建议生成锁不可用".to_string())?;
-        if suggesting.iter().any(|(id, _)| id == &run_id) {
+        if suggesting.iter().any(|job| job.key.0 == run_id) {
             return Err("该记录仍在生成建议，请等待完成后再删除记录".into());
         }
         store.refinement_forget(&run_id, &expected_updated_at)?;
@@ -1269,9 +1526,18 @@ pub async fn memory_refinement_resume(telemetry: tauri::State<'_, TelemetryStore
 }
 
 #[tauri::command]
-pub async fn memory_refinement_cancel(telemetry: tauri::State<'_, TelemetryStore>, run_id: String) -> Result<RefinementRun, String> {
+pub async fn memory_refinement_cancel(telemetry: tauri::State<'_, TelemetryStore>, run_id: String,
+    action_id: Option<String>) -> Result<RefinementRun, String> {
     let store = telemetry.inner().clone();
     refinement_io(move || {
+        if let Some(action) = action_id {
+            let jobs = SUGGESTING.lock().map_err(|_| "建议生成锁不可用".to_string())?;
+            if let Some(job) = jobs.iter().find(|job| job.key.0 == run_id && job.key.1 == action) {
+                job.cancel.store(true, Ordering::Release);
+            }
+            drop(jobs);
+            return store.refinement_view(&run_id);
+        }
         let requested = {
             let active = ACTIVE.lock().map_err(|_| "精炼任务锁不可用".to_string())?;
             if let Some((_, flag)) = active.as_ref().filter(|(id, _)| id == &run_id) {
@@ -1286,7 +1552,7 @@ pub async fn memory_refinement_cancel(telemetry: tauri::State<'_, TelemetryStore
     }).await
 }
 
-fn refresh_indexes(store: &TelemetryStore, run: StoredRun) -> RefinementRun {
+pub(crate) fn refresh_indexes(store: &TelemetryStore, run: StoredRun) -> RefinementRun {
     // Append notices to the latest progress instead of saving the mutation's
     // stale snapshot over a worker that has already published another batch.
     let mut warnings = Vec::new();
@@ -1294,7 +1560,7 @@ fn refresh_indexes(store: &TelemetryStore, run: StoredRun) -> RefinementRun {
         warnings.push(format!("记忆已更新，语义索引排队失败：{error}"));
     }
     warnings.push("关键词检索已更新；语义向量在后台按新内容增量更新，索引未就绪时检索会使用关键词及已有有效向量。相关工作记忆可重新生成，长期画像仍需人工发布。".into());
-    match store.refinement_append_warnings(&run.view.id, warnings) {
+    match store.refinement_append_warnings(&run.view.id, warnings, run.dreaming) {
         Ok(view) => view,
         Err(error) => { eprintln!("[memory-refinement] index notice: {error}"); run.view }
     }
@@ -1314,19 +1580,67 @@ pub async fn memory_refinement_apply(
 #[tauri::command]
 pub async fn memory_refinement_suggest(
     telemetry: tauri::State<'_, TelemetryStore>, run_id: String, action_id: String,
+    progress: tauri::ipc::Channel<Option<retry::Pending>>,
 ) -> Result<RefinementRun, String> {
     let key = (run_id.clone(), action_id.clone());
+    let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut active = SUGGESTING.lock().map_err(|_| "建议生成锁不可用".to_string())?;
-        if active.contains(&key) { return Err("本项建议正在生成，请等待完成".into()); }
-        active.push(key.clone());
+        if active.iter().any(|job| job.key == key) { return Err("本项建议正在生成，请等待完成".into()); }
+        active.push(SuggestionJob { key: key.clone(), cancel: cancel.clone() });
     }
     let _guard = SuggestionGuard(key);
     let store = telemetry.inner().clone();
-    let input_store = store.clone();
-    let input_id = run_id.clone();
-    let input_action = action_id.clone();
-    let (mut run, candidates, domain, provider) = refinement_io(move || {
+    let mut failures = 0;
+    loop {
+        // Rebuild the input on every retry. An edit, skip or protection change
+        // while waiting must invalidate this suggestion before another call.
+        let (mut run, candidates, domain, provider) = suggestion_inputs(store.clone(), run_id.clone(), action_id.clone()).await?;
+        let Some(provider) = provider else { return Ok(run.view); };
+        let mut budget = review::BatchBudget::new();
+        let result = review::suggest_conflict(&provider, &candidates, &domain, &cancel, &mut budget).await;
+        let proposals = match result {
+            Ok(value) => value,
+            Err(error @ (ReviewFailure::Transient { .. } | ReviewFailure::Format(_))) => {
+                let retry_after_seconds = match error {
+                    ReviewFailure::Transient { retry_after_seconds, .. } => retry_after_seconds,
+                    _ => None,
+                };
+                failures += 1;
+                let next = retry::schedule(failures, retry_after_seconds, chrono::Utc::now()).ok_or(retry::EXHAUSTED)?;
+                // Do not keep a full inventory or retry an abandoned one-off
+                // suggestion if its requesting window has gone away.
+                drop(run);
+                if progress.send(Some(next)).is_err() { break; }
+                if !retry::wait_until(next.at, &cancel, None).await? { break; }
+                if progress.send(None).is_err() { break; }
+                continue;
+            }
+            Err(ReviewFailure::Cancelled | ReviewFailure::Yield(_)) => break,
+            Err(ReviewFailure::Length) => return Err("处理建议达到输出上限，原记忆未修改，可重试生成".into()),
+            Err(ReviewFailure::Budget) => return Err("处理建议生成超时，原记忆未修改，可重试生成".into()),
+            Err(ReviewFailure::InputRejected) => return Err("模型拒绝了这组输入".into()),
+            Err(ReviewFailure::Daily(_)) => return Err("梦境每日预算不足".into()),
+            Err(ReviewFailure::Other(message)) => return Err(message),
+        };
+        if cancel.load(Ordering::Acquire) { break; }
+        let pairs = candidates.iter().enumerate().flat_map(|(index, left)| candidates[index + 1..].iter()
+            .map(move |right| pair_key(&left.view.id, &right.view.id))).collect();
+        run.view.actions.clear();
+        accept_proposals(&mut run, &candidates, proposals, &domain, &pairs, &HashSet::new());
+        let ids: HashSet<_> = candidates.iter().map(|memory| memory.view.id.as_str()).collect();
+        let recommendation = run.view.actions.into_iter().find(|action| action.kind == "conflict"
+            && action.recommended_source_id.is_some() && action.originals.len() == ids.len()
+            && action.originals.iter().all(|memory| ids.contains(memory.id.as_str())))
+            .ok_or("模型未生成覆盖本组完整来源的处理建议，原记忆未修改，请重试")?;
+        return refinement_io(move || store.refinement_save_conflict_recommendation(&run_id, &action_id, &candidates, recommendation)).await;
+    }
+    refinement_io(move || store.refinement_view(&run_id)).await
+}
+
+async fn suggestion_inputs(input_store: TelemetryStore, input_id: String, input_action: String)
+    -> Result<(StoredRun, Vec<MemoryState>, String, Option<llm::LlmProvider>), String> {
+    refinement_io(move || {
         let run = input_store.refinement_load(&input_id)?;
         let action = run.view.actions.iter().find(|action| action.id == input_action).ok_or("未找到冲突建议")?;
         if action.kind != "conflict" || action.status != "pending" { return Err("请选择待审阅的来源冲突项".into()); }
@@ -1347,26 +1661,7 @@ pub async fn memory_refinement_suggest(
         for memory in &mut candidates { memory.view.source_excerpt = input_store.refinement_source_excerpt(memory)?; }
         let provider = llm::memory_extraction_provider()?;
         Ok((run, candidates, domain, Some(provider)))
-    }).await?;
-    let Some(provider) = provider else { return Ok(run.view); };
-    let pairs = candidates.iter().enumerate().flat_map(|(index, left)| candidates[index + 1..].iter()
-        .map(move |right| pair_key(&left.view.id, &right.view.id))).collect();
-    let mut budget = review::BatchBudget::new();
-    let proposals = review::suggest_conflict(&provider, &candidates, &domain, &AtomicBool::new(false), &mut budget).await
-        .map_err(|error| match error {
-            review::ReviewFailure::Length => "处理建议达到输出上限，原记忆未修改，可重试生成".into(),
-            review::ReviewFailure::Timeout | review::ReviewFailure::Budget => "处理建议生成超时，原记忆未修改，可重试生成".into(),
-            review::ReviewFailure::Cancelled => "处理建议生成已取消".into(),
-            review::ReviewFailure::Format(message) | review::ReviewFailure::Network(message) | review::ReviewFailure::Other(message) => message,
-        })?;
-    run.view.actions.clear();
-    accept_proposals(&mut run, &candidates, proposals, &domain, &pairs, &HashSet::new());
-    let ids: HashSet<_> = candidates.iter().map(|memory| memory.view.id.as_str()).collect();
-    let recommendation = run.view.actions.into_iter().find(|action| action.kind == "conflict"
-        && action.recommended_source_id.is_some() && action.originals.len() == ids.len()
-        && action.originals.iter().all(|memory| ids.contains(memory.id.as_str())))
-        .ok_or("模型未生成覆盖本组完整来源的处理建议，原记忆未修改，请重试")?;
-    refinement_io(move || store.refinement_save_conflict_recommendation(&run_id, &action_id, &candidates, recommendation)).await
+    }).await
 }
 
 #[tauri::command]

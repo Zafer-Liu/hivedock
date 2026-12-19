@@ -500,8 +500,7 @@ pub async fn mcp_observation_set(name: String, agent: String, enabled: bool) -> 
             return Err("MCP 配置路径已变化，未恢复代理".into());
         }
         ensure_observation_idle(&recovery.id)?;
-        restore_observation_node(recovery, &entry, save_observation)?;
-        remove_observation(recovery)?;
+        restore_and_remove_observation(recovery, &entry, save_observation, remove_observation)?;
         existing = None;
     }
     if enabled {
@@ -537,33 +536,15 @@ pub async fn mcp_observation_set(name: String, agent: String, enabled: bool) -> 
         let path = observation_config_path(&physical)?;
         let candidate = crate::mcp_probe_updater::candidate()?;
         let runtime = ProbeRuntime::publish(None, None, &candidate, probe_now_ms()?).map_err(str::to_string)?;
-        let mut manifest = ObservationManifest {
+        let manifest = ObservationManifest {
             relay_runtime: runtime,
             id: uuid::Uuid::new_v4().to_string(), name: name.clone(), agent: physical.clone(),
-            config_path: path.clone(), fingerprint: observation_fingerprint(&physical, &entry),
+            config_path: path, fingerprint: observation_fingerprint(&physical, &entry),
             proxy_command: crate::mcp_launcher_installation::launcher_executable()?,
             relay_command: Some(candidate.command),
             previous_proxy_command: None, previous_relay_command: None, omitted_args: false, phase: "preparing".into(),
         };
-        let current = read_observation_node(&manifest.agent, &path, &name)?
-            .ok_or("源 Agent 中的 MCP 已不存在")?;
-        if !canonical_matches(&manifest.agent, &entry, &current) {
-            return Err("MCP 配置与目录不一致，未启用观察".into());
-        }
-        manifest.omitted_args = current.get("args").is_none();
-        save_observation(&manifest)?;
-        if let Err(error) = activate_observation(&manifest, &current) {
-            // Keep uncertain states recoverable; only remove a manifest when
-            // the node is exactly the original configuration it recorded.
-            if read_observation_node(&manifest.agent, &path, &name).ok().flatten().as_ref() == Some(&current) {
-                remove_observation(&manifest)?;
-            }
-            return Err(error);
-        }
-        let mut ready = manifest;
-        ready.phase = "active".into();
-        // activate_observation persisted readiness before publishing the client
-        // entry; a second write here would only add another failure window.
+        let ready = enable_new_observation(manifest, &entry, save_observation, remove_observation, wait_for_client)?;
         clear_parameter_issues(&name, &physical)?;
         Ok(observation_status(&ready, &catalog))
     } else if let Some(manifest) = existing {
@@ -584,8 +565,7 @@ pub async fn mcp_observation_set(name: String, agent: String, enabled: bool) -> 
             let launchers = root.parent().ok_or("MCP observation 目录无效")?.join("mcp-launchers");
             displaced_observation(&manifest, &entry, current.as_ref().unwrap(), &launchers)?
         } else { manifest };
-        restore_observation_node(&manifest, &entry, save_observation)?;
-        remove_observation(&manifest)?;
+        restore_and_remove_observation(&manifest, &entry, save_observation, remove_observation)?;
         // Disabling releases editing but does not repair incompatible arguments.
         // Keep the durable reminder if the editor is cancelled or saving fails.
         Ok(McpObservationStatus { name, agent: physical, state: "off".into(), active_connections: 0, probe_version: None, pending_probe_connections: 0, probe_update_error: None })

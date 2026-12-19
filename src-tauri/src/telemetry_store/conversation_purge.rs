@@ -39,7 +39,18 @@ pub(super) fn receipt_metadata(payload: &Value) -> String {
 
 /// Call after the selected L1s are removed, within the same write transaction.
 pub(super) fn purge_unreferenced(conn: &Connection, keys: &HashSet<String>) -> Result<(), String> {
-    if keys.is_empty() { return Ok(()); }
+    purge_unreferenced_stats(conn, keys).map(|_| ())
+}
+
+#[derive(Default)]
+pub(super) struct PurgeStats {
+    pub count: usize,
+    // Logical bytes of conversation_text only, not SQLite file space or receipts.
+    pub bytes: u64,
+}
+
+pub(super) fn purge_unreferenced_stats(conn: &Connection, keys: &HashSet<String>) -> Result<PurgeStats, String> {
+    if keys.is_empty() { return Ok(PurgeStats::default()); }
     let keys = serde_json::to_string(keys).map_err(|error| error.to_string())?;
     let candidates = {
         // A pending native revision can reuse the same key but contain new
@@ -56,13 +67,15 @@ pub(super) fn purge_unreferenced(conn: &Connection, keys: &HashSet<String>) -> R
         let rows = stmt.query_map([keys], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?
     };
+    let mut purged = PurgeStats::default();
     let mut remember = conn.prepare(
         "INSERT OR IGNORE INTO l0_purge_keys (source, session_id, kind, value) VALUES (?1, ?2, ?3, ?4)",
     ).map_err(|error| error.to_string())?;
     for key in candidates {
-        let (source, session, kind, payload): (String, String, String, String) = conn.query_row(
-            "SELECT source, session_id, event_type, payload_json FROM agent_events WHERE event_key = ?1",
-            [&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        let (source, session, kind, payload, bytes): (String, String, String, String, u64) = conn.query_row(
+            "SELECT source, session_id, event_type, payload_json, coalesce(length(CAST(conversation_text AS BLOB)),0)
+             FROM agent_events WHERE event_key = ?1",
+            [&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).map_err(|error| error.to_string())?;
         let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
         if !session.trim().is_empty() && session != "unknown" {
@@ -78,14 +91,16 @@ pub(super) fn purge_unreferenced(conn: &Connection, keys: &HashSet<String>) -> R
             }
         }
         let metadata = receipt_metadata(&payload);
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE agent_events SET payload_json = ?2, conversation_text = NULL,
                     conversation_message_count = 0, conversation_state = 'purged',
                     l1_state = 'unavailable', l1_error_detail = NULL WHERE event_key = ?1",
             params![key, metadata],
         ).map_err(|error| error.to_string())?;
+        purged.count += changed;
+        if changed > 0 { purged.bytes += bytes; }
     }
-    Ok(())
+    Ok(purged)
 }
 
 /// Native files are cumulative. Filtering by event key alone lets a deleted

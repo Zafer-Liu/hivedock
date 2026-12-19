@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::TryLockError;
 use std::time::{Duration, Instant};
 
-const RETENTION_DAYS: i64 = 14;
+pub(super) const RETENTION_DAYS: i64 = 14;
 const MAX_LIST: u32 = 100;
 const MAX_SQLITE_WAIT: Duration = Duration::from_millis(10);
 // Refuse an exceptional current row rather than truncating its fingerprint input.

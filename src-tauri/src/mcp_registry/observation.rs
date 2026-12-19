@@ -238,7 +238,11 @@ pub(super) fn save_observation_at(path: &Path, manifest: &ObservationManifest) -
 }
 
 pub(super) fn remove_observation(manifest: &ObservationManifest) -> Result<(), String> {
-    std::fs::remove_file(observation_root()?.join(format!("{}.json", manifest.id)))
+    remove_observation_at(&observation_root()?, manifest)
+}
+
+pub(super) fn remove_observation_at(root: &Path, manifest: &ObservationManifest) -> Result<(), String> {
+    std::fs::remove_file(root.join(format!("{}.json", manifest.id)))
         .map_err(|_| "无法移除 MCP observation 状态".into())
 }
 
@@ -476,8 +480,44 @@ pub(super) fn activate_ready_observation(
 }
 
 pub(super) fn activate_observation(manifest: &ObservationManifest, canonical: &Value) -> Result<(), String> {
-    activate_ready_observation(manifest, canonical, save_observation,
-        || std::thread::sleep(std::time::Duration::from_millis(120)))
+    activate_ready_observation(manifest, canonical, save_observation, wait_for_client)
+}
+
+pub(super) fn wait_for_client() {
+    std::thread::sleep(std::time::Duration::from_millis(120));
+}
+
+// The caller owns the observation write lock and resolves the client and
+// launcher paths. Keep the on-disk transition independent of the global store.
+pub(super) fn enable_new_observation(
+    mut manifest: ObservationManifest, entry: &McpCatalogEntry,
+    mut save: impl FnMut(&ObservationManifest) -> Result<(), String>,
+    remove: impl FnOnce(&ObservationManifest) -> Result<(), String>, pause: impl FnMut(),
+) -> Result<ObservationManifest, String> {
+    let read = || read_observation_node(&manifest.agent, &manifest.config_path, &manifest.name);
+    let current = read()?.ok_or("源 Agent 中的 MCP 已不存在")?;
+    if !canonical_matches(&manifest.agent, entry, &current) {
+        return Err("MCP 配置与目录不一致，未启用观察".into());
+    }
+    manifest.omitted_args = current.get("args").is_none();
+    save(&manifest)?;
+    if let Err(error) = activate_ready_observation(&manifest, &current, save, pause) {
+        // Keep uncertain states recoverable; remove only a never-published binding.
+        if read().ok().flatten().as_ref() == Some(&current) { remove(&manifest)?; }
+        return Err(error);
+    }
+    // Readiness was persisted before publishing the client entry.
+    manifest.phase = "active".into();
+    Ok(manifest)
+}
+
+pub(super) fn restore_and_remove_observation(
+    manifest: &ObservationManifest, entry: &McpCatalogEntry,
+    save: impl FnMut(&ObservationManifest) -> Result<(), String>,
+    remove: impl FnOnce(&ObservationManifest) -> Result<(), String>,
+) -> Result<(), String> {
+    restore_observation_node(manifest, entry, save)?;
+    remove(manifest)
 }
 
 pub(super) fn observation_catalog() -> Result<Vec<McpCatalogEntry>, String> {
@@ -1011,14 +1051,13 @@ pub(super) fn clear_parameter_issues(name: &str, agent: &str) -> Result<(), Stri
 pub(super) fn disable_parameter_issue(
     issue: &ObservationManifest, manifest: &ObservationManifest, entry: &McpCatalogEntry,
     save: impl FnMut(&ObservationManifest) -> Result<(), String>,
-    mut remove: impl FnMut(&ObservationManifest) -> Result<(), String>,
+    remove: impl FnMut(&ObservationManifest) -> Result<(), String>,
 ) -> Result<(), String> {
     if !parameter_issue_matches(issue, manifest) || !matches!(manifest.phase.as_str(), "active" | "recovery")
         || !entry.assigned_agents.iter().any(|agent| physical_target(agent) == manifest.agent) {
         return Err("parameter_issue_binding_changed".into());
     }
-    restore_observation_node(manifest, entry, save)?;
-    remove(manifest)
+    restore_and_remove_observation(manifest, entry, save, remove)
 }
 
 /// Caller holds the control lock. Only exact, unchanged application-owned nodes
@@ -1137,20 +1176,27 @@ pub(super) fn retire_detached_observations(catalog: &[McpCatalogEntry]) -> Resul
     Ok(())
 }
 
-pub(super) fn observation_status(manifest: &ObservationManifest, catalog: &[McpCatalogEntry]) -> McpObservationStatus {
+pub(super) fn observation_binding_state(
+    manifest: &ObservationManifest, catalog: &[McpCatalogEntry], expected_path: Option<&Path>,
+) -> &'static str {
     let entry = catalog.iter().find(|entry| entry.name == manifest.name);
     let valid = entry.is_some_and(|entry| observation_fingerprint(&manifest.agent, entry) == manifest.fingerprint
         && normalize_transport(&entry.transport) == "stdio"
         && entry.assigned_agents.iter().any(|agent| physical_target(agent) == manifest.agent))
-        && observation_config_path(&manifest.agent).ok().as_ref() == Some(&manifest.config_path);
+        && expected_path == Some(manifest.config_path.as_path());
     let current = read_observation_node(&manifest.agent, &manifest.config_path, &manifest.name).ok().flatten();
     let proxy = current.as_ref().is_some_and(|node| proxy_matches(node, manifest));
     let canonical = entry.is_some_and(|entry| current.as_ref().is_some_and(|node| value_equal(node, &canonical_for_manifest(manifest, entry))));
-    let state = if manifest.phase != "active" && valid && canonical { "recovery" }
-        else if !valid || (!proxy && !canonical) || !Path::new(&manifest.proxy_command).is_file() { "drifted" }
-        else if manifest.phase != "active" { "recovery" }
-        else if !proxy { "drifted" }
-        else { "awaiting_connection" };
+    if manifest.phase != "active" && valid && canonical { "recovery" }
+    else if !valid || (!proxy && !canonical) || !Path::new(&manifest.proxy_command).is_file() { "drifted" }
+    else if manifest.phase != "active" { "recovery" }
+    else if !proxy { "drifted" }
+    else { "awaiting_connection" }
+}
+
+pub(super) fn observation_status(manifest: &ObservationManifest, catalog: &[McpCatalogEntry]) -> McpObservationStatus {
+    let path = observation_config_path(&manifest.agent).ok();
+    let state = observation_binding_state(manifest, catalog, path.as_deref());
     let active_connections = if state == "awaiting_connection" {
         crate::telemetry_store::shared_store()
             .and_then(|store| store.proxy_active_connections(&manifest.id).ok())

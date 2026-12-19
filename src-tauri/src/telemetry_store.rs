@@ -60,6 +60,12 @@ pub(crate) use plaza_memory::{PlazaCardInstall, PlazaInstallation, PlazaMemoryDr
 #[cfg(test)]
 mod importance_evidence_tests;
 mod refinement;
+pub(crate) mod dreaming;
+pub(crate) mod dream_queue;
+pub(crate) mod dream_budget;
+mod dream_feedback;
+mod dream_control;
+pub(crate) mod dream_health;
 pub(crate) mod recall_traces;
 pub(crate) mod memory_evidence;
 mod read_access;
@@ -1523,30 +1529,36 @@ pub async fn telemetry_usage_calendar(
 }
 
 #[tauri::command]
-pub fn memory_mcp_access_logs(
+pub async fn memory_mcp_access_logs(
     state: tauri::State<'_, TelemetryStore>,
     limit: Option<u32>,
 ) -> Result<Vec<McpAccessLog>, String> {
-    state.mcp_access_logs(limit.unwrap_or(30))
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.mcp_access_logs(limit.unwrap_or(30)))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn telemetry_refresh_mcp_calls(
+pub async fn telemetry_refresh_mcp_calls(
     app: tauri::AppHandle,
     state: tauri::State<'_, TelemetryStore>,
 ) -> Result<McpCallRefresh, String> {
-    let result = state.refresh_mcp_calls();
+    let store = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || store.refresh_mcp_calls())
+        .await.map_err(|error| error.to_string())?;
     let _ = app.emit("telemetry-updated", ());
     result
 }
 
 #[tauri::command]
-pub fn telemetry_mcp_dashboard(state: tauri::State<'_, TelemetryStore>) -> Result<McpDashboardStats, String> {
-    state.mcp_dashboard_stats()
+pub async fn telemetry_mcp_dashboard(state: tauri::State<'_, TelemetryStore>) -> Result<McpDashboardStats, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.mcp_dashboard_stats())
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn telemetry_mcp_stats(
+pub async fn telemetry_mcp_stats(
     state: tauri::State<'_, TelemetryStore>,
     start_at: Option<String>,
     end_at: Option<String>,
@@ -1555,11 +1567,14 @@ pub fn telemetry_mcp_stats(
     tool: Option<String>,
     recent_limit: Option<u32>,
 ) -> Result<McpCallStats, String> {
-    state.mcp_call_stats(start_at.as_deref(), end_at.as_deref(), source.as_deref(), server.as_deref(), tool.as_deref(), recent_limit.unwrap_or(50))
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.mcp_call_stats(start_at.as_deref(), end_at.as_deref(), source.as_deref(), server.as_deref(), tool.as_deref(), recent_limit.unwrap_or(50))
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn telemetry_mcp_failed_calls(
+pub async fn telemetry_mcp_failed_calls(
     state: tauri::State<'_, TelemetryStore>,
     offset: Option<u32>,
     limit: Option<u32>,
@@ -1572,16 +1587,21 @@ pub fn telemetry_mcp_failed_calls(
     before_at: Option<String>,
     before_id: Option<i64>,
 ) -> Result<McpFailedCallPage, String> {
-    state.mcp_failed_calls_scoped(offset.unwrap_or(0), limit.unwrap_or(25), server.as_deref(), origin.as_deref(),
-        tool.as_deref(), start_at.as_deref(), end_at.as_deref(), snapshot_id, before_at.as_deref(), before_id)
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.mcp_failed_calls_scoped(offset.unwrap_or(0), limit.unwrap_or(25), server.as_deref(), origin.as_deref(),
+            tool.as_deref(), start_at.as_deref(), end_at.as_deref(), snapshot_id, before_at.as_deref(), before_id)
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn memory_injection_stats(
+pub async fn memory_injection_stats(
     state: tauri::State<'_, TelemetryStore>,
     days: Option<u32>,
 ) -> Result<Vec<MemoryInjectionStats>, String> {
-    state.memory_injection_stats(days.unwrap_or(30))
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.memory_injection_stats(days.unwrap_or(30)))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]

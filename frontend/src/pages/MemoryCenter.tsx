@@ -17,6 +17,7 @@ import type { HookStatus, MemoryDomainItem, MemoryImportResult, MemoryItem, Memo
 import { MemoryItemCard } from '../components/MemoryItemCard'
 import { MemoryLayerCards, MemorySectionStatus } from '../features/memory/MemoryLayerCards'
 import { MemoryRefinementPanel } from '../components/MemoryRefinementPanel'
+import { DreamingSummary } from '../components/DreamingSummary'
 import { MemoryRecallInspector } from '../components/MemoryRecallInspector'
 import { CurrentMemoryEvidence } from '../components/MemoryEvidencePanel'
 import { VirtualList } from '../components/VirtualList'
@@ -27,12 +28,13 @@ import { HiveSwarmTopology, type HiveSwarmClient, type HiveSwarmEvent } from '..
 import { sourceLabel } from '../components/ConversationDialog'
 import { formatLocalDateTime as localTime } from '../lib/dateTime'
 import { compactTokenCount } from '../lib/compactNumber'
+import { extractionFailure, memoryMessage, retrievalStatusKey } from '../lib/memoryMessages'
 import { isCaptureReady, isInjectionReady } from '../lib/memoryAgentStatus'
 import { afterNextPaint, recordStartupPhase } from '../lib/startupPerformance'
 
 const memoryKey = (memory: MemoryItem) => memory.id
 
-export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGraph, onOpenPending, onOpenOrganized, onOpenCapture, onOpenInjection, active = true }: { onOpenUsage?: () => void; onOpenGraph?: () => void; onOpenPending?: () => void; onOpenOrganized?: () => void; onOpenCapture?: () => void; onOpenInjection?: () => void; active?: boolean }) {
+export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGraph, onOpenPending, onOpenOrganized, onOpenDreaming, onOpenCapture, onOpenInjection, active = true }: { onOpenUsage?: () => void; onOpenGraph?: () => void; onOpenPending?: () => void; onOpenOrganized?: () => void; onOpenDreaming?: () => void; onOpenCapture?: () => void; onOpenInjection?: () => void; active?: boolean }) {
   const { t } = useTranslation()
   const { memoryDomains, selectedMemoryDomainId, loading, lastSearchResults, lastSearchQuery, lastSearchRetrieval, inventoryRevision, invalidateMemoryViews, ingestStatus, memoryInjectionLogs, checkIngest, loadMemoryLayers, loadMemoryInjectionLogs, organizeConversations, cancelOrganize, importMemoryFolder, search, loadMemoryDomains, setSelectedMemoryDomain, resetL1ForReextraction, updateMemory, deleteMemory, refreshImportance, setMemoryPinned, hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, agentSources, loadAgentSources } = useMemoryFields('memoryDomains', 'selectedMemoryDomainId', 'loading', 'lastSearchResults', 'lastSearchQuery', 'lastSearchRetrieval', 'inventoryRevision', 'invalidateMemoryViews', 'ingestStatus', 'memoryInjectionLogs', 'checkIngest', 'loadMemoryLayers', 'loadMemoryInjectionLogs', 'organizeConversations', 'cancelOrganize', 'importMemoryFolder', 'search', 'loadMemoryDomains', 'setSelectedMemoryDomain', 'resetL1ForReextraction', 'updateMemory', 'deleteMemory', 'refreshImportance', 'setMemoryPinned', 'hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'agentSources', 'loadAgentSources')
   const { importanceRevision } = useMemoryFields('importanceRevision')
@@ -150,12 +152,6 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
   // Cached sections and local editor state stay visible during background reads.
   const domainFilterReady = selectedMemoryDomainId === 'all' || memoryLoadState.domains === 'ready'
   const inventoryReady = browse.inventoryStatus === 'ready' && domainFilterReady
-  const retrievalMode = lastSearchRetrieval?.mode ?? ''
-  const retrievalStatusKey = retrievalMode === 'semantic_partial_index' ? 'retrievalPartial'
-    : retrievalMode.startsWith('semantic') ? ((lastSearchRetrieval?.local_keyword_candidates ?? 0) > 0 ? 'retrievalReady' : 'retrievalSemanticReady')
-      : retrievalMode === 'local_fallback_cold_index' ? 'retrievalCold'
-        : retrievalMode === 'local_fallback_busy' ? 'retrievalBusy'
-          : retrievalMode === 'local_fallback_budget' ? 'retrievalTimeout' : 'retrievalUnavailable'
   const visibleMemories = browse.items
   const visibleSearchResults = useMemo(() => {
     if (selectedMemoryDomainId === 'all') return lastSearchResults
@@ -289,7 +285,7 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
       const result = await organizeConversations()
       flash(result.cancelled ? 'ok' : result.failed ? 'err' : 'ok', result.cancelled
         ? t('memory.organizeConversationsInterrupted', { succeeded: result.succeeded, failed: result.failed })
-        : t('memory.organizeDoneToast', { succeeded: result.succeeded, failed: result.failed, reason: result.failure_reasons[0] ? t('memory.organizeDoneReason', { reason: result.failure_reasons[0] }) : '' }))
+        : t('memory.organizeDoneToast', { succeeded: result.succeeded, failed: result.failed, reason: result.failure_reasons[0] ? t('memory.organizeDoneReason', { reason: extractionFailure(result.failure_reasons[0], t) }) : '' }))
     } catch (error) { flash('err', `${t('common.failed')}: ${String(error)}`) } finally { setOrganizingConversations(false) }
   }
 
@@ -443,7 +439,7 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
           {notice && (
             <span className={`text-xs px-2 py-1 rounded ${notice.kind === 'ok' ? 'bg-green-500/10 text-green-600 dark:text-green-400' : 'bg-red-500/10 text-red-600 dark:text-red-400'}`}>
-              {notice.text}
+              {notice.kind === 'err' ? memoryMessage(notice.text, t) : notice.text}
             </span>
           )}
           {onOpenGraph && (
@@ -494,6 +490,7 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
         </section>
       )}
 
+      {onOpenDreaming && <DreamingSummary active={active} onOpen={onOpenDreaming} />}
       {notice?.kind === 'err' && <ErrorRecovery error={notice.text} />}
       {ingestStatus && !ingestStatus.model_ready && (
         <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
@@ -695,7 +692,7 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
         </div>
         {lastSearchRetrieval && !loading && (
           <div className="space-y-1 text-xs text-gray-600 dark:text-gray-300">
-            <p role="status" aria-live="polite">{t(`memory.${retrievalStatusKey}`)}</p>
+            <p role="status" aria-live="polite">{t(`memory.${retrievalStatusKey(lastSearchRetrieval)}`)}</p>
             <details>
               <summary className="w-fit cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">{t('memory.retrievalDetails')}</summary>
               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">

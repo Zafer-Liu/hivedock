@@ -8,6 +8,8 @@ import { MemoryEvidencePanel } from './MemoryEvidencePanel'
 import type { EvidenceAccess } from '../types/memoryEvidence'
 import { displayFullTime, sourceLabel } from './ConversationDialog'
 import { intlLocale } from '../i18n'
+import { useMemoryFields } from '../store/memoryStore'
+import { memoryMessage, retrievalStatusKey } from '../lib/memoryMessages'
 import type { MemoryRetrievalResponse } from '../types/memory'
 import type { RecallTrace, RecallTraceDetail, RecallTraceSummary, TraceMemoryView, TraceRerun } from '../types/memoryRecallTrace'
 
@@ -58,7 +60,7 @@ function Failure({ label, error, onRetry }: { label: string; error: string; onRe
   const { t } = useTranslation()
   return <div role="alert" className="space-y-2 rounded-[6px] bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950/40 dark:text-red-200">
     <p className="font-medium">{label}</p>
-    <p className="whitespace-pre-wrap break-words text-xs [overflow-wrap:anywhere]">{error}</p>
+    <p className="whitespace-pre-wrap break-words text-xs [overflow-wrap:anywhere]">{memoryMessage(error, t)}</p>
     {onRetry && <button type="button" className={buttonClass} onClick={onRetry}>{t(`${ns}retry`)}</button>}
   </div>
 }
@@ -68,8 +70,17 @@ function TruncatedNotice() {
   return <p role="note" className="flex items-start gap-2 rounded-[6px] bg-amber-50 p-3 text-xs leading-5 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"><AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />{t(`${ns}truncated`)}</p>
 }
 
+function useDomainLabels() {
+  const { t } = useTranslation()
+  const { memoryDomains } = useMemoryFields('memoryDomains')
+  const names = useMemo(() => new Map(memoryDomains.map(item => [item.id, item.name])), [memoryDomains])
+  return (domains: string[]) => domains.map(id => id === 'unclassified'
+    ? t('memory.refinementUnclassified') : names.get(id) ?? t(`${ns}unknownDomain`)).join(' · ')
+}
+
 function CurrentMemory({ view }: { view: TraceMemoryView | undefined }) {
   const { t } = useTranslation()
+  const domainLabels = useDomainLabels()
   if (!view) return <p className={mutedClass}>{t(`${ns}currentUnavailable`)}</p>
   const statusClass = view.state === 'changed' ? 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
     : view.state === 'deleted' ? 'bg-red-50 text-red-800 dark:bg-red-950/40 dark:text-red-200'
@@ -85,10 +96,8 @@ function CurrentMemory({ view }: { view: TraceMemoryView | undefined }) {
     {view.state !== 'deleted' && <details>
       <summary className={disclosureClass}>{t(`${ns}currentMetadata`)}</summary>
       <dl className="space-y-2 py-2">
-        <Field label={t(`${ns}domains`)}>{view.domains.join(' · ') || t(`${ns}none`)}</Field>
+        <Field label={t(`${ns}domains`)}>{domainLabels(view.domains) || t(`${ns}none`)}</Field>
         <Field label={t(`${ns}sourceAgent`)}>{view.source_agent ? sourceLabel(view.source_agent) : t(`${ns}none`)}</Field>
-        <Field label={t(`${ns}sessionId`)}>{view.session_id || t(`${ns}none`)}</Field>
-        <Field label={t(`${ns}eventKey`)}>{view.source_event_key || t(`${ns}none`)}</Field>
       </dl>
     </details>}
   </div>
@@ -96,7 +105,9 @@ function CurrentMemory({ view }: { view: TraceMemoryView | undefined }) {
 
 function Overview({ trace }: { trace: RecallTrace }) {
   const { t } = useTranslation()
+  const domainLabels = useDomainLabels()
   const timings = trace.retrieval.timings_ms
+  const fallback = trace.routing.fallback
   return <div className="space-y-6">
     <div>
       <h3 className="mb-3 text-base font-semibold">{t(`${ns}query`)}</h3>
@@ -104,17 +115,16 @@ function Overview({ trace }: { trace: RecallTrace }) {
     </div>
     <dl className="space-y-3">
       {trace.query !== trace.arguments.query && <Field label={t(`${ns}executedQuery`)}>{trace.query}</Field>}
-      <Field label={t(`${ns}requestId`)}>{trace.request_id}</Field>
       <Field label={t(`${ns}createdAt`)}>{displayFullTime(trace.created_at)}</Field>
-      <Field label={t(`${ns}entrypoint`)}>{trace.entrypoint}</Field>
-      <Field label={t(`${ns}requestedMode`)}>{t(`${ns}domainMode_${trace.arguments.domain_mode}`)}</Field>
-      <Field label={t(`${ns}requestedDomains`)}>{trace.arguments.domains?.join(' · ') || t(`${ns}noneSpecified`)}</Field>
-      <Field label={t(`${ns}actualDomains`)}>{trace.routing.active_domains?.join(' · ') || t(`${ns}globalScope`)}</Field>
-      <Field label={t(`${ns}actualMode`)}>{trace.routing.mode || t(`${ns}unknown`)}</Field>
+      <Field label={t(`${ns}entrypoint`)}>{t(`${ns}entry_${trace.entrypoint}`, { defaultValue: t(`${ns}unknown`) })}</Field>
+      <Field label={t(`${ns}requestedMode`)}>{t(`${ns}domainMode_${trace.arguments.domain_mode}`, { defaultValue: t(`${ns}unknown`) })}</Field>
+      <Field label={t(`${ns}requestedDomains`)}>{domainLabels(trace.arguments.domains ?? []) || t(`${ns}noneSpecified`)}</Field>
+      <Field label={t(`${ns}actualDomains`)}>{domainLabels(trace.routing.active_domains ?? []) || t(`${ns}globalScope`)}</Field>
       <Field label={t(`${ns}routingConfidence`)}>{number(trace.routing.confidence)}</Field>
-      <Field label={t(`${ns}routingFallback`)}>{trace.routing.fallback || t(`${ns}noFallback`)}</Field>
+      {fallback && <Field label={t(`${ns}routingFallback`)}>{t(`${ns}${fallback === 'low_confidence' ? 'uncertainTopic'
+        : fallback === 'routing_deadline' ? 'topicTimeout' : 'topicUnavailable'}`)}</Field>}
       <Field label={t(`${ns}resultLimit`)}>{number(trace.arguments.limit)}</Field>
-      <Field label={t(`${ns}retrievalMode`)}>{trace.retrieval.mode || t(`${ns}unknown`)}</Field>
+      <Field label={t(`${ns}retrievalMode`)}>{t(`memory.${retrievalStatusKey(trace.retrieval)}`)}</Field>
       <Field label={t(`${ns}candidateCounts`)}>{t(`${ns}candidateCountsValue`, {
         semantic: number(trace.retrieval.semantic_candidates), keyword: number(trace.retrieval.local_keyword_candidates),
         unique: number(trace.retrieval.unique_candidates), discarded: number(trace.retrieval.discarded_candidates),
@@ -127,7 +137,6 @@ function Overview({ trace }: { trace: RecallTrace }) {
       }) : t(`${ns}unknown`)}</Field>
       <Field label={t(`${ns}outputChars`)}>{number(trace.retrieval.injected_chars)}</Field>
       <Field label={t(`${ns}requestBudget`)}>{trace.retrieval.budget_ms == null ? t(`${ns}unknown`) : t(`${ns}milliseconds`, { value: number(trace.retrieval.budget_ms) })}</Field>
-      <Field label={t(`${ns}rankingVersion`)}>{trace.retrieval.ranking_version || t(`${ns}unknown`)}</Field>
     </dl>
     <section>
       <h3 className="mb-3 text-base font-semibold">{t(`${ns}timings`)}</h3>
@@ -135,15 +144,20 @@ function Overview({ trace }: { trace: RecallTrace }) {
         {(['routing', 'keyword', 'semantic', 'keyword_expansion', 'selection', 'total'] as const).map(stage => <Field key={stage} label={t(`${ns}stage_${stage}`)}>{timings?.[stage] == null ? t(`${ns}unknown`) : t(`${ns}milliseconds`, { value: number(timings[stage]) })}</Field>)}
       </dl>
     </section>
-    <details>
-      <summary className={disclosureClass}>{t(`${ns}arguments`)}</summary>
-      <pre className="mt-2 overflow-x-auto rounded-[6px] bg-[var(--app-layer)] p-3 text-xs leading-5">{JSON.stringify(trace.arguments, null, 2)}</pre>
-    </details>
   </div>
 }
 
 function Candidates({ trace }: { trace: RecallTrace }) {
   const { t } = useTranslation()
+  const domainLabels = useDomainLabels()
+  // Keep a consistent reference across both tables, including candidates
+  // that were not selected and therefore have no final rank or saved text.
+  const labels = new Map<string, string>()
+  trace.results.forEach((result, i) => labels.set(result.memory_id, t(`${ns}resultTitle`, { rank: i + 1 })))
+  let other = 0
+  for (const row of [...trace.candidates, ...trace.ranking]) {
+    if (!labels.has(row.memory_id)) labels.set(row.memory_id, t(`${ns}candidateLabel`, { number: ++other }))
+  }
   return <div className="space-y-5">
     <section>
       <h3 className="text-base font-semibold">{t(`${ns}finalResults`, { count: trace.results.length })}</h3>
@@ -151,8 +165,8 @@ function Candidates({ trace }: { trace: RecallTrace }) {
         {trace.results.map((result, index) => <li key={result.memory_id} className="flex min-w-0 gap-3 py-3">
           <span className="shrink-0 text-sm font-semibold tabular-nums">{t(`${ns}rankNumber`, { rank: index + 1 })}</span>
           <div className="min-w-0 space-y-1">
-            <p className="break-all text-sm">{result.memory_id}</p>
-            <p className={mutedClass}>{result.domains.join(' · ') || t(`${ns}none`)}</p>
+            <p className="text-sm">{result.source_agent ? sourceLabel(result.source_agent) : t(`${ns}unknown`)}{result.event_time && ` · ${displayFullTime(result.event_time)}`}</p>
+            <p className={mutedClass}>{domainLabels(result.domains) || t(`${ns}none`)}</p>
           </div>
         </li>)}
       </ol>}
@@ -164,7 +178,7 @@ function Candidates({ trace }: { trace: RecallTrace }) {
         <table className="w-full min-w-[610px] text-xs tabular-nums">
           <thead className="sticky top-0 bg-[var(--app-layer)]"><tr>{['memoryId', 'route', 'inputRank', 'eligibleRank', 'rawScore', 'nominationStatus'].map(key => <th key={key} scope="col" className={cellClass}>{t(`${ns}${key}`)}</th>)}</tr></thead>
           <tbody>{trace.candidates.map((candidate, index) => <tr key={`${candidate.route}-${candidate.memory_id}-${index}`}>
-            <th scope="row" className={`${cellClass} max-w-44 break-all font-normal`}>{candidate.memory_id}</th>
+            <th scope="row" className={`${cellClass} max-w-44 break-words font-normal`}>{labels.get(candidate.memory_id)}</th>
             <td className={cellClass}>{t(`${ns}route_${candidate.route}`)}</td>
             <td className={cellClass}>{number(candidate.input_rank)}</td>
             <td className={cellClass}>{number(candidate.eligible_rank)}</td>
@@ -181,8 +195,8 @@ function Candidates({ trace }: { trace: RecallTrace }) {
         <table className="w-full min-w-[1060px] text-xs tabular-nums">
           <thead className="sticky top-0 bg-[var(--app-layer)]"><tr>{['memoryId', 'domains', 'semanticRank', 'keywordRank', 'semanticScore', 'keywordScore', 'fusedScore', 'diversityPenalty', 'selectionScore', 'selectedRank', 'outcome'].map(key => <th key={key} scope="col" className={cellClass}>{t(`${ns}${key}`)}</th>)}</tr></thead>
           <tbody>{trace.ranking.map(candidate => <tr key={candidate.memory_id}>
-            <th scope="row" className={`${cellClass} max-w-44 break-all font-normal`}>{candidate.memory_id}</th>
-            <td className={`${cellClass} max-w-44 break-words [overflow-wrap:anywhere]`}>{candidate.domains.join(' · ') || t(`${ns}none`)}</td>
+            <th scope="row" className={`${cellClass} max-w-44 break-words font-normal`}>{labels.get(candidate.memory_id)}</th>
+            <td className={`${cellClass} max-w-44 break-words [overflow-wrap:anywhere]`}>{domainLabels(candidate.domains) || t(`${ns}none`)}</td>
             {[candidate.semantic_rank, candidate.keyword_rank, candidate.semantic_score, candidate.keyword_score, candidate.fused_score, candidate.diversity_penalty, candidate.selection_score, candidate.selected_rank].map((value, index) => <td key={index} className={cellClass}>{number(value)}</td>)}
             <td className={cellClass}>{t(`${ns}outcome_${candidate.outcome}`)}</td>
           </tr>)}</tbody>
@@ -204,8 +218,8 @@ function ComparisonView({ comparison, onRetry, onShowBefore }: { comparison: Com
   return <details open className="space-y-3 border-b border-[var(--app-stroke)] pb-5">
     <summary className={`${disclosureClass} text-base`}>{t(`${ns}comparison`)}</summary>
     <dl className="space-y-2">
-      <Field label={t(`${ns}beforeRequest`)}>{comparison.before.request_id}</Field>
-      <Field label={t(`${ns}afterRequest`)}>{comparison.requestId || t(`${ns}noNewRequestId`)}</Field>
+      <Field label={t(`${ns}beforeRequest`)}>{displayFullTime(comparison.before.created_at)}</Field>
+      {comparison.after && <Field label={t(`${ns}afterRequest`)}>{displayFullTime(comparison.after.created_at)}</Field>}
     </dl>
     <button type="button" className={buttonClass} onClick={onShowBefore}>{t(`${ns}showBefore`)}</button>
     {comparison.loading ? <Loading label={t(`${ns}comparisonLoading`)} />
@@ -217,17 +231,13 @@ function ComparisonView({ comparison, onRetry, onShowBefore }: { comparison: Com
       {(comparison.before.truncated || comparison.after.truncated) && <TruncatedNotice />}
       {changes.length === 0 ? <p role="status" className={mutedClass}>{t(`${ns}noChanges`)}</p> : <ul className="divide-y divide-[var(--app-stroke)]">
         {changes.map(item => <li key={item.id} className="space-y-1 py-2">
-          <p className="break-all text-sm">{item.id}</p>
-          <div className={`flex flex-wrap gap-x-4 gap-y-1 tabular-nums ${mutedClass}`}>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm tabular-nums">
             {!item.before ? <span>{t(`${ns}added`, { rank: item.after?.rank })}</span> : !item.after ? <span>{t(`${ns}removed`, { rank: item.before.rank })}</span> : <>
-              {item.before.rank !== item.after.rank && <span>{t(`${ns}rankChanged`, { before: item.before.rank, after: item.after.rank })}</span>}
-              {item.before.result.fingerprint !== item.after.result.fingerprint && <span>{t(`${ns}fingerprintChanged`)}</span>}
+              <span>{item.before.rank === item.after.rank ? t(`${ns}resultTitle`, { rank: item.after.rank })
+                : t(`${ns}rankChanged`, { before: item.before.rank, after: item.after.rank })}</span>
+              {item.before.result.fingerprint !== item.after.result.fingerprint && <span>{t(`${ns}recordChanged`)}</span>}
             </>}
           </div>
-          {item.before && item.after && item.before.result.fingerprint !== item.after.result.fingerprint && <dl className="space-y-1">
-            <Field label={t(`${ns}beforeFingerprint`)}>{item.before.result.fingerprint}</Field>
-            <Field label={t(`${ns}afterFingerprint`)}>{item.after.result.fingerprint}</Field>
-          </dl>}
         </li>)}
       </ul>}
     </>}
@@ -404,6 +414,7 @@ export function MemoryRecallInspector({ initialRequestId, evidenceAccess, onClos
     setComparison(previous => previous ? { ...previous, loading: false } : previous)
   }
 
+  const domainLabels = useDomainLabels()
   const trace = detail?.trace
   const currentById = useMemo(() => new Map(detail?.current_memories.map(memory => [memory.memory_id, memory]) ?? []), [detail])
 
@@ -431,7 +442,7 @@ export function MemoryRecallInspector({ initialRequestId, evidenceAccess, onClos
                   <span className="block truncate text-sm" title={entry.query}>{entry.query || t(`${ns}emptyQuery`)}</span>
                   <span className={`mt-1 block tabular-nums ${mutedClass}`}>{displayFullTime(entry.created_at)}</span>
                   <span className={`block tabular-nums ${mutedClass}`}>{t(`${ns}historySummary`, { count: entry.selected_count, ms: number(entry.total_ms) })}</span>
-                  {entry.active_domains.length > 0 && <span className={`block truncate ${mutedClass}`} title={entry.active_domains.join(' · ')}>{entry.active_domains.join(' · ')}</span>}
+                  {entry.active_domains.length > 0 && <span className={`block truncate ${mutedClass}`} title={domainLabels(entry.active_domains)}>{domainLabels(entry.active_domains)}</span>}
                   {entry.truncated && <span className="block text-xs text-amber-900 dark:text-amber-200">{t(`${ns}truncatedShort`)}</span>}
                 </button>
               </li>)}
@@ -458,7 +469,7 @@ export function MemoryRecallInspector({ initialRequestId, evidenceAccess, onClos
               <p className={mutedClass}>{t(`${ns}${selectedId ? 'detailMissing' : 'selectRecord'}`)}</p>
               {selectedId && <button type="button" className={buttonClass} onClick={() => { void selectTrace(selectedId) }}>{t(`${ns}retry`)}</button>}
             </div> : <>
-              <p className="break-all text-xs text-[var(--app-secondary)]">{t(`${ns}viewingRequest`, { requestId: trace.request_id })}</p>
+              {section !== 'overview' && <p className={mutedClass}>{displayFullTime(trace.created_at)} · {trace.arguments.query || t(`${ns}emptyQuery`)}</p>}
               {trace.truncated && <TruncatedNotice />}
               {section === 'overview' && <Overview trace={trace} />}
               {section === 'candidates' && <Candidates trace={trace} />}
@@ -473,17 +484,14 @@ export function MemoryRecallInspector({ initialRequestId, evidenceAccess, onClos
                 />
                 {trace.results.length === 0 && <p className={`py-4 ${mutedClass}`}>{t(`${ns}noResults`)}</p>}
                 {trace.results.map((result, index) => <article key={result.memory_id} className="min-w-0 space-y-4 border-t border-[var(--app-stroke)] py-4">
-                  <h4 className="break-all text-sm font-semibold">{t(`${ns}resultTitle`, { rank: index + 1, memoryId: result.memory_id })}</h4>
+                  <h4 className="text-sm font-semibold">{t(`${ns}resultTitle`, { rank: index + 1 })}</h4>
                   <div>
                     <h5 className="mb-3 text-sm font-semibold">{t(`${ns}historicalMetadata`)}</h5>
                     <dl className="space-y-2">
-                      <Field label={t(`${ns}domains`)}>{result.domains.join(' · ') || t(`${ns}none`)}</Field>
+                      <Field label={t(`${ns}domains`)}>{domainLabels(result.domains) || t(`${ns}none`)}</Field>
                       <Field label={t(`${ns}sourceAgent`)}>{result.source_agent ? sourceLabel(result.source_agent) : t(`${ns}none`)}</Field>
-                      <Field label={t(`${ns}sessionId`)}>{result.session_id || t(`${ns}none`)}</Field>
-                      <Field label={t(`${ns}eventKey`)}>{result.source_event_key || t(`${ns}none`)}</Field>
                       <Field label={t(`${ns}eventTime`)}>{result.event_time ? displayFullTime(result.event_time) : t(`${ns}none`)}</Field>
                       <Field label={t(`${ns}updatedAt`)}>{result.updated_at ? displayFullTime(result.updated_at) : t(`${ns}none`)}</Field>
-                      <Field label={t(`${ns}fingerprint`)}>{result.fingerprint}</Field>
                     </dl>
                   </div>
                   <CurrentMemory view={currentById.get(result.memory_id)} />

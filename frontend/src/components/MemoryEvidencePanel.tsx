@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
 import type { EvidenceAccess, EvidenceResponse } from '../types/memoryEvidence'
+import { displayFullTime, sourceLabel } from './ConversationDialog'
 
 const ns = 'memory.evidence.'
 const buttonClass = 'inline-flex min-h-8 items-center justify-center gap-2 rounded-[6px] border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--app-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus)] disabled:cursor-not-allowed disabled:opacity-50'
@@ -47,6 +48,11 @@ export function MemoryEvidencePanel({ access, memoryIds, query, memoryLabels }: 
   const id = useId()
   const idsKey = JSON.stringify([...new Set(memoryIds.filter(Boolean))])
   const ids: string[] = JSON.parse(idsKey)
+  function resultLabel(memoryId: string) {
+    const rank = ids.indexOf(memoryId) + 1
+    if (!rank) return t(`${ns}notProvided`)
+    return [t('memory.recallTrace.resultTitle', { rank }), memoryLabels?.[memoryId]].filter(Boolean).join(' · ')
+  }
   const [selectedIds, setSelectedIds] = useState<string[]>(() => ids.slice(0, 2))
   const [locatingQuery, setLocatingQuery] = useState(() => truncateQuery(query))
   const [maxChars, setMaxChars] = useState(4000)
@@ -170,7 +176,7 @@ export function MemoryEvidencePanel({ access, memoryIds, query, memoryLabels }: 
           <input type="checkbox" checked={selectedIds.includes(memoryId)} disabled={!selectedIds.includes(memoryId) && selectedIds.length >= 2}
             className="mt-1 shrink-0 accent-[var(--app-accent)] focus-visible:outline-2 focus-visible:outline-[var(--app-focus)] disabled:cursor-not-allowed"
             onChange={event => { invalidate(); setSelectedIds(previous => event.target.checked ? [...previous, memoryId].slice(0, 2) : previous.filter(value => value !== memoryId)) }} />
-          <span className="min-w-0 [overflow-wrap:anywhere]">{memoryLabels?.[memoryId] && <span className="block">{memoryLabels[memoryId]}</span>}<span className={memoryLabels?.[memoryId] ? mutedClass : ''}>{memoryId}</span></span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{resultLabel(memoryId)}</span>
         </label>)}
       </div>}
     </fieldset>
@@ -214,24 +220,22 @@ export function MemoryEvidencePanel({ access, memoryIds, query, memoryLabels }: 
         {response.items.length === 0 && <p className={mutedClass}>{t(`${ns}empty`)}</p>}
         {response.items.map((item, itemIndex) => <article key={`${item.memory_id}-${itemIndex}`} className="min-w-0 space-y-3 border-t border-[var(--app-stroke)] pt-4">
           <dl className="space-y-2">
-            <Field label={t(`${ns}memoryId`)}>{item.memory_id}</Field>
+            <Field label={t(`${ns}memory`)}>{resultLabel(item.memory_id)}</Field>
             <Field label={t(`${ns}itemStatus`)}>{statusText(item.status)}</Field>
           </dl>
           {item.sources.length === 0 && <p className={mutedClass}>{t(`${ns}noSources`)}</p>}
           {item.sources.map((source, sourceIndex) => <div key={`${source.source_event_key}-${sourceIndex}`} className="min-w-0 space-y-3 border-t border-[var(--app-stroke)] pt-3">
             <dl className="space-y-2">
               <Field label={t(`${ns}sourceStatus`)}>{statusText(source.status)}</Field>
-              <Field label={t(`${ns}client`)}>{source.source_agent || empty}</Field>
-              <Field label={t(`${ns}session`)}>{source.session_id || empty}</Field>
-              <Field label={t(`${ns}time`)}>{source.occurred_at || empty}</Field>
-              <Field label={t(`${ns}eventKey`)}>{source.source_event_key || empty}</Field>
-              <Field label={t(`${ns}sourceFingerprint`)}>{source.source_fingerprint || empty}</Field>
+              <Field label={t(`${ns}client`)}>{source.source_agent ? sourceLabel(source.source_agent) : empty}</Field>
+              <Field label={t(`${ns}time`)}>{source.occurred_at ? displayFullTime(source.occurred_at) : empty}</Field>
             </dl>
             {source.excerpt && successStatuses.has(response.status) ? <>
               <dl className="space-y-2 tabular-nums">
-                <Field label={t(`${ns}range`)}>{t(`${ns}rangeValue`, { start: source.excerpt.char_start, end: source.excerpt.char_end, total: source.excerpt.total_chars })}</Field>
+                {source.excerpt.char_end > source.excerpt.char_start && <Field label={t(`${ns}range`)}>
+                  {t(`${ns}rangeValue`, { start: source.excerpt.char_start + 1, end: source.excerpt.char_end, total: source.excerpt.total_chars })}
+                </Field>}
                 <Field label={t(`${ns}matchMethod`)}>{t(`${ns}match_${['lexical', 'prefix_fallback', 'continuation'].includes(source.excerpt.match_method) ? source.excerpt.match_method : 'unknown'}`)}</Field>
-                <Field label={t(`${ns}excerptFingerprint`)}>{source.excerpt.excerpt_fingerprint || empty}</Field>
               </dl>
               {source.excerpt.match_method === 'prefix_fallback' && <p role="note" className="text-xs leading-5 text-amber-900 dark:text-amber-200">{t(`${ns}prefixHint`)}</p>}
               <p tabIndex={0} aria-label={t(`${ns}excerptText`)} className="max-h-80 max-w-[75ch] overflow-y-auto overscroll-contain whitespace-pre-wrap break-words rounded-[6px] bg-[var(--app-layer)] p-3 text-sm leading-6 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-[var(--app-focus)]">{source.excerpt.text}</p>

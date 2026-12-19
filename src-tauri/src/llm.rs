@@ -609,6 +609,26 @@ pub(crate) fn memory_extraction_provider_by_id(id: &str) -> Result<LlmProvider, 
     Ok(provider)
 }
 
+/// Read only the selected registry metadata for a paused Dreaming review. A
+/// status poll must not migrate settings, unlock the vault or start a request.
+pub(crate) fn memory_review_budget_target(conn: &rusqlite::Connection) -> Option<(String, String, u64)> {
+    let raw: String = conn.query_row(
+        "SELECT value_json FROM app_settings WHERE setting_key=?1",
+        [MEMORY_EXTRACTION_SETTING_KEY], |row| row.get(0),
+    ).ok()?;
+    let id = normalize_memory_extraction_config(serde_json::from_str(&raw).ok()?).provider_id?;
+    let document: String = conn.query_row(
+        "SELECT p.document_json FROM model_provider_connections p
+         JOIN model_provider_credentials c ON c.provider_id=p.id
+         WHERE p.namespace=?1 AND p.legacy_id=?2",
+        [crate::model_registry::LLM, &id], |row| row.get(0),
+    ).ok()?;
+    let provider: LlmProvider = serde_json::from_str(&document).ok()?;
+    if !provider.enabled || provider.id != id || provider.model.trim().is_empty() { return None; }
+    let output = text_output_limit(&provider, crate::llm_trace::ModelPurpose::MemoryReview);
+    Some((provider.id, provider.model, u64::from(output)))
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelResponse {
     pub text: String,
@@ -637,42 +657,102 @@ pub async fn complete(
     output_limit: Option<u32>,
     context: crate::llm_trace::ModelContext,
 ) -> Result<ModelResponse, String> {
-    let mut trace = crate::llm_trace::ModelTrace::start(
-        provider,
-        context,
-        crate::telemetry_store::shared_store(),
-    )?;
-    complete_traced(provider, messages, output_limit, &mut trace).await
+    complete_classified(provider, messages, output_limit, context).await.map_err(|error| error.message)
 }
 
+#[derive(Debug)]
+pub(crate) struct CompletionError {
+    // Local persistence failures must never be mistaken for network failures.
+    pub kind: &'static str,
+    pub usage: crate::llm_trace::TokenUsage,
+    pub message: String,
+    pub http_status: Option<u16>,
+    pub retry_after_seconds: Option<u64>,
+}
+
+impl From<String> for CompletionError {
+    fn from(message: String) -> Self {
+        Self { kind: "local", message, usage: Default::default(), http_status: None, retry_after_seconds: None }
+    }
+}
+
+pub(crate) async fn complete_classified(
+    provider: &LlmProvider,
+    messages: &[serde_json::Value],
+    output_limit: Option<u32>,
+    context: crate::llm_trace::ModelContext,
+) -> Result<ModelResponse, CompletionError> {
+    let mut trace = crate::llm_trace::ModelTrace::start(
+        provider, context, crate::telemetry_store::shared_store(),
+    )?;
+    complete_traced_classified(provider, messages, output_limit, &mut trace).await
+}
+
+#[cfg(test)]
 pub(crate) async fn complete_traced(
     provider: &LlmProvider,
     messages: &[serde_json::Value],
     output_limit: Option<u32>,
     trace: &mut crate::llm_trace::ModelTrace,
 ) -> Result<ModelResponse, String> {
+    complete_traced_classified(provider, messages, output_limit, trace).await.map_err(|error| error.message)
+}
+
+async fn complete_traced_classified(
+    provider: &LlmProvider,
+    messages: &[serde_json::Value],
+    output_limit: Option<u32>,
+    trace: &mut crate::llm_trace::ModelTrace,
+) -> Result<ModelResponse, CompletionError> {
     let result = send_text_request(provider, messages, output_limit, trace).await;
     trace.finish(result.as_ref().err().map(|e| e.kind))?;
-    result
-        .map(|text| ModelResponse {
-            text,
-            request: trace.snapshot.clone(),
-        })
-        .map_err(|e| {
-            if provider.api_key.is_empty() {
-                e.message
-            } else {
-                e.message.replace(&provider.api_key, "[key]")
-            }
-        })
+    result.map(|text| ModelResponse { text, request: trace.snapshot.clone() }).map_err(|error| CompletionError {
+        kind: error.kind,
+        message: if provider.api_key.is_empty() { error.message }
+            else { error.message.replace(&provider.api_key, "[key]") },
+        usage: trace.snapshot.usage.clone(),
+        http_status: trace.snapshot.http_status.filter(|status| *status >= 400),
+        retry_after_seconds: error.retry_after_seconds,
+    })
 }
 
 struct ModelFailure {
     kind: &'static str,
     message: String,
+    retry_after_seconds: Option<u64>,
 }
 fn failure(kind: &'static str, message: String) -> ModelFailure {
-    ModelFailure { kind, message }
+    ModelFailure { kind, message, retry_after_seconds: None }
+}
+
+pub(crate) fn retryable_review_status(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500..=599) && !matches!(status, 501 | 505)
+}
+
+fn retry_after_seconds(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<u64> {
+    let value = value.trim();
+    value.parse().ok().or_else(|| {
+        let at = chrono::DateTime::parse_from_rfc2822(value).ok()?.with_timezone(&chrono::Utc);
+        // HTTP dates have whole-second precision. Round the delay up, not down.
+        Some((at.timestamp() - now.timestamp()).max(0) as u64)
+    })
+}
+
+/// A gateway can report billable tokens even on a retryable failure. The
+/// receipt is optional: cap the whole read (including chunked bodies), and
+/// never substitute an I/O or JSON error for the provider's retry policy.
+async fn retry_receipt(mut response: reqwest::Response) -> Option<serde_json::Value> {
+    const MAX_BYTES: usize = 64 * 1024;
+    if response.content_length().is_some_and(|n| n > MAX_BYTES as u64) { return None; }
+    let mut bytes = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_millis(250), async {
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > MAX_BYTES - bytes.len() { return None; }
+            bytes.extend_from_slice(&chunk);
+        }
+        Some(())
+    }).await.ok()??;
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn text_request_timeout(is_minimax: bool, purpose: crate::llm_trace::ModelPurpose) -> std::time::Duration {
@@ -683,27 +763,28 @@ fn text_request_timeout(is_minimax: bool, purpose: crate::llm_trace::ModelPurpos
         else { 120 })
 }
 
+/// Admission and transport must use the same completion allowance, including
+/// the larger reasoning budget used by MiniMax deployments.
+pub(crate) fn text_output_limit(provider: &LlmProvider, purpose: crate::llm_trace::ModelPurpose) -> u32 {
+    provider.max_output_tokens.unwrap_or_else(|| {
+        if is_minimax_provider(provider) { 16_384 }
+        else if purpose == crate::llm_trace::ModelPurpose::MemoryReview { 8_192 }
+        else { 1024 }
+    })
+}
+
+fn is_minimax_provider(provider: &LlmProvider) -> bool {
+    provider.base_url.to_ascii_lowercase().contains("minimax") || provider.model.to_ascii_lowercase().contains("minimax")
+}
+
 async fn send_text_request(
     provider: &LlmProvider,
     messages: &[serde_json::Value],
     output_limit: Option<u32>,
     trace: &mut crate::llm_trace::ModelTrace,
 ) -> Result<String, ModelFailure> {
-    let is_minimax = provider.base_url.to_ascii_lowercase().contains("minimax")
-        || provider.model.to_ascii_lowercase().contains("minimax");
-    // Reasoning models consume their output budget for both thoughts and the
-    // final answer.  Keep the configured budget, but ensure an older custom
-    // MiniMax record without a value still has enough room for JSON tasks.
-    let configured_limit =
-        provider
-            .max_output_tokens
-            .unwrap_or(if is_minimax {
-                16_384
-            } else if trace.snapshot.purpose == crate::llm_trace::ModelPurpose::MemoryReview {
-                8_192
-            } else {
-                1024
-            });
+    let is_minimax = is_minimax_provider(provider);
+    let configured_limit = text_output_limit(provider, trace.snapshot.purpose);
     let max_output_tokens = output_limit
         .map(|limit| configured_limit.min(limit))
         .unwrap_or(configured_limit);
@@ -767,6 +848,18 @@ async fn send_text_request(
         .or_else(|| response.headers().get("request-id"))
         .and_then(|v| v.to_str().ok())
         .map(|v| crate::llm_trace::safe_text(v, &provider.api_key));
+    if matches!(status.as_u16(), 429 | 502 | 503 | 504)
+        || (matches!(trace.snapshot.purpose, crate::llm_trace::ModelPurpose::MemoryReview)
+            && retryable_review_status(status.as_u16())) {
+        let mut error = failure("http", format!("模型返回 HTTP {status}"));
+        error.retry_after_seconds = response.headers().get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| retry_after_seconds(value, chrono::Utc::now()));
+        if let Some(receipt) = retry_receipt(response).await {
+            trace.observe(provider, &receipt);
+        }
+        return Err(error);
+    }
     let value = response.json::<serde_json::Value>().await.map_err(|error| {
         if error.is_timeout() && status.is_success() {
             failure("timeout", format!("模型请求失败（{}）: 请求超时，请稍后重试", provider.name))
@@ -1171,6 +1264,11 @@ mod request_evidence_tests {
     use std::sync::Arc;
 
     fn upstream(status: u16, body: &str) -> (LlmProvider, std::thread::JoinHandle<Value>) {
+        upstream_with_headers(status, body, "")
+    }
+
+    fn upstream_with_headers(status: u16, body: &str, headers: &str) -> (LlmProvider, std::thread::JoinHandle<Value>) {
+        let extra_headers = headers.to_string();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let reply = body.to_string();
@@ -1206,7 +1304,7 @@ mod request_evidence_tests {
                 request.extend_from_slice(&buffer[..n]);
             }
             let value = serde_json::from_slice(&request[end..end + length]).unwrap();
-            write!(stream,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nx-request-id: upstream-123\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).unwrap();
+            write!(stream,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nx-request-id: upstream-123\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).unwrap();
             value
         });
         (
@@ -1311,6 +1409,54 @@ mod request_evidence_tests {
         assert_eq!(record.error_kind.as_deref(), Some("empty_content"));
         assert_eq!(record.finish_reason.as_deref(), Some("length"));
         assert_eq!(record.usage.output_tokens, Some(8192));
+    }
+
+    #[test]
+    fn dream_retry_after_http_date_never_rounds_down() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00.900Z").unwrap().with_timezone(&chrono::Utc);
+        assert_eq!(retry_after_seconds("Thu, 01 Jan 2026 00:01:30 GMT", now), Some(90));
+    }
+
+    #[tokio::test]
+    async fn dream_retryable_http_records_billable_usage_without_error_content() {
+        let body = json!({
+            "error": {"message": "private upstream diagnostic"},
+            "usage": {"prompt_tokens": 17, "completion_tokens": 5, "total_tokens": 22,
+                "prompt_tokens_details": {"cached_tokens": 3}}
+        }).to_string();
+        for status in [408, 425, 429, 500, 502, 503, 504] {
+            let (provider, server) = upstream_with_headers(status, &body, "Retry-After: 90\r\n");
+            let store = Arc::new(TelemetryStore::in_memory());
+            let mut trace = ModelTrace::start(&provider, ModelContext::new(ModelPurpose::MemoryReview), Some(store.clone())).unwrap();
+            let error = complete_traced_classified(&provider, &[], None, &mut trace).await.unwrap_err();
+            server.join().unwrap();
+            assert_eq!(error.http_status, Some(status));
+            assert_eq!(error.retry_after_seconds, Some(90));
+            assert_eq!(error.usage.input_tokens, Some(17));
+            assert_eq!(error.usage.output_tokens, Some(5));
+            assert_eq!(error.usage.total_tokens, Some(22));
+            assert_eq!(error.usage.cached_input_tokens, Some(3));
+            let record = read_traces(&store, None, 1).unwrap().remove(0);
+            assert_eq!(record.error_kind.as_deref(), Some("http"));
+            assert_eq!(record.usage, error.usage);
+            assert!(!error.message.contains("private upstream diagnostic"));
+            assert!(!serde_json::to_string(&record).unwrap().contains("private upstream diagnostic"));
+        }
+    }
+
+    #[tokio::test]
+    async fn dream_retryable_http_retains_status_and_retry_after_on_html_or_broken_json() {
+        for (status, body) in [(503, "<html>private gateway failure</html>"), (429, r#"{"usage":{"prompt_tokens":12,"private"#)] {
+            let (provider, server) = upstream_with_headers(status, body, "Retry-After: 90\r\n");
+            let mut trace = ModelTrace::start(&provider, ModelContext::new(ModelPurpose::MemoryReview), None).unwrap();
+            let error = complete_traced_classified(&provider, &[], None, &mut trace).await.unwrap_err();
+            server.join().unwrap();
+            assert_eq!(error.http_status, Some(status));
+            assert_eq!(error.retry_after_seconds, Some(90));
+            assert_eq!(error.usage, crate::llm_trace::TokenUsage::default());
+            assert_eq!(trace.snapshot.error_kind.as_deref(), Some("http"));
+            assert!(!error.message.contains("private"));
+        }
     }
 
     #[tokio::test]

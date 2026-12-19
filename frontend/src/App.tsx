@@ -6,7 +6,7 @@ import { MemoryCenter } from './pages/MemoryCenter'
 import {
   PortManager, NetworkManager, EnvManager, Settings, SkillLibrary, PublishedSkills,
   McpLibrary, UsageAnalytics, PendingMemories, OrganizedConversations,
-  MemoryInjection, MemoryCapture, MemoryBrainGraph, HivePlaza, PageLoadBoundary,
+  MemoryInjection, MemoryCapture, MemoryBrainGraph, MemoryDreaming, HivePlaza, PageLoadBoundary,
   useLikelyPagePreload,
 } from './lib/pageLoaders'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -25,9 +25,9 @@ import { CloseBehaviorDialog } from './features/desktop/CloseBehaviorDialog'
 import { afterNextPaint, recordStartupPhase } from './lib/startupPerformance'
 import { migrateUsagePricingOnStartup } from './lib/usagePricing'
 
-type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'plaza' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-capture' | 'memory-injection'
+type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'plaza' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-dreaming' | 'memory-capture' | 'memory-injection'
 
-const MEMORY_PAGES = ['memory', 'memory-graph', 'memory-capture', 'memory-injection', 'pending-memories', 'organized-conversations'] as const
+const MEMORY_PAGES = ['memory', 'memory-graph', 'memory-capture', 'memory-injection', 'pending-memories', 'organized-conversations', 'memory-dreaming'] as const
 // Skill 库两页同样「访问过即保持挂载」：重进保留筛选/勾选状态，也免去整树重挂载。
 const SKILL_PAGES = ['skills', 'published-skills'] as const
 const MCP_PAGES = ['mcp-library', 'mcp-tools', 'mcp-calls', 'mcp-errors'] as const
@@ -116,6 +116,7 @@ export default function App() {
   const openPlaza = useCallback(() => setPage('plaza'), [])
   const openPendingMemories = useCallback(() => setPage('pending-memories'), [])
   const openOrganizedConversations = useCallback(() => setPage('organized-conversations'), [])
+  const openMemoryDreaming = useCallback(() => setPage('memory-dreaming'), [])
   const openMemoryInjection = useCallback(() => setPage('memory-injection'), [])
   const openMemoryCapture = useCallback(() => setPage('memory-capture'), [])
   const openSkills = useCallback(() => setPage('skills'), [])
@@ -163,7 +164,7 @@ export default function App() {
   useEffect(() => { if (page === 'settings') setPage('settings-general') }, [page])
 
   const navigationFamilies: Array<{ group: string; icon: ReactNode; pages: Array<[NavPage, string]> }> = [
-    { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized']] },
+    { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized'], ['memory-dreaming', 'nav.memoryDreaming']] },
     { group: t('nav.skills'), icon: <BookOpenText size={17} />, pages: [['skills', 'nav.skillsLocal'], ['published-skills', 'nav.skillsPublished']] },
     { group: t('nav.mcpLibrary'), icon: <Plug size={17} />, pages: [['mcp-library', 'nav.mcpServices'], ['mcp-tools', 'nav.mcpTools'], ['mcp-calls', 'nav.mcpCalls'], ['mcp-errors', 'nav.mcpErrors']] },
     { group: t('nav.plaza'), icon: <Hexagon size={17} />, pages: [['plaza', 'nav.plaza']] },
@@ -213,6 +214,7 @@ export default function App() {
               { id: 'memory-injection' as NavPage, label: t('nav.memoryInjection'), onClick: openMemoryInjection },
               { id: 'pending-memories' as NavPage, label: t('nav.memoryPending'), onClick: openPendingMemories },
               { id: 'organized-conversations' as NavPage, label: t('nav.memoryOrganized'), onClick: openOrganizedConversations },
+              { id: 'memory-dreaming' as NavPage, label: t('nav.memoryDreaming'), onClick: openMemoryDreaming },
             ]).map(sub => (
               <SidebarNavItem
                 key={sub.id}
@@ -331,7 +333,7 @@ export default function App() {
         {keptNow.has('memory') && (
           <div className={`flex flex-1 flex-col overflow-hidden ${page === 'memory' ? '' : 'hidden'}`}>
             <ErrorBoundary>
-              <MemoryCenter onOpenUsage={openUsage} onOpenGraph={openMemoryGraph} onOpenPending={openPendingMemories} onOpenOrganized={openOrganizedConversations} onOpenCapture={openMemoryCapture} onOpenInjection={openMemoryInjection} active={page === 'memory' && documentVisible} />
+              <MemoryCenter onOpenUsage={openUsage} onOpenGraph={openMemoryGraph} onOpenPending={openPendingMemories} onOpenOrganized={openOrganizedConversations} onOpenDreaming={openMemoryDreaming} onOpenCapture={openMemoryCapture} onOpenInjection={openMemoryInjection} active={page === 'memory' && documentVisible} />
             </ErrorBoundary>
           </div>
         )}
@@ -360,6 +362,13 @@ export default function App() {
           <div className={`flex flex-1 flex-col overflow-hidden ${page === 'organized-conversations' ? '' : 'hidden'}`}>
             <PageLoadBoundary>
               <OrganizedConversations onBack={openMemory} active={page === 'organized-conversations' && documentVisible} />
+            </PageLoadBoundary>
+          </div>
+        )}
+        {keptNow.has('memory-dreaming') && (
+          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${page === 'memory-dreaming' ? '' : 'hidden'}`}>
+            <PageLoadBoundary>
+              <MemoryDreaming onBack={openMemory} active={page === 'memory-dreaming' && documentVisible} />
             </PageLoadBoundary>
           </div>
         )}

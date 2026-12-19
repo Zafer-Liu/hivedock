@@ -14,6 +14,9 @@ pub(super) struct ReadConnections {
     path: Option<PathBuf>,
     readers: Vec<Mutex<Option<Connection>>>,
     analytics: Mutex<Option<Connection>>,
+    // Dreaming's own inventory count must not occupy a foreground slot or
+    // tell the worker that another user operation needs it to yield.
+    dream_count: Mutex<Option<Connection>>,
     next: AtomicUsize,
 }
 
@@ -24,6 +27,7 @@ impl ReadConnections {
             path,
             readers: (0..READER_COUNT).map(|_| Mutex::new(None)).collect(),
             analytics: Mutex::new(None),
+            dream_count: Mutex::new(None),
             next: AtomicUsize::new(0),
         }
     }
@@ -76,6 +80,16 @@ impl TelemetryStore {
         let mut guard = pool.readers[start].lock().map_err(|_| "read connection lock poisoned".to_string())?;
         if guard.is_none() { *guard = Some(pool.open()?); }
         read(guard.as_mut().ok_or("read connection unavailable")?)
+    }
+
+    pub(super) fn with_dream_count_connection<T>(
+        &self, read: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let pool = &self.read_connections;
+        if pool.path.is_none() { return self.with_read_connection(read); }
+        let mut slot = pool.dream_count.lock().map_err(|_| "dream count reader lock poisoned".to_string())?;
+        if slot.is_none() { *slot = Some(pool.open()?); }
+        read(slot.as_mut().ok_or("dream count reader unavailable")?)
     }
 
     /// Evidence never queues indefinitely behind an occupied reader. The SQL
@@ -163,7 +177,7 @@ impl TelemetryStore {
         let mut analytics = pool.analytics.lock().map_err(|_| "analytics connection lock poisoned".to_string())?;
         *analytics = None;
         *self.usage_query_cache.lock().map_err(|_| "usage query cache poisoned".to_string())? = None;
-        for slot in &pool.readers {
+        for slot in pool.readers.iter().chain(std::iter::once(&pool.dream_count)) {
             *slot.lock().map_err(|_| "read connection lock poisoned".to_string())? = None;
         }
         Ok(())

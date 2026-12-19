@@ -390,6 +390,68 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
     }
 
+    #[test]
+    fn version_eleven_gets_dream_tables() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        conn.execute_batch("DROP TABLE memory_dream_reviews; DROP TABLE memory_dream_runs; PRAGMA user_version=11;").unwrap();
+        let conn = initialize_database(conn).unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table'
+            AND name IN ('memory_dream_runs', 'memory_dream_reviews')", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 2);
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn version_twelve_moves_linked_dream_journal_without_enqueuing_it() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version=12;
+             INSERT INTO memory_refinement_runs VALUES ('legacy-dream', '{}', '{}', 'now'), ('manual', '{}', '{}', 'now');
+             INSERT INTO memory_refinement_inputs VALUES ('legacy-dream', '{\"inventory\":[]}'), ('manual', '{}');
+             INSERT INTO memory_dream_runs(id, refinement_run_id, started_at, mode, status, summary_json)
+             VALUES ('diary', 'legacy-dream', 'now', 'safe_auto', 'running', '{}');"
+        ).unwrap();
+        let conn = initialize_database(conn).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM memory_refinement_runs WHERE id='manual'"), 1);
+        assert_eq!(count("SELECT count(*) FROM memory_refinement_runs WHERE id='legacy-dream'"), 0);
+        assert_eq!(count("SELECT count(*) FROM memory_dream_work WHERE id='legacy-dream' AND json_extract(payload, '$.dreaming')=1"), 1);
+        assert_eq!(count("SELECT count(*) FROM memory_dream_work_inputs WHERE run_id='legacy-dream'"), 1);
+        assert_eq!(count("SELECT count(*) FROM memory_dream_runs WHERE id='diary' AND status='failed'"), 1);
+        assert_eq!(count("SELECT count(*) FROM memory_dream_jobs"), 0);
+    }
+
+    #[test]
+    fn version_thirteen_indexes_conflicts_and_keeps_only_live_dream_inputs() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        conn.execute_batch(r#"
+            PRAGMA user_version=13;
+            INSERT INTO memory_dream_runs(id,refinement_run_id,started_at,mode,status,summary_json)
+                VALUES ('old','linked','now','safe_auto','completed','{}'),
+                       ('active','active','now','safe_auto','retry_wait','{}');
+            INSERT INTO memory_dream_jobs(dream_id,plan_json) VALUES ('old','{}'),('active','{}');
+            INSERT INTO memory_dream_work VALUES
+                ('linked','{}','{"actions":[{"id":"conflict","kind":"conflict","status":"pending","originals":[{"id":"a"},{"id":"b"}]}]}','now'),
+                ('active','{}','{}','now'), ('orphan','{}','{}','now');
+            INSERT INTO memory_dream_work_inputs VALUES
+                ('linked','{"inventory":[{"view":{"id":"a"},"signature":"v1"},{"view":{"id":"b"},"signature":"v2"},{"view":{"id":"extra"},"signature":"v3"}]}'),
+                ('active','{"inventory":[],"tasks":[[1]]}'), ('orphan','{}');
+        "#).unwrap();
+        let conn = initialize_database(conn).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM memory_review_conflict_sources WHERE run_id='linked'"), 2);
+        assert_eq!(count("SELECT conflicts_count FROM memory_dream_runs WHERE id='old'"), 1);
+        assert_eq!(count("SELECT pending_review_count FROM memory_dream_runs WHERE id='old'"), 1);
+        assert_eq!(count("SELECT count(*) FROM memory_dream_work WHERE id='orphan'"), 0);
+        assert_eq!(count("SELECT json_array_length(payload,'$.inventory') FROM memory_dream_work_inputs WHERE run_id='linked'"), 2);
+        assert_eq!(count("SELECT json_array_length(payload,'$.tasks') FROM memory_dream_work_inputs WHERE run_id='active'"), 1);
+        assert_eq!(count("SELECT count(*) FROM memory_dream_jobs"), 1);
+        conn.execute("DELETE FROM memory_dream_runs WHERE id='old'", []).unwrap();
+        assert_eq!(count("SELECT count(*) FROM memory_review_conflict_sources WHERE run_id='linked'"), 0);
+        assert_eq!(count("SELECT count(*) FROM memory_dream_work_inputs WHERE run_id='linked'"), 0);
+    }
+
     fn remove_refinement_schema_for_version_two(conn: &Connection) {
         conn.execute_batch(
             "DROP TABLE memory_refinement_inputs;
@@ -512,6 +574,135 @@ mod tests {
     }
 
     #[test]
+    fn dream_v17_upgrade_removes_old_source_excerpts_without_erasing_undo() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        conn.execute_batch(r#"
+            PRAGMA user_version=17;
+            INSERT INTO memory_dream_work(id,payload,view_json,updated_at) VALUES('legacy',
+              '{"view":{"actions":[{"originals":[{"id":"a","source_excerpt":"removed transcript"}]}]},"changes":[{"action_id":"kept"}]}',
+              '{"actions":[{"originals":[{"id":"a","source_excerpt":"removed transcript"}]}]}','now');
+        "#).unwrap();
+        let conn = initialize_database(conn).unwrap();
+        let (payload, view): (String, String) = conn.query_row("SELECT payload,view_json FROM memory_dream_work WHERE id='legacy'", [],
+            |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert!(!payload.contains("removed transcript") && !view.contains("removed transcript"));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&payload).unwrap()["changes"][0]["action_id"], "kept");
+    }
+
+    #[test]
+    fn version_sixteen_upgrade_keeps_budget_and_initializes_dream_decisions() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        conn.execute_batch("DROP TABLE memory_dream_rejections; DROP TABLE memory_dream_replacements; DROP TABLE memory_dream_effects;
+            INSERT INTO memory_dream_attempts(day,input_tokens,output_tokens) VALUES('2026-12-14',100,200);
+            PRAGMA user_version=16;").unwrap();
+        let conn = initialize_database(conn).unwrap();
+        assert_eq!(conn.query_row("SELECT input_tokens FROM memory_dream_attempts", [], |r| r.get::<_,i64>(0)).unwrap(), 100);
+        assert_eq!(conn.query_row("SELECT count(*) FROM memory_dream_rejections, memory_dream_replacements, memory_dream_effects", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT count(only_local) FROM memory_dream_outstanding", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_,i64>(0)).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn dream_v19_repairs_incomplete_v17_and_v18_without_resetting_work() {
+        use crate::telemetry_store::{dream_budget::Admission, TelemetryStore};
+        for old_version in [17_i64, 18] {
+            let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+            // Reproduce the old physical shape, not just a changed user_version.
+            conn.execute_batch(
+                "DROP TABLE memory_dream_effects;
+                 DROP TABLE memory_dream_rejections;
+                 CREATE TABLE memory_dream_rejections (
+                     fingerprint TEXT PRIMARY KEY, source_ids TEXT NOT NULL, rejected_at TEXT NOT NULL
+                 );
+                 INSERT INTO memory_dream_rejections VALUES ('old-hash','[]','then');
+                 ALTER TABLE memory_dream_outstanding DROP COLUMN only_local;
+                 ALTER TABLE memory_dream_outstanding DROP COLUMN shallow;
+                 ALTER TABLE memory_dream_scans DROP COLUMN shortlist_json;
+                 ALTER TABLE memory_dream_jobs DROP COLUMN manual_slice;
+                 DROP TABLE memory_dream_timelines;
+                 INSERT INTO memory_dream_runs(id,started_at,mode,status,llm_calls,summary_json) VALUES
+                     ('past','then','safe_auto','completed',3,'{}'),
+                     ('waiting','now','safe_auto','paused_user',0,'{}');
+                 INSERT INTO memory_dream_jobs(dream_id,pause_requested) VALUES('waiting',1);
+                 INSERT INTO memory_dream_scans(dream_id,ceiling,after_seq,as_of,rule_version)
+                     VALUES('waiting',100,42,10,'old');
+                 INSERT INTO memory_dream_outstanding(dream_id,memory_id,remaining) VALUES('waiting','a',2);
+                 INSERT INTO memory_dream_attempts(day,input_tokens,output_tokens) VALUES('2026-01-01',12,34);"
+            ).unwrap();
+            conn.pragma_update(None, "user_version", old_version).unwrap();
+            let conn = initialize_database(conn).unwrap();
+            assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_,i64>(0)).unwrap(), SCHEMA_VERSION);
+            let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_,i64>(0)).unwrap();
+            assert_eq!(count("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name='idx_dream_rejection_run'"), 1);
+            assert_eq!(count("SELECT count(*) FROM memory_dream_rejections WHERE fingerprint='old-hash' AND run_id='' AND action_id=''"), 1);
+            assert_eq!(count("SELECT remaining FROM memory_dream_outstanding WHERE only_local=1 AND shallow=1"), 2);
+            assert_eq!(count("SELECT after_seq FROM memory_dream_scans WHERE dream_id='waiting' AND shortlist_json IS NULL"), 42);
+            assert_eq!(count("SELECT manual_slice FROM memory_dream_jobs WHERE dream_id='waiting'"), 0);
+            assert_eq!(count("SELECT count(*) FROM memory_dream_timelines"), 0);
+            assert_eq!(count("SELECT input_tokens+output_tokens FROM memory_dream_attempts"), 46);
+            let store = TelemetryStore::from_connection(conn);
+            assert!(store.dream_pause_requested().unwrap());
+            assert_eq!(store.dream_job_pending().unwrap().unwrap().status, "paused_user");
+            assert!(store.dream_decision_ids("past").unwrap().0.is_empty());
+            let old = store.dream_health(Some("past")).unwrap().run.unwrap();
+            assert_eq!((old.calls, old.tokens, old.cost_micros), (3, None, None));
+            let mut resumed = store.dream_job_pending().unwrap().unwrap();
+            store.dream_admit_slice(&resumed.id, true).unwrap();
+            resumed.status = "running".into();
+            store.dream_run_save(&resumed).unwrap();
+            let attempt = store.reserve_dream_attempt(&resumed.id, "fixture", "fixture", 20, 30, &[]).unwrap();
+            let Admission::Granted(held) = attempt else { panic!("unexpected daily cap") };
+            let report = store.dream_health(Some(&resumed.id)).unwrap().run.unwrap();
+            assert_eq!((report.calls, report.tokens), (1, Some(50)));
+            held.release().unwrap();
+        }
+    }
+
+    #[test]
+    fn current_schema_repairs_missing_dream_effects_without_replaying_history() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO memory_dream_runs(id,started_at,mode,status,llm_calls,summary_json)
+                 VALUES('old','then','safe_auto','completed',4,'{}');
+             INSERT INTO memory_dream_attempts(day,input_tokens,output_tokens) VALUES('2026-12-15',7,8);
+             INSERT INTO usage_records(record_id,source,session_id,occurred_at,record_kind,origin)
+                 VALUES('unchanged','test','session','2026-11-06T01:00:00+00:00','response','test');
+             DROP TABLE memory_dream_effects;"
+        ).unwrap();
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        let conn = initialize_database(conn).unwrap();
+        // Check the startup path before invoking the separate live repair path.
+        assert_eq!(conn.query_row("SELECT count(*) FROM memory_dream_effects", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT input_tokens+output_tokens FROM memory_dream_attempts", [], |r| r.get::<_, i64>(0)).unwrap(), 15);
+        assert_eq!(conn.query_row("SELECT occurred_at FROM usage_records WHERE record_id='unchanged'", [], |r| r.get::<_, String>(0)).unwrap(), "2026-11-06T01:00:00+00:00");
+        let store = crate::telemetry_store::TelemetryStore::from_connection(conn);
+        let old = store.dream_health(Some("old")).unwrap().run.unwrap();
+        assert_eq!((old.calls, old.tokens, old.cost_micros), (4, None, None));
+    }
+
+    #[test]
+    fn dream_v19_keeps_existing_effects_and_decision_links_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("telemetry.sqlite3");
+        let conn = initialize_database(Connection::open(&path).unwrap()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO memory_dream_runs(id,started_at,mode,status,llm_calls,summary_json)
+                 VALUES('kept','then','safe_auto','completed',1,'{}');
+             INSERT INTO memory_dream_effects(dream_id,calls,tokens,cost_micros) VALUES('kept',1,123,456);
+             INSERT INTO memory_dream_rejections(fingerprint,source_ids,rejected_at,run_id,action_id)
+                 VALUES('hash','[]','then','kept','decision');
+             PRAGMA user_version=18;"
+        ).unwrap();
+        drop(initialize_database(conn).unwrap());
+        let reopened = Connection::open(&path).unwrap();
+        assert_eq!(reopened.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        let store = crate::telemetry_store::TelemetryStore::from_connection(initialize_database(reopened).unwrap());
+        let report = store.dream_health(Some("kept")).unwrap().run.unwrap();
+        assert_eq!((report.tokens, report.cost_micros), (Some(123), Some(456)));
+        assert_eq!(store.dream_decision_ids("kept").unwrap().0, vec!["decision".to_string()]);
+    }
+
+    #[test]
     fn rejects_read_only_connections_without_changing_existing_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("telemetry.sqlite3");
@@ -535,14 +726,15 @@ mod tests {
 }
 
 /// Increment whenever a durable table, column, trigger or data migration changes.
-pub(super) const SCHEMA_VERSION: i64 = 11;
+pub(super) const SCHEMA_VERSION: i64 = 19;
 
 pub(crate) const fn supported_schema_version() -> i64 {
     SCHEMA_VERSION
 }
 
-/// Shared by production and isolated tests. Normal opens configure a connection
-/// and read one version number; historical repairs run only during migration.
+/// Shared by production and isolated tests. A version stamp alone cannot
+/// prove the Dreaming effects table exists. Never replay data migrations
+/// solely to repair missing additive schema.
 pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, String> {
     let _phase = crate::startup::phase("database.schema_check");
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=8000; PRAGMA foreign_keys=ON;")
@@ -552,7 +744,7 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
     if current > SCHEMA_VERSION {
         return Err(format!("数据库结构版本 {current} 高于当前应用支持的 {SCHEMA_VERSION}，请更新应用"));
     }
-    if current == SCHEMA_VERSION { return Ok(conn); }
+    if current == SCHEMA_VERSION && super::dream_health::effects_present(&conn)? { return Ok(conn); }
 
     let _migration = crate::startup::phase("database.schema_migration");
     // Serialize upgrading processes, then recheck after acquiring the writer.
@@ -603,6 +795,35 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
         }
         if current < 11 {
             super::history_archive::initialize(&conn)?;
+        }
+        if current < 12 {
+            super::dreaming::initialize(&conn)?;
+        }
+        if current < 13 {
+            super::dreaming::migrate_independent_jobs(&conn)?;
+        }
+        if current < 14 {
+            super::refinement::initialize_conflict_index(&conn)?;
+            super::dreaming::migrate_review_storage(&conn)?;
+        }
+        if current < 15 {
+            super::dream_queue::initialize(&conn)?;
+        }
+        if current < 16 {
+            super::dream_budget::initialize(&conn)?;
+        }
+        // Some early builds already stamped v17/v18 before the final Dreaming
+        // schema shipped. Reconcile additive DDL even for those versions; do
+        // not replay the data migrations or reconstruct unrecorded usage.
+        if current < 19 || !super::dream_health::effects_present(&conn)? {
+            super::dream_feedback::initialize(&conn)?;
+            super::dream_health::ensure_effects(&conn)?;
+            add_column_if_missing_in(&conn, "memory_dream_outstanding", "only_local", "INTEGER NOT NULL DEFAULT 1")?;
+            super::dream_queue::upgrade_v18(&conn)?;
+            super::dream_control::ensure_schema(&conn)?;
+        }
+        if current < 18 {
+            super::dream_control::remove_stored_excerpts(&conn)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|error| error.to_string())?;
         conn.execute_batch("COMMIT").map_err(|error| error.to_string())

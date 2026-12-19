@@ -1138,35 +1138,43 @@ pub async fn memory_long_term_profile_draft(
 }
 
 #[tauri::command]
-pub fn memory_long_term_profile_publish(
+pub async fn memory_long_term_profile_publish(
     telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
     document_id: String,
     content: Option<String>,
 ) -> Result<crate::telemetry_store::MemoryLayerDocument, String> {
-    let document = telemetry.publish_memory_layer_document(&document_id, content.as_deref())?;
-    if document.layer != "l3" {
-        return Err("只能发布 L3 Profile 草案".into());
-    }
-    Ok(document)
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let document = store.publish_memory_layer_document(&document_id, content.as_deref())?;
+        if document.layer != "l3" {
+            return Err("只能发布 L3 Profile 草案".into());
+        }
+        Ok(document)
+    }).await.map_err(|error| error.to_string())?
 }
 
 /// 手动编辑已发布的 L2 工作记忆正文：L2 生成即发布、没有发布闸门，
 /// 保存即覆盖当前发布版，下一次注入与 L3 草案立刻生效。
 #[tauri::command]
-pub fn memory_layer_document_update(
+pub async fn memory_layer_document_update(
     telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
     document_id: String,
     content: String,
 ) -> Result<crate::telemetry_store::MemoryLayerDocument, String> {
-    telemetry.update_published_memory_layer_content(&document_id, &content)
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.update_published_memory_layer_content(&document_id, &content)
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn memory_long_term_profile_delete_draft(
+pub async fn memory_long_term_profile_delete_draft(
     telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
     document_id: String,
 ) -> Result<(), String> {
-    telemetry.delete_l3_draft(&document_id)
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.delete_l3_draft(&document_id))
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1489,10 +1497,12 @@ pub async fn memory_ingest_organize_session(
 /// Explicit, user-initiated L1 rebuild.  This never deletes L0 transcripts;
 /// it only clears derived layers and requeues completed conversations.
 #[tauri::command]
-pub fn local_memory_reset_for_reextraction(
+pub async fn local_memory_reset_for_reextraction(
     telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<crate::telemetry_store::L1ResetResult, String> {
-    telemetry.reset_l1_for_reextraction()
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.reset_l1_for_reextraction())
+        .await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1597,27 +1607,33 @@ pub fn start_idle_flusher(store: IngestStore) {
 }
 
 #[tauri::command]
-pub fn memory_auto_refresh_get(
+pub async fn memory_auto_refresh_get(
     telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
 ) -> Result<AutoRefreshConfig, String> {
-    Ok(parse_auto_refresh_config(
-        telemetry.app_setting_get::<Value>(AUTO_REFRESH_SETTING_KEY),
-    ))
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(parse_auto_refresh_config(
+            store.app_setting_get_readonly::<Value>(AUTO_REFRESH_SETTING_KEY),
+        ))
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn memory_auto_refresh_set(
+pub async fn memory_auto_refresh_set(
     telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
     enabled: bool,
     l2_days: u32,
     l3_days: u32,
 ) -> Result<AutoRefreshConfig, String> {
-    // 越界值收敛后回传，设置页据此显示生效值。
-    let config = AutoRefreshConfig {
-        enabled,
-        l2_days: l2_days.clamp(1, 90),
-        l3_days: l3_days.clamp(1, 365),
-    };
-    telemetry.app_setting_set(AUTO_REFRESH_SETTING_KEY, &config)?;
-    Ok(config)
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 越界值收敛后回传，设置页据此显示生效值。
+        let config = AutoRefreshConfig {
+            enabled,
+            l2_days: l2_days.clamp(1, 90),
+            l3_days: l3_days.clamp(1, 365),
+        };
+        store.app_setting_set(AUTO_REFRESH_SETTING_KEY, &config)?;
+        Ok(config)
+    }).await.map_err(|error| error.to_string())?
 }
