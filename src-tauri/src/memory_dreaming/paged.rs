@@ -293,6 +293,7 @@ async fn review_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn fixture(count: usize) -> (TelemetryStore, DreamRunRecord) {
         let store = TelemetryStore::in_memory();
