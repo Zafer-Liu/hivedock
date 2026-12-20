@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { useTranslation } from 'react-i18next'
 import { RefreshCw, Download, CheckCircle, XCircle, ArrowUpCircle } from 'lucide-react'
@@ -17,10 +17,20 @@ interface VersionInfo {
 type CheckState = 'idle' | 'checking' | 'done' | 'error'
 
 const LAST_CHECK_KEY = 'updater_last_check'
-const CHECK_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
+const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000 // 24 hours (daily)
+const SILENT_RETRY_COOLDOWN_MS = 10 * 60 * 1000 // 10 minutes after a failed silent attempt
+
+function msUntilNextCheck(): number {
+  const raw = localStorage.getItem(LAST_CHECK_KEY)
+  const last = raw ? Number(raw) : NaN
+  if (!Number.isFinite(last) || last <= 0) return 0
+  const elapsed = Date.now() - last
+  if (elapsed < 0) return CHECK_INTERVAL_MS
+  return elapsed >= CHECK_INTERVAL_MS ? 0 : CHECK_INTERVAL_MS - elapsed
+}
 
 interface UpdateCheckerProps {
-  /** When true, runs a silent background check on mount (skipped if checked within 7 days). */
+  /** When true, runs a silent background check on mount and every 24 hours (skipped if checked within 24 hours). */
   autoCheck?: boolean
   /** Show as a compact inline badge instead of a full card. */
   compact?: boolean
@@ -36,6 +46,8 @@ export function UpdateChecker({ autoCheck = false, compact = false, sidebar = fa
   const [openError, setOpenError] = useState('')
   const [expanded, setExpanded] = useState(false)
   const [appVersion, setAppVersion] = useState('')
+  const checkingRef = useRef(false)
+  const lastSilentAttemptRef = useRef(0)
 
   // Show the real compiled-in version before any network check completes.
   useEffect(() => {
@@ -43,6 +55,11 @@ export function UpdateChecker({ autoCheck = false, compact = false, sidebar = fa
   }, [])
 
   const check = useCallback(async (silent = false) => {
+    if (checkingRef.current) return
+    checkingRef.current = true
+    if (silent) {
+      lastSilentAttemptRef.current = Date.now()
+    }
     setState('checking')
     setError('')
     try {
@@ -55,14 +72,58 @@ export function UpdateChecker({ autoCheck = false, compact = false, sidebar = fa
       setError(msg)
       // swallow errors in silent/auto-check mode so the UI stays clean
       setState(silent ? 'idle' : 'error')
+    } finally {
+      checkingRef.current = false
     }
   }, [])
 
   useEffect(() => {
     if (!autoCheck) return
-    const last = localStorage.getItem(LAST_CHECK_KEY)
-    if (last && Date.now() - Number(last) < CHECK_INTERVAL_MS) return
-    check(true)
+    let timerId: number | undefined
+    let disposed = false
+
+    const scheduleNext = (delayMs: number) => {
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId)
+      }
+      timerId = window.setTimeout(runIfDue, delayMs)
+    }
+
+    const runIfDue = () => {
+      if (disposed) return
+      const remaining = msUntilNextCheck()
+      if (remaining > 0) {
+        scheduleNext(remaining)
+        return
+      }
+      const cooldownRemaining =
+        SILENT_RETRY_COOLDOWN_MS - (Date.now() - lastSilentAttemptRef.current)
+      if (lastSilentAttemptRef.current > 0 && cooldownRemaining > 0) {
+        scheduleNext(cooldownRemaining)
+        return
+      }
+      void check(true).finally(() => {
+        if (!disposed) {
+          scheduleNext(Math.max(SILENT_RETRY_COOLDOWN_MS, msUntilNextCheck()))
+        }
+      })
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && msUntilNextCheck() === 0) {
+        runIfDue()
+      }
+    }
+
+    runIfDue()
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      disposed = true
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId)
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
   }, [autoCheck, check])
 
   // Native activation can request a manual handoff to preserve existing browser windows.
