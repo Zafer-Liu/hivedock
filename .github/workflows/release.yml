@@ -54,7 +54,7 @@ jobs:
           echo "should_release=true" >> "$GITHUB_OUTPUT"
           echo "next_tag=${{ inputs.tag_name }}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.manual.outputs.mode != 'manual'
         with:
           fetch-depth: 0
@@ -62,7 +62,7 @@ jobs:
 
       - name: Setup Node
         if: steps.manual.outputs.mode != 'manual'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -120,13 +120,13 @@ jobs:
       release_tag: ${{ steps.run.outputs.release_tag }}
       release_version: ${{ steps.run.outputs.release_version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -207,7 +207,7 @@ jobs:
       release_id: ${{ steps.draft.outputs.release_id }}
       release_tag: ${{ inputs.tag_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
 
@@ -319,12 +319,12 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.semantic-release.outputs.release_tag || github.sha }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -382,7 +382,7 @@ jobs:
       # Preserve completed installers even if uploading to the draft fails.
       - name: Save installer artifacts
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: installers-${{ needs.semantic-release.outputs.release_tag || needs.prepare-manual.outputs.release_tag }}-${{ matrix.target }}
           path: |
