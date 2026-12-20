@@ -54,6 +54,12 @@ jobs:
       - name: MCP sidecar build regression tests
         run: node --test ../tools/test-build-mcp-launcher.mjs
 
+      - name: i18n parity regression tests
+        run: node --test ../tools/test-i18n-parity.mjs
+
+      - name: Frontend logic regression tests
+        run: node --test ../tools/test-frontend-logic.mjs
+
   rust:
     name: Rust tests
     runs-on: ubuntu-22.04

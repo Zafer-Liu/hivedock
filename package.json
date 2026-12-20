@@ -15,8 +15,10 @@
     "test:mcp": "node --test tools/test-mcp-configuration.mjs",
     "test:dev": "node --test tools/test-prepare-dev.mjs tools/test-build-mcp-launcher.mjs",
     "test:installer": "node --test tools/test-installer-config.mjs",
+    "test:i18n": "node --test tools/test-i18n-parity.mjs",
+    "test:frontend": "node --test tools/test-frontend-logic.mjs",
     "installer:assets": "node tools/generate-installer-assets.mjs",
-    "test": "npm run test:dev && npm run test:mcp && npm run test:installer && npm run frontend:check && npm run rust:test",
+    "test": "npm run test:dev && npm run test:mcp && npm run test:installer && npm run test:i18n && npm run test:frontend && npm run frontend:check && npm run rust:test",
     "ci": "npm test"
   },
   "devDependencies": {
