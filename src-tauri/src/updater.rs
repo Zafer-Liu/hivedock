@@ -12,29 +12,112 @@ pub struct VersionInfo {
     pub latest: String,
     pub has_update: bool,
     pub release_url: String,
-    /// Direct download URL of the Windows installer asset (falls back to the release page).
+    /// Direct download URL of the matching platform installer asset (falls back to the release page).
     pub download_url: String,
     pub release_notes: String,
     pub published_at: String,
 }
 
-/// Pick the best Windows installer asset from a GitHub release.
-/// Preference: NSIS setup.exe > x64 exe > .msi > any exe.
-fn pick_windows_installer(assets: &[serde_json::Value]) -> Option<String> {
+/// Pick the best installer asset for the given OS and architecture.
+fn pick_installer_for(assets: &[serde_json::Value], os: &str, arch: &str) -> Option<String> {
+    let is_arm64 = |name: &str| name.contains("aarch64") || name.contains("arm64");
+    let is_x64 = |name: &str| {
+        name.contains("x86_64")
+            || name.contains("amd64")
+            || name.contains("x64")
+            || name.contains("intel")
+    };
+    let is_universal = |name: &str| name.contains("universal");
+
     let score = |name: &str| -> Option<u8> {
         let lower = name.to_lowercase();
-        let is_installer = lower.ends_with(".exe") || lower.ends_with(".msi");
-        if !is_installer {
-            return None; // skip .blockmap / .zip / signatures
+        if [".sig", ".blockmap", ".sha256", ".txt", ".json", ".zip", ".tar.gz"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+        {
+            return None;
         }
-        let mut s = 1u8;
-        if lower.contains("setup") {
-            s += 4; // NSIS "-setup.exe"
+        match os {
+            "windows" => {
+                let is_exe = lower.ends_with(".exe");
+                let is_msi = lower.ends_with(".msi");
+                if !is_exe && !is_msi {
+                    return None;
+                }
+                if (arch == "x86_64" && is_arm64(&lower) && !is_x64(&lower))
+                    || (arch == "aarch64" && is_x64(&lower) && !is_arm64(&lower))
+                {
+                    return None;
+                }
+                let mut s = 1u8;
+                if lower.contains("setup") {
+                    s += 4; // NSIS "-setup.exe"
+                }
+                if (arch == "x86_64" && is_x64(&lower))
+                    || (arch == "aarch64" && is_arm64(&lower))
+                {
+                    s += 2;
+                }
+                if is_exe {
+                    s += 1;
+                }
+                Some(s)
+            }
+            "macos" => {
+                if !lower.ends_with(".dmg") {
+                    return None;
+                }
+                match arch {
+                    "aarch64" => {
+                        if is_x64(&lower) && !is_arm64(&lower) {
+                            return None;
+                        }
+                        if is_arm64(&lower) {
+                            Some(6)
+                        } else if is_universal(&lower) {
+                            Some(3)
+                        } else {
+                            Some(1)
+                        }
+                    }
+                    "x86_64" => {
+                        if is_arm64(&lower) && !is_x64(&lower) {
+                            return None;
+                        }
+                        if is_x64(&lower) {
+                            Some(6)
+                        } else if is_universal(&lower) {
+                            Some(3)
+                        } else {
+                            Some(1)
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            "linux" => {
+                let base = if lower.ends_with(".appimage") {
+                    4u8
+                } else if lower.ends_with(".deb") {
+                    2u8
+                } else {
+                    return None;
+                };
+                if (arch == "x86_64" && is_arm64(&lower) && !is_x64(&lower))
+                    || (arch == "aarch64" && is_x64(&lower) && !is_arm64(&lower))
+                {
+                    return None;
+                }
+                let mut s = base;
+                if (arch == "x86_64" && is_x64(&lower))
+                    || (arch == "aarch64" && is_arm64(&lower))
+                {
+                    s += 2;
+                }
+                Some(s)
+            }
+            _ => None,
         }
-        if lower.contains("x64") || lower.contains("x86_64") {
-            s += 2;
-        }
-        Some(s)
     };
     assets
         .iter()
@@ -45,6 +128,11 @@ fn pick_windows_installer(assets: &[serde_json::Value]) -> Option<String> {
         })
         .max_by_key(|(s, _)| *s)
         .map(|(_, url)| url.to_string())
+}
+
+/// Pick the best installer asset for the current runtime OS and architecture.
+fn pick_platform_installer(assets: &[serde_json::Value]) -> Option<String> {
+    pick_installer_for(assets, std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// Compare two semver strings, returns true if `a` is strictly newer than `b`.
@@ -67,7 +155,7 @@ pub async fn check_for_update() -> Result<VersionInfo, String> {
     );
 
     let client = crate::network_proxy::builder()
-        .user_agent("agent-manager-desktop")
+        .user_agent(format!("HiveDock/{}", CURRENT_VERSION))
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
@@ -105,7 +193,7 @@ pub async fn check_for_update() -> Result<VersionInfo, String> {
     // Prefer a direct installer asset so the browser starts downloading immediately.
     let download_url = json["assets"]
         .as_array()
-        .and_then(|assets| pick_windows_installer(assets))
+        .and_then(|assets| pick_platform_installer(assets))
         .unwrap_or_else(|| release_url.clone());
 
     Ok(VersionInfo {
@@ -202,7 +290,81 @@ pub async fn open_external_url(
 
 #[cfg(test)]
 mod tests {
-    use super::external_web_url;
+    use super::{external_web_url, is_newer, pick_installer_for};
+    use serde_json::json;
+
+    fn sample_v220_assets() -> Vec<serde_json::Value> {
+        vec![
+            json!({
+                "name": "HiveDock_2.2.0_aarch64.dmg",
+                "browser_download_url": "https://example.com/HiveDock_2.2.0_aarch64.dmg"
+            }),
+            json!({
+                "name": "HiveDock_2.2.0_amd64.AppImage",
+                "browser_download_url": "https://example.com/HiveDock_2.2.0_amd64.AppImage"
+            }),
+            json!({
+                "name": "HiveDock_2.2.0_amd64.deb",
+                "browser_download_url": "https://example.com/HiveDock_2.2.0_amd64.deb"
+            }),
+            json!({
+                "name": "HiveDock_2.2.0_x64-setup.exe",
+                "browser_download_url": "https://example.com/HiveDock_2.2.0_x64-setup.exe"
+            }),
+            json!({
+                "name": "HiveDock_2.2.0_x64.dmg",
+                "browser_download_url": "https://example.com/HiveDock_2.2.0_x64.dmg"
+            }),
+        ]
+    }
+
+    #[test]
+    fn picks_matching_installer_from_v220_assets() {
+        let assets = sample_v220_assets();
+        assert_eq!(
+            pick_installer_for(&assets, "windows", "x86_64").as_deref(),
+            Some("https://example.com/HiveDock_2.2.0_x64-setup.exe")
+        );
+        assert_eq!(
+            pick_installer_for(&assets, "macos", "aarch64").as_deref(),
+            Some("https://example.com/HiveDock_2.2.0_aarch64.dmg")
+        );
+        assert_eq!(
+            pick_installer_for(&assets, "macos", "x86_64").as_deref(),
+            Some("https://example.com/HiveDock_2.2.0_x64.dmg")
+        );
+        assert_eq!(
+            pick_installer_for(&assets, "linux", "x86_64").as_deref(),
+            Some("https://example.com/HiveDock_2.2.0_amd64.AppImage")
+        );
+        assert_eq!(pick_installer_for(&assets, "linux", "aarch64"), None);
+    }
+
+    #[test]
+    fn falls_back_to_deb_when_appimage_is_absent() {
+        let assets = vec![
+            json!({
+                "name": "HiveDock_2.2.0_amd64.deb",
+                "browser_download_url": "https://example.com/HiveDock_2.2.0_amd64.deb"
+            }),
+            json!({
+                "name": "HiveDock_2.2.0_amd64.AppImage.sig",
+                "browser_download_url": "https://example.com/HiveDock_2.2.0_amd64.AppImage.sig"
+            }),
+        ];
+        assert_eq!(
+            pick_installer_for(&assets, "linux", "x86_64").as_deref(),
+            Some("https://example.com/HiveDock_2.2.0_amd64.deb")
+        );
+    }
+
+    #[test]
+    fn compares_semver_strings() {
+        assert!(is_newer("2.2.0", "2.1.3"));
+        assert!(is_newer("v2.2.1", "2.2.0"));
+        assert!(!is_newer("2.2.0", "2.2.0"));
+        assert!(!is_newer("2.1.9", "2.2.0"));
+    }
 
     #[test]
     fn browser_activation_accepts_web_links_only() {
