@@ -41,8 +41,8 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 
 **HiveDock** is a local-first **Tauri 2 + React 19 + Rust** desktop dock built for developers running multiple AI coding agents side by side:
 
-- **🧬 Shared Memory (L0 → L3) & Live Hive Topology**: capture conversations across 11+ agents, distill retrievable facts, working memory, and a human-gated long-term Profile, visualize live capture & injection events with an event-driven bee hive topology and Memory Hive graph, and inject context back into every connected client via hooks and the built-in `hivedock-memory` MCP server.
-- **📚 Shared Skill Library**: scan, diff, publish, and equip `SKILL.md` skills across agents with content-hash drift detection, one-click rollback, and a curated marketplace.
+- **🧬 Shared Memory (L0 → L3), Dreaming & Live Hive Topology**: capture conversations across 11+ agents, distill retrievable facts, working memory, and a human-gated long-term Profile, consolidate memories in the background with opt-in **Memory Dreaming** (per-day budgets, retry backoff, and full-automatic or review modes), visualize live capture & injection events with an event-driven bee hive topology and Memory Hive graph, and inject context back into every connected client via hooks and the built-in `hivedock-memory` MCP server.
+- **📚 Shared Skill Library & Hive Plaza**: scan, diff, publish, and equip `SKILL.md` skills across agents with content-hash drift detection, one-click rollback, a curated marketplace, and **Hive Plaza** for discovering, acquiring, and publishing community & official Skill cards with topic-based installation and client-scoped sync.
 - **🔌 Unified MCP Center**: define MCP servers once, fan out native configs to 10+ clients, discover tools, and observe calls and errors locally without prompts ever leaving your machine.
 - **🧰 Developer Utilities**: real token usage analytics, port killer, live network & proxy speed tester, visual Windows environment variable editor, backups, and AES-256-GCM encrypted cloud memory sync. Chinese/English with HiveDock (`hive-light` / `hive-dark`) and Fluent (`light` / `dark`) themes.
 - **📖 Standalone Website & Help Docs**: interactive architecture demos and all 15 bilingual Memory & MCP help guides live at **[easysi.si](https://easysi.si)** ([/docs](https://easysi.si/docs)).
@@ -230,6 +230,7 @@ Every agent's `SKILL.md` files scan into one shared library, keyed by content ha
 
 - **Skill library**: scans each Agent's `SKILL.md` files into a shared library; content-hash previews of adds / updates / conflicts before you confirm a sync; "publish + equip" in one step, with bulk operations, per-Agent version drift detection, one-click rollback of the latest publish, and "adopt local" to take an Agent's local edit as the new shared version
 - **Marketplace**: browse and install curated skills from the official **OpenAI** and **Anthropic** skill repositories — downloads are size-bounded, every relative path validated, and downloaded scripts are never executed
+- **Hive Plaza**: sign in to browse the **Discover**, **Acquired**, and **Publish** tabs for community and official Skill cards — interact with likes and comments, assign at least one topic on install, preserve bundled skill scripts, and sync installed cards only to their assigned clients
 
 ---
 
@@ -426,6 +427,12 @@ Standard endpoint: `POST http://127.0.0.1:<hook-port>/telemetry/events/{codex|wo
 ## 🗺️ What's New
 
 > **Current version `v2.2.0`** — see the full release history in **[CHANGELOG.md](./CHANGELOG.md)** and **[Releases](https://github.com/Zafer-Liu/hivedock/releases/latest)**
+
+**v2.1 – v2.2 Highlights**
+
+- ✅ **Background Memory Dreaming (`v2.2.0`)** — opt-in background L1 consolidator with per-day call/token/cost budgets, incremental page/group checkpointing, foreground-yielding scheduling, persistent pause/resume, automatic retry backoff (1/5/15/30 min), and a redesigned Dreaming UI
+- ✅ **Hive Plaza (`v2.1.0` – `v2.1.3`)** — discover, acquire, and publish community & official Skill cards after sign-in, with topic-required installation, preserved skill scripts, and sync scoped strictly to assigned clients
+- ✅ **Refinement, Automation & Website (`v2.0.1` – `v2.2.0`)** — improved memory refinement grouping, budgets, pause/resume UI, and transcript size limits; automated Semantic Release changelog & multi-platform publishing; and official homepage live at **[easysi.si](https://easysi.si)**
 
 **v2.0.0 Highlights**
 
