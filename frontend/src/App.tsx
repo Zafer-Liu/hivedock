@@ -312,7 +312,7 @@ export default function App() {
         </nav>
 
         <div className="app-sidebar-footer">
-          <div className="app-sidebar-footer-meta"><span>v2.2.0</span><a href="https://www.zaferliu.me" target="_blank" rel="noreferrer">@ZaferLiu</a>
+          <div className="app-sidebar-footer-meta"><span>v2.2.1</span><a href="https://www.zaferliu.me" target="_blank" rel="noreferrer">@ZaferLiu</a>
             <div className="app-sidebar-footer-controls"><LanguageSwitcher /><ThemeSwitcher /></div>
           </div>
           <div className="app-sidebar-footer-update"><UpdateChecker sidebar autoCheck /></div>

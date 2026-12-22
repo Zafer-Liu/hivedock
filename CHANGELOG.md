@@ -9,6 +9,14 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.2.1](https://github.com/Zafer-Liu/hivedock/compare/v2.2.0...v2.2.1) (2026-12-22)
+
+### Bug Fixes
+
+* **memory:** add capture hooks for ZCode, MiniMax Code, Kimi and Copilot and fix ingest stalls ([8cac7af](https://github.com/Zafer-Liu/hivedock/commit/8cac7afd69193ab420912c615fc6d76da2d70e63))
+* **updater:** check for updates daily including background tray sessions ([a70c76c](https://github.com/Zafer-Liu/hivedock/commit/a70c76c7fe4457b91e23f7f21eeded1bbbb4928d))
+* **updater:** match macOS and Linux installer assets by OS and architecture ([7cf1259](https://github.com/Zafer-Liu/hivedock/commit/7cf125996a3458eef347f6a714444bc7447c3253))
+
 ## [2.2.0](https://github.com/Zafer-Liu/hivedock/compare/v2.1.3...v2.2.0) (2026-12-19)
 
 ### Features
