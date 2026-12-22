@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { invoke } from '@tauri-apps/api/core'
-import type { HookStatus, IngestStatus, L1ResetResult, MemoryConversationDetail, MemoryDomainItem, MemoryImportance, MemoryImportanceSummary, MemoryImportResult, MemoryItem, MemoryLayerDocument, MemoryLayerRunResult, OrganizeConversationsResult, PendingMemorySession } from '../types/memory'
+import type { HookAgentType, HookStatus, IngestStatus, L1ResetResult, MemoryConversationDetail, MemoryDomainItem, MemoryImportance, MemoryImportanceSummary, MemoryImportResult, MemoryItem, MemoryLayerDocument, MemoryLayerRunResult, OrganizeConversationsResult, PendingMemorySession } from '../types/memory'
 import type { MemoryRetrievalDiagnostics, MemoryRetrievalResponse, MemoryRetrievalRouting } from '../types/memory'
 import type { EvidenceAccess } from '../types/memoryEvidence'
 import type { AgentSourceInfo } from '../types/agentSources'
@@ -123,6 +123,14 @@ interface MemoryStore {
   geminiHookStatus: HookStatus | null
   /** Antigravity Hook 安装状态（SessionStart / PreInvocation） */
   antigravityHookStatus: HookStatus | null
+  /** MiniMax Code Hook 安装状态（数据目录 hooks.json） */
+  minimaxHookStatus: HookStatus | null
+  /** Kimi Hook 安装状态（托管插件清单交付） */
+  kimiHookStatus: HookStatus | null
+  /** GitHub Copilot Hook 安装状态（个人 Hook 文件） */
+  copilotHookStatus: HookStatus | null
+  /** ZCode Hook 安装状态（cli/config.json 的 hooks） */
+  zcodeHookStatus: HookStatus | null
   /** 沉淀管道状态 */
   ingestStatus: IngestStatus | null
   memoryInjectionLogs: MemoryInjectionLog[]
@@ -149,8 +157,8 @@ interface MemoryStore {
   loading: boolean
   checkIngest: (options?: { hooks?: boolean }) => Promise<void>
   checkHookStatuses: () => Promise<void>
-  installHook: (agentType?: 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'dsh' | 'gemini' | 'antigravity') => Promise<void>
-  uninstallHook: (agentType?: 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'dsh' | 'gemini' | 'antigravity') => Promise<void>
+  installHook: (agentType?: HookAgentType) => Promise<void>
+  uninstallHook: (agentType?: HookAgentType) => Promise<void>
   setIngestEnabled: (on: boolean) => Promise<void>
   organizeConversations: () => Promise<OrganizeConversationsResult>
   cancelOrganize: () => Promise<boolean>
@@ -386,6 +394,10 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
   dshHookStatus: null,
   geminiHookStatus: null,
   antigravityHookStatus: null,
+  minimaxHookStatus: null,
+  kimiHookStatus: null,
+  copilotHookStatus: null,
+  zcodeHookStatus: null,
 
   ingestStatus: null,
 
@@ -435,7 +447,7 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
   async checkHookStatuses() {
     const revision = ++hookRequest
     try {
-      const [hook, qoderHook, codexHook, workbuddyHook, dshHook, geminiHook, antigravityHook] = await Promise.all([
+      const [hook, qoderHook, codexHook, workbuddyHook, dshHook, geminiHook, antigravityHook, minimaxHook, kimiHook, copilotHook, zcodeHook] = await Promise.all([
         invoke<HookStatus>('memory_hook_status', { agentType: 'claude' }),
         invoke<HookStatus>('memory_hook_status', { agentType: 'qoder' }),
         invoke<HookStatus>('memory_hook_status', { agentType: 'codex' }),
@@ -443,31 +455,43 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
         invoke<HookStatus>('memory_hook_status', { agentType: 'dsh' }),
         invoke<HookStatus>('memory_hook_status', { agentType: 'gemini' }),
         invoke<HookStatus>('memory_hook_status', { agentType: 'antigravity' }),
+        invoke<HookStatus>('memory_hook_status', { agentType: 'minimax' }),
+        invoke<HookStatus>('memory_hook_status', { agentType: 'kimi' }),
+        invoke<HookStatus>('memory_hook_status', { agentType: 'copilot' }),
+        invoke<HookStatus>('memory_hook_status', { agentType: 'zcode' }),
       ])
       if (revision !== hookRequest) return
       set((state) => (
         jsonEqual(state.hookStatus, hook) && jsonEqual(state.qoderHookStatus, qoderHook) && jsonEqual(state.codexHookStatus, codexHook) && jsonEqual(state.workbuddyHookStatus, workbuddyHook) && jsonEqual(state.dshHookStatus, dshHook) && jsonEqual(state.geminiHookStatus, geminiHook) && jsonEqual(state.antigravityHookStatus, antigravityHook)
+          && jsonEqual(state.minimaxHookStatus, minimaxHook) && jsonEqual(state.kimiHookStatus, kimiHook) && jsonEqual(state.copilotHookStatus, copilotHook) && jsonEqual(state.zcodeHookStatus, zcodeHook)
           ? state
-          : { hookStatus: hook, qoderHookStatus: qoderHook, codexHookStatus: codexHook, workbuddyHookStatus: workbuddyHook, dshHookStatus: dshHook, geminiHookStatus: geminiHook, antigravityHookStatus: antigravityHook }
+          : { hookStatus: hook, qoderHookStatus: qoderHook, codexHookStatus: codexHook, workbuddyHookStatus: workbuddyHook, dshHookStatus: dshHook, geminiHookStatus: geminiHook, antigravityHookStatus: antigravityHook, minimaxHookStatus: minimaxHook, kimiHookStatus: kimiHook, copilotHookStatus: copilotHook, zcodeHookStatus: zcodeHook }
       ))
     } catch {
       /* 浏览器预览下无 Tauri 后端，忽略 */
     }
   },
 
+  // Hook 安装/卸载只改 Agent 配置文件；按钮只等 Hook 状态（不读账本）。
+  // 采集管道状态要读账本，账本被长事务占用时可能很慢，放到后台刷新，
+  // 不让按钮一直转圈。
   async installHook(agentType = 'claude'): Promise<void> {
     await invoke<string[]>('memory_hook_install', { agentType })
-    await get().checkIngest()
+    await get().checkHookStatuses()
+    void get().checkIngest({ hooks: false })
   },
 
   async uninstallHook(agentType = 'claude') {
     await invoke('memory_hook_uninstall', { agentType })
-    await get().checkIngest()
+    await get().checkHookStatuses()
+    void get().checkIngest({ hooks: false })
   },
 
   async setIngestEnabled(on) {
     await invoke('memory_ingest_set_enabled', { enabled: on })
-    await get().checkIngest({ hooks: false })
+    // 开关本身已生效；先更新界面，完整状态在后台刷新。
+    set((state) => (state.ingestStatus ? { ingestStatus: { ...state.ingestStatus, enabled: on } } : state))
+    void get().checkIngest({ hooks: false })
   },
 
   async organizeConversations() {
@@ -509,7 +533,13 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
 
   async loadMemoryInjectionLogs() {
     try {
-      const logs = await invoke<MemoryInjectionLog[]>('memory_mcp_access_logs', { limit: 30 })
+      // Hook 注入与 MCP 调用各取各的窗口：每轮提问都会产生 Hook 记录，
+      // 共用一个窗口时 MCP 调用会被挤出列表。
+      const [hookLogs, mcpLogs] = await Promise.all([
+        invoke<MemoryInjectionLog[]>('memory_mcp_access_logs', { limit: 30, kind: 'hook' }),
+        invoke<MemoryInjectionLog[]>('memory_mcp_access_logs', { limit: 30, kind: 'mcp' }),
+      ])
+      const logs = [...hookLogs, ...mcpLogs].sort((left, right) => right.id - left.id)
       set((state) => (jsonEqual(state.memoryInjectionLogs, logs) ? state : { memoryInjectionLogs: logs }))
     } catch {
       /* 浏览器预览或旧版后端不可用时保留当前内容。 */

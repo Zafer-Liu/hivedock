@@ -593,6 +593,30 @@ enum UndoScope<'a> {
     DreamDecision(&'a str),
 }
 
+/// Ids referenced as `$.changes[*].after[*].view.id` by a stored refinement or
+/// Dreaming payload. Mirrors SQLite json_each: arrays yield their elements,
+/// objects their member values, and other shapes nothing. Malformed JSON is an
+/// error, as it was when json_each read the payload.
+fn refinement_after_ids(payload: &str) -> Result<Vec<String>, String> {
+    fn members(value: Option<&Value>) -> Vec<&Value> {
+        match value {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(Value::Object(map)) => map.values().collect(),
+            _ => Vec::new(),
+        }
+    }
+    let root: Value = serde_json::from_str(payload).map_err(|error| format!("精炼记录 JSON 已损坏：{error}"))?;
+    let mut ids = Vec::new();
+    for change in members(root.get("changes")) {
+        for after in members(change.get("after")) {
+            if let Some(id) = after.get("view").and_then(|view| view.get("id")).and_then(Value::as_str) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    Ok(ids)
+}
+
 impl TelemetryStore {
     fn refinement_inventory_index(&self, id: &str, dreaming: bool) -> Result<HashMap<String, MemoryState>, String> {
         let (work, inputs) = work_tables(dreaming);
@@ -993,20 +1017,43 @@ impl TelemetryStore {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
         super::l1_sync::prune_deleted_rows(&tx)?;
         let remote_deleted: HashSet<_> = remote_deleted_ids.iter().map(String::as_str).collect();
+        // Select runs that still reference a promotable local L1. This used to
+        // be one SQL EXISTS over nested json_each: SQLite drove it from
+        // local_memory_items and re-parsed every payload per item (an 11 MB
+        // Dreaming payload x 20k items ran for minutes while this transaction
+        // held the ledger's writer lock). Parse each payload once instead and
+        // check its referenced ids by primary key, with the same conditions.
         let payloads: Vec<String> = {
             let mut statement = tx.prepare(
-                "SELECT r.payload FROM (
-                    SELECT payload FROM memory_refinement_runs UNION ALL SELECT payload FROM memory_dream_work
-                 ) r WHERE EXISTS(
-                     SELECT 1 FROM json_each(r.payload, '$.changes') c
-                     JOIN json_each(c.value, '$.after') a
-                     JOIN local_memory_items m ON m.id = json_extract(a.value, '$.view.id')
-                     WHERE m.user_defined = 0 AND m.origin_device IS NULL
-                       AND m.id NOT LIKE 'local-l1:refined:%' AND m.id NOT LIKE 'local-l1:restored:%'
-                       AND NOT EXISTS(SELECT 1 FROM l1_deletion_tombstones t WHERE t.memory_id = m.id))",
+                "SELECT payload FROM memory_refinement_runs UNION ALL SELECT payload FROM memory_dream_work",
             ).map_err(|error| error.to_string())?;
-            let rows = statement.query_map([], |row| row.get(0)).map_err(|error| error.to_string())?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?
+            let rows = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
+            let all = rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+            let mut promotable = tx.prepare(
+                "SELECT EXISTS(SELECT 1 FROM local_memory_items m
+                   WHERE m.id = ?1 AND m.user_defined = 0 AND m.origin_device IS NULL
+                     AND NOT EXISTS(SELECT 1 FROM l1_deletion_tombstones t WHERE t.memory_id = m.id))",
+            ).map_err(|error| error.to_string())?;
+            let mut checked = HashMap::<String, bool>::new();
+            let mut selected = Vec::new();
+            for payload in all {
+                let mut keep = false;
+                for id in refinement_after_ids(&payload)? {
+                    let lowered = id.to_ascii_lowercase();
+                    if lowered.starts_with("local-l1:refined:") || lowered.starts_with("local-l1:restored:") { continue; }
+                    let eligible = if let Some(eligible) = checked.get(&id).copied() {
+                        eligible
+                    } else {
+                        let eligible: bool = promotable.query_row([&id], |row| row.get(0))
+                            .map_err(|error| error.to_string())?;
+                        checked.insert(id, eligible);
+                        eligible
+                    };
+                    if eligible { keep = true; break; }
+                }
+                if keep { selected.push(payload); }
+            }
+            selected
         };
         let now = chrono::Utc::now().to_rfc3339();
         let mut promoted = HashMap::<String, (String, MemoryState)>::new();

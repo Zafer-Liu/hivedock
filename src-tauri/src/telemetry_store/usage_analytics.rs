@@ -5,6 +5,11 @@ use super::types::TranscriptUsageRecord;
 
 const USAGE_BATCH_SESSIONS: usize = 16;
 const USAGE_BATCH_RECORDS: usize = 500;
+/// A transcript this large takes minutes to re-parse (several local Claude
+/// sessions exceed 900 MB). While its Agent is still appending, every rescan
+/// would parse it again from the start; wait until it has been quiet.
+const LARGE_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+const LARGE_TRANSCRIPT_QUIET: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 pub(super) struct TranscriptUsageUpdate {
     pub(super) source: String,
@@ -86,8 +91,12 @@ impl TelemetryStore {
             .map(|(source, session_id, path)| ((source, session_id), path))
             .collect::<HashMap<_, _>>();
         let mut seen = HashSet::new();
+        // Largest file per session, for deferring re-parses of growing giants.
+        let mut file_metadata = HashMap::<(String, String), (u64, std::time::SystemTime)>::new();
         for file in inventory.iter() {
             let key = (file.source.clone(), file.session_id.clone());
+            let metadata = file_metadata.entry(key.clone()).or_insert((file.size, file.modified));
+            if file.size > metadata.0 { *metadata = (file.size, file.modified); }
             if !seen.insert(key.clone()) { continue; }
             match candidates.get_mut(&key) {
                 Some(hinted_path) => {
@@ -120,6 +129,7 @@ impl TelemetryStore {
         let mut updates = Vec::with_capacity(USAGE_BATCH_SESSIONS);
         let mut detail_rows = 0usize;
         let mut unavailable_sessions = 0;
+        let mut deferred_sessions = 0;
         let pricing = OnceLock::new();
         let mut normalize_memo = HashMap::new();
         let mut flush = |batch: &mut Vec<TranscriptUsageUpdate>| -> Result<(), String> {
@@ -147,6 +157,16 @@ impl TelemetryStore {
             // and never wipe its per-response detail.
             if path.is_none() && self.has_durable_transcript_usage(&source, &session_id) {
                 unavailable_sessions += 1;
+                continue;
+            }
+            // A large transcript that is still being written keeps its last
+            // durable projection until it goes quiet; the next scan revisits
+            // it because its checkpoint has not advanced.
+            let still_growing = file_metadata.get(&(source.clone(), session_id.clone()))
+                .is_some_and(|(size, modified)| *size > LARGE_TRANSCRIPT_BYTES
+                    && modified.elapsed().is_ok_and(|age| age < LARGE_TRANSCRIPT_QUIET));
+            if still_growing && self.has_durable_transcript_usage(&source, &session_id) {
+                deferred_sessions += 1;
                 continue;
             }
             // CCSwitch's key insight is that display aggregates must be
@@ -223,7 +243,11 @@ impl TelemetryStore {
             scanned_sessions,
             updated_sessions: *committed,
             unavailable_sessions,
-            message: format!("已写入 {} 个会话的 Token 用量（原始转录优先，缺失时自动估算）", *committed),
+            message: if deferred_sessions > 0 {
+                format!("已写入 {} 个会话的 Token 用量（原始转录优先，缺失时自动估算）；{} 个仍在写入的大型转录将在停止写入后统计", *committed, deferred_sessions)
+            } else {
+                format!("已写入 {} 个会话的 Token 用量（原始转录优先，缺失时自动估算）", *committed)
+            },
         })
     }
 

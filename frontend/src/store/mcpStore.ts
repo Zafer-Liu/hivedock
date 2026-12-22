@@ -90,7 +90,13 @@ export const useMcpStore = create<McpStore>((set, get) => ({
       const next = { ...state.memoryMcp }
       results.forEach((result, index) => {
         const agentType = targets[index]
-        next[agentType] = result.status === 'fulfilled' ? result.value : {
+        if (result.status === 'fulfilled') {
+          next[agentType] = result.value
+          return
+        }
+        // 查询失败（例如后端繁忙）不等于未配置：保留上次确认的状态，
+        // 只有从未查到过时才显示失败原因。
+        next[agentType] = state.memoryMcp[agentType] ?? {
           agent_type: agentType, installed: false, executable: '', detail: String(result.reason),
         }
       })

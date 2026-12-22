@@ -208,6 +208,15 @@ fn insert_memory_domain_assignments(
     Ok(())
 }
 
+/// 旧版 ZCode 来源读取的是 `~/.zcode/v2/agent-config/claude` 下的 JSONL；
+/// 新版只读 SQLite 会话库（虚拟路径 `<db>/<sess_id>`，不以 .jsonl 结尾）。
+fn is_legacy_zcode_mirror(payload: &str) -> bool {
+    serde_json::from_str::<Value>(payload)
+        .ok()
+        .and_then(|value| value.get("transcript_path").and_then(Value::as_str).map(str::to_ascii_lowercase))
+        .is_some_and(|path| path.ends_with(".jsonl"))
+}
+
 impl TelemetryStore {
     pub fn new() -> Result<Self, String> {
         let mut conn = schema::open_database()?;
@@ -320,7 +329,7 @@ impl TelemetryStore {
     /// stable key makes duplicate delivery by a hook harmless.
     pub fn record_hook(&self, source: &str, payload: &Value) -> Result<(), String> {
         let session_id =
-            get_str(payload, &["session_id", "conversation_id", "thread_id"]).unwrap_or("unknown");
+            get_str(payload, &["session_id", "conversation_id", "thread_id", "sessionId"]).unwrap_or("unknown");
         let event_type =
             get_str(payload, &["hook_event_name", "event", "type"]).unwrap_or("unknown");
         let project_path = get_str(payload, &["cwd", "project_path", "workspace_path"]);
@@ -384,7 +393,7 @@ impl TelemetryStore {
         if !is_final {
             return Ok(false);
         }
-        let session_id = get_str(payload, &["session_id", "conversation_id", "thread_id"])
+        let session_id = get_str(payload, &["session_id", "conversation_id", "thread_id", "sessionId"])
             .filter(|id| !id.trim().is_empty() && *id != "unknown")
             .ok_or("final session usage requires a stable session_id")?;
         let (provenance, input_tokens, output_tokens, cached_tokens) = extract_usage(payload);
@@ -420,7 +429,7 @@ impl TelemetryStore {
     ) -> Result<(String, bool), String> {
         let serialized = serde_json::to_string(payload).map_err(|e| e.to_string())?;
         let session_id =
-            get_str(payload, &["session_id", "conversation_id", "thread_id"]).unwrap_or("unknown");
+            get_str(payload, &["session_id", "conversation_id", "thread_id", "sessionId"]).unwrap_or("unknown");
         let event_type =
             get_str(payload, &["hook_event_name", "event", "type"]).unwrap_or("unknown");
         let digest = Sha256::digest(serialized.as_bytes());
@@ -550,11 +559,21 @@ impl TelemetryStore {
                 existing.get("l0_content_hash").and_then(Value::as_str).map(str::to_string),
             ));
         let raw_hash = hex(&digest);
+        let occurred_at = canonical_timestamp(occurred_at);
         if previous_hashes.as_ref().is_some_and(|(raw, l0)| raw.as_deref() == Some(raw_hash.as_str()) && l0.as_deref() == Some(l0_hash.as_str())) {
+            // The dialogue text is unchanged (e.g. this turn only appended tool
+            // calls) but the transcript is still being written. Advance only its
+            // activity time so live status sees the session; never re-queue L1.
+            let advanced = transaction.execute(
+                "UPDATE agent_events SET occurred_at = ?1 WHERE event_key = ?2 AND occurred_at < ?1",
+                params![occurred_at, event_key],
+            ).map_err(|e| e.to_string())?;
+            if advanced > 0 {
+                transaction.commit().map_err(|e| e.to_string())?;
+            }
             return Ok(false);
         }
         let serialized = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
-        let occurred_at = canonical_timestamp(occurred_at);
         if previous_hashes.as_ref().is_some_and(|(_, l0)| l0.as_deref() == Some(l0_hash.as_str())) {
             // A newly scanned turn was already captured by Hook. Update the
             // transcript fingerprint without invalidating its L1 memories.
@@ -613,18 +632,23 @@ impl TelemetryStore {
                 continue;
             }
             let event_key = format!("native:{other}:{session_id}:TranscriptSync");
-            let exists = conn
+            let payload = conn
                 .query_row(
-                    "SELECT 1 FROM agent_events WHERE event_key = ?1",
+                    "SELECT payload_json FROM agent_events WHERE event_key = ?1",
                     [&event_key],
-                    |_| Ok(()),
+                    |row| row.get::<_, String>(0),
                 )
                 .optional()
-                .map_err(|e| e.to_string())?
-                .is_some();
-            if exists {
-                return Ok(true);
+                .map_err(|e| e.to_string())?;
+            let Some(payload) = payload else {
+                continue;
+            };
+            // 旧版 ZCode 来源扫描的是 ZCode 导入的 Claude 历史（JSONL），这些行
+            // 不代表 ZCode 自有会话，不能挡住 Claude 来源继续采集同一会话。
+            if source == "claude" && other == "zcode" && is_legacy_zcode_mirror(&payload) {
+                continue;
             }
+            return Ok(true);
         }
         Ok(false)
     }
@@ -1532,9 +1556,10 @@ pub async fn telemetry_usage_calendar(
 pub async fn memory_mcp_access_logs(
     state: tauri::State<'_, TelemetryStore>,
     limit: Option<u32>,
+    kind: Option<String>,
 ) -> Result<Vec<McpAccessLog>, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.mcp_access_logs(limit.unwrap_or(30)))
+    tauri::async_runtime::spawn_blocking(move || store.memory_activity_logs(limit.unwrap_or(30), kind.as_deref()))
         .await.map_err(|error| error.to_string())?
 }
 

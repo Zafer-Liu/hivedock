@@ -23,6 +23,7 @@ mod automatic;
 mod hooks;
 mod layers;
 mod transcript_readers;
+mod zcode_sessions;
 #[cfg(test)]
 mod tests;
 pub use hooks::HookStatus;
@@ -151,6 +152,16 @@ pub fn ingest_store() -> Option<&'static IngestStore> {
     INGEST.get()
 }
 
+/// Hook 载荷里的用户提问。多数 Agent 给字符串；Kimi 的 UserPromptSubmit 是
+/// 内容片段数组（`[{type:"text", text}]`），Antigravity 用 lastUserInput。
+fn hook_prompt_text(payload: &Value) -> String {
+    match payload.get("prompt").or_else(|| payload.get("lastUserInput")) {
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => qoder_transcript_text(Some(other)),
+        None => String::new(),
+    }
+}
+
 /// 单个会话的聚合缓冲
 #[derive(Clone, Debug)]
 struct SessionBuffer {
@@ -227,8 +238,10 @@ impl IngestStore {
             .unwrap_or("");
         let session_id = parsed
             .get("session_id")
-            // Antigravity 的 hook payload 是 protojson 驼峰（conversationId）。
+            // Antigravity 的 hook payload 是 protojson 驼峰（conversationId）；
+            // Copilot 原生事件名下发驼峰 sessionId。
             .or_else(|| parsed.get("conversationId"))
+            .or_else(|| parsed.get("sessionId"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
@@ -243,22 +256,13 @@ impl IngestStore {
         match event {
             // 用户提交提示词 → 记录对话
             "UserPromptSubmit" => {
-                let prompt = parsed
-                    .get("prompt")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let prompt = hook_prompt_text(&parsed);
                 self.push_message(&session_id, &agent_id, source, "user", &prompt);
             }
             // Gemini CLI 的 BeforeAgent 与 Antigravity 的 PreInvocation 是
             // UserPromptSubmit 的等价事件；payload 字段分别是 prompt / lastUserInput。
             "BeforeAgent" | "PreInvocation" => {
-                let prompt = parsed
-                    .get("prompt")
-                    .or_else(|| parsed.get("lastUserInput"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let prompt = hook_prompt_text(&parsed);
                 if prompt.is_empty() {
                     self.touch_session(&session_id, &agent_id, source);
                 } else {
@@ -270,8 +274,9 @@ impl IngestStore {
             "PostToolUse" => {
                 self.touch_session(&session_id, &agent_id, source);
             }
-            // 会话结束 → 冲刷：批量提取记忆。
-            "Stop" => {
+            // 会话结束 → 冲刷：批量提取记忆。Gemini CLI 的 AfterAgent 在回合
+            // 结束时触发并带回 prompt_response，与 Stop 等价。
+            "Stop" | "AfterAgent" => {
                 // Detach this turn before transcript/ledger I/O. Hooks arriving
                 // meanwhile belong to the next pending turn and must survive.
                 let mut stopped_hooks = self.inner.lock().unwrap().automatic.take_pending(&session_id)
@@ -295,6 +300,9 @@ impl IngestStore {
                     .get("last_assistant_message")
                     .or_else(|| parsed.get("assistant_message"))
                     .or_else(|| parsed.get("final_response"))
+                    // Kimi 的 Stop 带 response_text；Gemini 的 AfterAgent 带 prompt_response。
+                    .or_else(|| parsed.get("response_text"))
+                    .or_else(|| parsed.get("prompt_response"))
                     .and_then(Value::as_str)
                 {
                     // Adapters without a readable transcript can still supply
@@ -1200,7 +1208,10 @@ pub fn memory_hook_uninstall(agent_type: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn memory_hook_status(agent_type: String) -> Result<HookStatus, String> {
-    hooks::hook_status_for(agent_type).await
+    // Status reads several Agent config files; keep it off the async workers.
+    tauri::async_runtime::spawn_blocking(move || hooks::hook_status_for(agent_type))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// 沉淀管道状态（前端展示）。

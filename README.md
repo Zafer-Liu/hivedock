@@ -135,7 +135,7 @@ Every conversation an agent completes becomes raw events (L0). An LLM extracts 1
 
 ### 📥 Automatic capture (Agents → memory)
 
-- Supports **Codex, Claude Code, Qoder, WorkBuddy, MiniMax Code, Kimi, GitHub Copilot, ZCode, DeepSeek Harness, Gemini CLI, and Antigravity** — via hooks (Codex, Claude Code, Qoder, WorkBuddy, Gemini CLI, Antigravity), bridge plugin (DeepSeek Harness), or local transcript scanning (DeepSeek Harness zstd-compressed sessions are decoded in place)
+- Supports **Codex, Claude Code, Qoder, WorkBuddy, MiniMax Code, Kimi, GitHub Copilot, ZCode, DeepSeek Harness, Gemini CLI, and Antigravity** — every source except DeepSeek Harness installs capture/injection hooks in one click (Kimi via a managed plugin, GitHub Copilot via a personal hook file), DeepSeek Harness uses its bridge plugin, and all of them also support local transcript scanning (ZCode sessions are read from its SQLite store, DeepSeek Harness zstd-compressed sessions are decoded in place)
 - Sessions land in a local SQLite ledger first, extraction runs async — nothing is lost when offline or before a model is configured; failed sessions can be re-run manually
 - **Pending Memories** and **Organized Conversations** panels show full conversations, extraction progress, and failure reasons
 - **Manual cleanup** reviews local BGE candidates and model proposals separately from **Dreaming**, the opt-in background consolidator.

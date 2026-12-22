@@ -267,9 +267,19 @@ pub(super) fn live_status(
              SELECT source, session_id FROM session_latest_events WHERE session_id != 'unknown'
              UNION SELECT source, session_id FROM session_token_usage
          ), active AS MATERIALIZED (
-             SELECT source FROM session_latest_events
-              WHERE session_id != 'unknown' AND occurred_at >= ?1 AND occurred_at <= ?2
-                AND event_type NOT IN ('Stop', 'TranscriptSync', 'session_end', 'session_usage')
+             -- Hook sessions are live until their Stop. A session captured only
+             -- by transcript scanning has no lifecycle events; its TranscriptSync
+             -- row carries the transcript's own modification time, so a recent
+             -- write means the conversation is in progress. Sessions that also
+             -- have Hook events keep the Hook rule, otherwise a scan right after
+             -- Stop would relight them.
+             SELECT latest.source FROM session_latest_events latest
+              WHERE latest.session_id != 'unknown' AND latest.occurred_at >= ?1 AND latest.occurred_at <= ?2
+                AND (latest.event_type NOT IN ('Stop', 'TranscriptSync', 'session_end', 'session_usage')
+                     OR (latest.event_type = 'TranscriptSync' AND NOT EXISTS (
+                         SELECT 1 FROM agent_events hook
+                          WHERE hook.source = latest.source AND hook.session_id = latest.session_id
+                            AND hook.event_type != 'TranscriptSync')))
          )
          SELECT (SELECT COUNT(*) FROM sessions), (SELECT COUNT(*) FROM active),
                 counts.completed_conversations, counts.organized_memory_conversations,

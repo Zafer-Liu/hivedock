@@ -24,6 +24,18 @@ pub(super) fn read_transcript_turn(
         // Historical hooks can outlive their source files. Leave them available
         // for later recovery and let Stop use its existing payload fallback.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        // An oversized transcript stays oversized: every later turn and every
+        // backfill pass would repeat the same line. Report each file once.
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            static REPORTED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+            let first = REPORTED.get_or_init(Default::default).lock()
+                .map(|mut reported| reported.insert(path.to_path_buf()))
+                .unwrap_or(true);
+            if first {
+                eprintln!("[memory-ingest] {agent_name} transcript skipped ({}): {error}", path.display());
+            }
+            None
+        }
         Err(error) => {
             eprintln!("[memory-ingest] {agent_name} transcript read failed ({}): {error}", path.display());
             None
@@ -129,10 +141,23 @@ pub(super) fn scan_native_transcripts(
         store.reset_transcript_scan_states()?;
         store.app_setting_set("transcript_scanner_version", &TRANSCRIPT_SCANNER_VERSION)?;
     }
-    let inventory = crate::telemetry_store::native_transcript_inventory(retry_failed);
-    let candidates = store.transcript_scan_candidates(&inventory, retry_failed)?;
     let enabled_sources = crate::agent_sources::AGENT_SOURCE_IDS.into_iter()
         .filter(|source| crate::agent_sources::transcript_scan_enabled(source)).collect::<HashSet<_>>();
+    let inventory = crate::telemetry_store::native_transcript_inventory(retry_failed);
+    // ZCode 的会话在 SQLite 里，不在文件清单中；按会话映射为虚拟条目后
+    // 与文件型来源走同一套检查点过滤。
+    let zcode_sessions = if enabled_sources.contains("zcode") {
+        super::zcode_sessions::zcode_session_inventory()
+    } else {
+        Vec::new()
+    };
+    let candidates = if zcode_sessions.is_empty() {
+        store.transcript_scan_candidates(&inventory, retry_failed)?
+    } else {
+        let mut files = inventory.to_vec();
+        files.extend(zcode_sessions);
+        store.transcript_scan_candidates(&files, retry_failed)?
+    };
     let mut imported = 0u32;
     let mut counts = HashMap::<String, usize>::new();
     for file in candidates {
@@ -147,7 +172,12 @@ pub(super) fn scan_native_transcripts(
             store.record_transcript_scan_snapshot(&file, Ok(()));
             continue;
         }
-        let messages = match read_native_session(source, &file.path) {
+        let read = if source == "zcode" && super::zcode_sessions::is_database_session(&file.path) {
+            super::zcode_sessions::read_zcode_session(&file.path)
+        } else {
+            read_native_session(source, &file.path)
+        };
+        let messages = match read {
             Ok(messages) => messages,
             Err(error) => {
                 eprintln!("[memory-ingest] {source} transcript read failed ({}): {error}", file.path.display());
@@ -169,12 +199,14 @@ pub(super) fn read_native_session(source: &str, path: &Path) -> Result<Vec<(Stri
     match source {
         "codex" => read_codex_session(path),
         "claude" => read_claude_session(path),
-        // ZCode 内置 Claude Code 引擎，转录与 Claude Code 同构。
+        // ZCode 自有会话在 SQLite（见 zcode_sessions）；用户把目录指向
+        // Claude 格式 JSONL（如 ZCode 导入的 Claude 历史）时按 Claude 格式读取。
         "zcode" => read_claude_session(path),
         "qoder" => read_qoder_session(path),
         "workbuddy" => read_workbuddy_session(path),
         "minimax" => read_minimax_session(path),
         "kimi" => read_kimi_session(path),
+        "copilot" => read_copilot_session(path),
         "dsh" => read_dsh_session(path),
         "gemini" => read_gemini_session(path),
         "antigravity" => read_antigravity_session(path),
@@ -223,6 +255,53 @@ pub(super) fn read_minimax_session(path: &Path) -> Result<Vec<(String, String)>,
             continue;
         }
         let text = qoder_transcript_text(message.get("content"));
+        if text.is_empty() {
+            continue;
+        }
+        append_native_message(&mut messages, &mut total_chars, role, text);
+    }
+    Ok(messages)
+}
+
+/// GitHub Copilot（CLI 引擎）的会话事件流 `session-state/<id>/events.jsonl`：
+/// 每行 `{id, type, data, ephemeral?}`。用户提问是 `user.message` 的
+/// `data.content`，助手正文是 `assistant.message` 的 `data.content`；流式
+/// 增量、工具执行、Hook 与会话生命周期事件不进入记忆。
+pub(super) fn read_copilot_session(path: &Path) -> Result<Vec<(String, String)>, String> {
+    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+    if metadata.len() > MAX_TRANSCRIPT_BYTES {
+        return Ok(Vec::new());
+    }
+    let file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut seen = HashSet::new();
+    let mut messages = Vec::new();
+    let mut total_chars = 0usize;
+    for line in BufReader::new(file).lines() {
+        if messages.len() >= NATIVE_SESSION_MAX_MESSAGES || total_chars >= NATIVE_SESSION_MAX_CHARS
+        {
+            break;
+        }
+        let line = line.map_err(|error| error.to_string())?;
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let role = match entry.get("type").and_then(Value::as_str) {
+            Some("user.message") => "user",
+            Some("assistant.message") => "assistant",
+            _ => continue,
+        };
+        if entry.get("ephemeral").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let identity = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| line.clone());
+        if !seen.insert(identity) {
+            continue;
+        }
+        let text = qoder_transcript_text(entry.get("data").and_then(|data| data.get("content")));
         if text.is_empty() {
             continue;
         }

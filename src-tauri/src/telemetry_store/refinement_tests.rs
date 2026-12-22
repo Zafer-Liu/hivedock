@@ -1757,3 +1757,17 @@ fn successful_second_label_does_not_hide_degraded_first_label() {
     assert_eq!(resumed.view.remaining, 0);
     assert_eq!(store.refinement_prepare(None, true).unwrap().view.total, 1);
 }
+
+#[test]
+fn refinement_after_ids_follow_json_each_shapes() {
+    let payload = r#"{"changes": [
+        {"after": [{"view": {"id": "a"}}, {"view": {"id": 7}}, {"view": {}}]},
+        {"after": {"first": {"view": {"id": "b"}}}},
+        {"after": "scalar"},
+        {"before": [{"view": {"id": "ignored"}}]}
+    ]}"#;
+    assert_eq!(refinement_after_ids(payload).unwrap(), vec!["a".to_string(), "b".to_string()]);
+    assert!(refinement_after_ids(r#"{"changes": {"x": {"after": [{"view": {"id": "c"}}]}}}"#).unwrap() == vec!["c".to_string()]);
+    assert!(refinement_after_ids("[1, 2]").unwrap().is_empty());
+    assert!(refinement_after_ids("{\"changes\": [").is_err(), "malformed payloads must still fail");
+}

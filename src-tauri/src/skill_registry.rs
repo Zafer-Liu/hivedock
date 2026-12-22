@@ -267,61 +267,7 @@ fn ensure_kimi_skill_plugin() -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     }
-    let Some(home) = plugin_root.ancestors().nth(3).map(Path::to_path_buf) else {
-        return Err("cannot resolve kimi home from plugin root".into());
-    };
-    let installed_path = home.join("plugins").join("installed.json");
-    let mut installed: serde_json::Value = std::fs::read_to_string(&installed_path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| serde_json::json!({"version": 1, "plugins": []}));
-    if installed
-        .get("plugins")
-        .and_then(|p| p.as_array())
-        .is_none()
-    {
-        installed["plugins"] = serde_json::json!([]);
-    }
-    let plugins = installed["plugins"].as_array_mut().unwrap();
-    let existing = plugins
-        .iter()
-        .position(|p| p.get("id").and_then(|v| v.as_str()) == Some("agent-manager-skills"))
-        .map(|index| plugins[index].clone())
-        .unwrap_or_else(|| {
-            serde_json::json!({
-                "id": "agent-manager-skills",
-                "source": "local-path",
-                "enabled": true,
-            })
-        });
-    let mut merged = existing;
-    {
-        let obj = merged
-            .as_object_mut()
-            .ok_or("installed.json 插件项格式异常")?;
-        let now = chrono::Utc::now().to_rfc3339();
-        let root_string = plugin_root.to_string_lossy().to_string();
-        obj.insert("root".into(), serde_json::json!(root_string.clone()));
-        obj.insert("enabled".into(), serde_json::json!(true));
-        obj.insert("updatedAt".into(), serde_json::json!(now.clone()));
-        obj.entry("installedAt".to_string())
-            .or_insert_with(|| serde_json::json!(now));
-        obj.entry("originalSource".to_string())
-            .or_insert_with(|| serde_json::json!(root_string));
-    }
-    match plugins
-        .iter()
-        .position(|p| p.get("id").and_then(|v| v.as_str()) == Some("agent-manager-skills"))
-    {
-        Some(index) => plugins[index] = merged,
-        None => plugins.push(merged),
-    }
-    std::fs::write(
-        &installed_path,
-        serde_json::to_string_pretty(&installed).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("写入 {} 失败：{e}", installed_path.display()))?;
-    Ok(())
+    crate::agent_sources::kimi_register_local_plugin(&plugin_root, "agent-manager-skills")
 }
 
 fn safe_name(name: &str) -> String {

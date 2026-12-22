@@ -47,13 +47,24 @@ pub fn agent_label(id: &str) -> &'static str {
     }
 }
 
-/// 该 Agent 是否支持注入式采集/注入。MiniMax Code 与 Kimi 没有文档化的
-/// 命令 Hook 入口，会话监听依靠本地转录扫描。DSH 通过 cordis pre-step
-/// 插件承载等价注入（见 dsh_injection），对上层暴露与 Hook 相同的安装面。
+/// 该 Agent 是否支持注入式采集/注入。全部来源都提供等价的安装面：
+/// Claude 系与 ZCode / MiniMax Code 写各自的 hooks 配置，Kimi 通过托管插件
+/// 清单交付 Hook，Copilot 写个人 Hook 文件，DSH 通过 cordis pre-step 插件
+/// 承载等价注入（见 dsh_injection）。
 pub fn supports_hooks(id: &str) -> bool {
     matches!(
         id,
-        "codex" | "claude" | "qoder" | "workbuddy" | "dsh" | "gemini" | "antigravity"
+        "codex"
+            | "claude"
+            | "qoder"
+            | "workbuddy"
+            | "minimax"
+            | "kimi"
+            | "copilot"
+            | "zcode"
+            | "dsh"
+            | "gemini"
+            | "antigravity"
     )
 }
 
@@ -162,6 +173,117 @@ pub(crate) fn dsh_home() -> Option<PathBuf> {
     home().map(|home| home.join(".dsh"))
 }
 
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// MiniMax Code 的数据目录（会话、hooks.json、config.yaml、插件都在其中）。
+/// 解析顺序与 MiniMax 自身一致：`$MINIMAX_DATA_DIR` → `$MAVIS_DATA_DIR` →
+/// 桌面端配置 `localRuntimeDataParentDir`（数据目录为 `<parent>/.minimax`）→
+/// 默认 `~/.minimax`。
+pub(crate) fn minimax_home() -> Option<PathBuf> {
+    non_empty_env_path("MINIMAX_DATA_DIR")
+        .or_else(|| non_empty_env_path("MAVIS_DATA_DIR"))
+        .or_else(|| minimax_desktop_data_parent().map(|parent| parent.join(".minimax")))
+        .or_else(|| home().map(|home| home.join(".minimax")))
+}
+
+/// 桌面端配置文件名随地区与环境变化（如 `minimax-agent-cn-config.json`），
+/// 取最近修改且设置了数据目录的一个；键可能在根级或 `config` 节点下。
+fn minimax_desktop_data_parent() -> Option<PathBuf> {
+    let directory = dirs_next::config_dir()?.join("MiniMax");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(directory).ok()?.flatten() {
+        let path = entry.path();
+        let is_config = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("config.json"));
+        if !is_config {
+            continue;
+        }
+        let Some(value) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        else {
+            continue;
+        };
+        let parent = value
+            .get("localRuntimeDataParentDir")
+            .or_else(|| value.get("config").and_then(|config| config.get("localRuntimeDataParentDir")))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|parent| !parent.is_empty());
+        let Some(parent) = parent else {
+            continue;
+        };
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(time, _)| modified > *time) {
+            best = Some((modified, PathBuf::from(parent)));
+        }
+    }
+    best.map(|(_, parent)| parent)
+}
+
+/// ZCode 主目录（`~/.zcode`）：自有引擎的数据在其 `cli/` 下（会话库
+/// `cli/db/db.sqlite`、MCP 与 Hook 配置 `cli/config.json`）。ZCode 的
+/// `dataBaseDir` 只迁移 `v2/` 与 `workspace/`，`cli/` 始终在用户主目录。
+pub(crate) fn zcode_home() -> Option<PathBuf> {
+    home().map(|home| home.join(".zcode"))
+}
+
+/// 展开 ZCode 配置里以 `~` 开头的路径；相对路径按 ZCode CLI 目录解析。
+fn zcode_expand_path(raw: &str, cli_home: &Path) -> Option<PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw == "~" {
+        return home();
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return home().map(|home| home.join(rest));
+    }
+    let path = PathBuf::from(raw);
+    Some(if path.is_absolute() { path } else { cli_home.join(path) })
+}
+
+/// ZCode 会话库位置，优先级与 ZCode 自身一致：`$ZCODE_SESSION_DB_PATH` /
+/// `$ZCODE_SESSION_DB` → `cli/config.json` 的 `storage.sessionDbPath` →
+/// 默认 `<ZCode 主目录>/cli/db/db.sqlite`。
+pub(crate) fn zcode_session_db_path() -> Option<PathBuf> {
+    let zcode = config_home("zcode")?;
+    let cli_home = zcode.join("cli");
+    for key in ["ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"] {
+        if let Some(path) = std::env::var(key).ok().and_then(|raw| zcode_expand_path(&raw, &cli_home)) {
+            return Some(path);
+        }
+    }
+    let configured = std::fs::read_to_string(cli_home.join("config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|config| {
+            config
+                .get("storage")
+                .and_then(|storage| storage.get("sessionDbPath"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|raw| zcode_expand_path(raw, &cli_home))
+        });
+    Some(configured.unwrap_or_else(|| cli_home.join("db").join("db.sqlite")))
+}
+
+/// GitHub Copilot 的配置根目录：`$COPILOT_HOME`，否则 `~/.copilot`。
+pub(crate) fn copilot_home() -> Option<PathBuf> {
+    non_empty_env_path("COPILOT_HOME").or_else(|| home().map(|home| home.join(".copilot")))
+}
+
 /// 共享 agent 配置根目录（`$DSH_AGENTS_HOME` 或 `~/.agents`）：DSH 的
 /// skill-filesystem 也会扫描其中的 `skills/`（rank 500，用户共享层）。
 fn dsh_agents_home() -> Option<PathBuf> {
@@ -246,24 +368,25 @@ fn default_transcript_roots(id: &str) -> Vec<PathBuf> {
             .map(|home| home.join("projects"))
             .collect(),
         "workbuddy" => vec![home.join(".workbuddy").join("projects")],
-        "minimax" => vec![home.join(".minimax").join("v2").join("sessions")],
+        "minimax" => minimax_home()
+            .map(|minimax| vec![minimax.join("v2").join("sessions")])
+            .unwrap_or_default(),
         "kimi" => kimi_code_home_candidates()
             .into_iter()
             .map(|home| home.join("sessions"))
             .collect(),
-        // GitHub Copilot 桌面端把会话存进 ~/.copilot/data.db（SQLite），目前
-        // 没有文档化的 jsonl 转录目录；Skill 装备目录已支持（~/.copilot/skills）。
-        "copilot" => Vec::new(),
-        // ZCode 是 Claude Code 兼容引擎：会话按账号哈希镜像在
-        // ~/.zcode/v2/agent-config/claude/<hash>/projects/<工程>/*.jsonl，
-        // 格式与 Claude Code 完全一致（扫描器按任意深度递归，多账号自动覆盖）。
-        // 注意其会话同时会镜像到 ~/.claude/projects，跨来源去重见
-        // memory_ingest 的原生扫描。
-        "zcode" => vec![home
-            .join(".zcode")
-            .join("v2")
-            .join("agent-config")
-            .join("claude")],
+        // GitHub Copilot（桌面端内置 Copilot CLI 引擎）的会话事件流：
+        // <COPILOT_HOME>/session-state/<会话 id>/events.jsonl。data.db 只有
+        // 桌面端自身的会话元数据，不含对话正文。
+        "copilot" => copilot_home()
+            .map(|copilot| vec![copilot.join("session-state")])
+            .unwrap_or_default(),
+        // ZCode 自有引擎的会话在 SQLite：<ZCode 主目录>/cli/db/db.sqlite
+        // （读取见 memory_ingest::zcode_sessions）。~/.zcode/v2/agent-config/
+        // claude 下的 JSONL 是 ZCode 从 Claude Code 导入的历史，归 claude 来源。
+        // 根直接指向数据库文件：文件清单不会遍历它，sessionDbPath 指到大目录
+        // 时也不会把其中任意 JSONL 误当成 ZCode 对话。
+        "zcode" => zcode_session_db_path().map(|database| vec![database]).unwrap_or_default(),
         // DeepSeek Harness 会话：`<dshHome>/sessions/<workspace-slug>/
         // session-<uuid>/session.vN.jsonl.zstd`（zstd 多帧压缩 JSONL）。
         "dsh" => dsh_home()
@@ -282,10 +405,10 @@ fn default_transcript_roots(id: &str) -> Vec<PathBuf> {
 fn default_config_home(id: &str) -> Option<PathBuf> {
     match id {
         "qoder" => qoder_home(),
-        "minimax" => home().map(|home| home.join(".minimax")),
+        "minimax" => minimax_home(),
         "kimi" => kimi_code_home(),
-        "copilot" => home().map(|home| home.join(".copilot")),
-        "zcode" => home().map(|home| home.join(".zcode")),
+        "copilot" => copilot_home(),
+        "zcode" => zcode_home(),
         "dsh" => dsh_home(),
         "gemini" => home().map(|home| home.join(".gemini")),
         "antigravity" => home().map(|home| home.join(".gemini").join("config")),
@@ -307,8 +430,7 @@ pub fn transcript_roots(id: &str) -> Vec<PathBuf> {
 }
 
 pub fn transcript_scan_enabled(id: &str) -> bool {
-    let supported = id != "copilot" && is_supported_source(id);
-    supported && override_for(id).scan_enabled.unwrap_or(true)
+    is_supported_source(id) && override_for(id).scan_enabled.unwrap_or(true)
 }
 
 /// 该 Agent 的配置主目录（MCP 配置等），同样支持跨设备覆盖。
@@ -368,9 +490,9 @@ fn resolved_config_home(id: &str) -> Option<PathBuf> {
         "claude" => claude_skill_home(&home, std::env::var_os("CLAUDE_CONFIG_DIR")),
         "workbuddy" => home.join(".workbuddy"),
         "qoder" => qoder_home().unwrap_or_else(|| home.join(".qoder")),
-        "minimax" => home.join(".minimax"),
+        "minimax" => minimax_home().unwrap_or_else(|| home.join(".minimax")),
         "kimi" => kimi_code_home().unwrap_or_else(|| home.join(".kimi-code")),
-        "zcode" => home.join(".zcode"),
+        "zcode" => zcode_home().unwrap_or_else(|| home.join(".zcode")),
         // dsh 的 default_config_home 已覆盖；此处兜底默认 ~/.dsh。
         "dsh" => dsh_home().unwrap_or_else(|| home.join(".dsh")),
         // antigravity 在上面的例外分支里返回，不会走到这里。
@@ -439,6 +561,131 @@ pub fn kimi_skill_plugin_root() -> Option<PathBuf> {
     })
 }
 
+/// 所有真实存在的 Kimi Code 主目录（桌面端引擎目录与独立 CLI 的 `~/.kimi-code`
+/// 可能并存）；都不存在时返回默认探测目标，便于首次安装。
+pub(crate) fn kimi_code_homes() -> Vec<PathBuf> {
+    let candidates = kimi_code_home_candidates();
+    let existing = candidates.iter().filter(|path| path.is_dir()).cloned().collect::<Vec<_>>();
+    if existing.is_empty() {
+        candidates.into_iter().take(1).collect()
+    } else {
+        existing
+    }
+}
+
+/// `<home>/plugins/managed/<id>` 托管插件所在的 Kimi 主目录。
+fn kimi_home_of_managed_plugin(plugin_root: &Path) -> Result<PathBuf, String> {
+    plugin_root
+        .ancestors()
+        .nth(3)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "cannot resolve kimi home from plugin root".to_string())
+}
+
+/// 在 `<home>/plugins/installed.json` 登记（或刷新）一个 local-path 托管插件。
+/// 已有登记项的其余字段原样保留，只刷新 root / enabled / updatedAt。
+pub(crate) fn kimi_register_local_plugin(plugin_root: &Path, id: &str) -> Result<(), String> {
+    let installed_path = kimi_home_of_managed_plugin(plugin_root)?
+        .join("plugins")
+        .join("installed.json");
+    // 文件里登记着用户的全部插件：读不了或结构异常时拒绝写入，
+    // 不能用只含本插件的新文件覆盖它。
+    let mut installed: serde_json::Value = match std::fs::read_to_string(&installed_path) {
+        Ok(text) if text.trim().is_empty() => serde_json::json!({"version": 1, "plugins": []}),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|_| format!("{} 不是有效的 JSON，未修改文件", installed_path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::json!({"version": 1, "plugins": []})
+        }
+        Err(error) => return Err(format!("读取 {} 失败：{error}", installed_path.display())),
+    };
+    let object = installed
+        .as_object_mut()
+        .ok_or_else(|| format!("{} 不是 JSON 对象，未修改文件", installed_path.display()))?;
+    let plugins = object
+        .entry("plugins".to_string())
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .ok_or_else(|| format!("{} 的 plugins 不是数组，未修改文件", installed_path.display()))?;
+    let position = plugins
+        .iter()
+        .position(|p| p.get("id").and_then(|v| v.as_str()) == Some(id));
+    let mut merged = position.map(|index| plugins[index].clone()).unwrap_or_else(|| {
+        serde_json::json!({
+            "id": id,
+            "source": "local-path",
+            "enabled": true,
+        })
+    });
+    {
+        let obj = merged.as_object_mut().ok_or("installed.json 插件项格式异常")?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let root_string = plugin_root.to_string_lossy().to_string();
+        obj.insert("root".into(), serde_json::json!(root_string.clone()));
+        obj.insert("enabled".into(), serde_json::json!(true));
+        obj.insert("updatedAt".into(), serde_json::json!(now.clone()));
+        obj.entry("installedAt".to_string())
+            .or_insert_with(|| serde_json::json!(now));
+        obj.entry("originalSource".to_string())
+            .or_insert_with(|| serde_json::json!(root_string));
+    }
+    match position {
+        Some(index) => plugins[index] = merged,
+        None => plugins.push(merged),
+    }
+    if let Some(parent) = installed_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(
+        &installed_path,
+        serde_json::to_string_pretty(&installed).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("写入 {} 失败：{e}", installed_path.display()))
+}
+
+/// 撤销托管插件登记；文件不存在或没有该项时视为已撤销。
+pub(crate) fn kimi_unregister_local_plugin(plugin_root: &Path, id: &str) -> Result<(), String> {
+    let installed_path = kimi_home_of_managed_plugin(plugin_root)?
+        .join("plugins")
+        .join("installed.json");
+    let Ok(text) = std::fs::read_to_string(&installed_path) else {
+        return Ok(());
+    };
+    let Ok(mut installed) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Ok(());
+    };
+    let Some(plugins) = installed.get_mut("plugins").and_then(|p| p.as_array_mut()) else {
+        return Ok(());
+    };
+    let before = plugins.len();
+    plugins.retain(|p| p.get("id").and_then(|v| v.as_str()) != Some(id));
+    if plugins.len() == before {
+        return Ok(());
+    }
+    std::fs::write(
+        &installed_path,
+        serde_json::to_string_pretty(&installed).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("写入 {} 失败：{e}", installed_path.display()))
+}
+
+/// 托管插件是否已登记且启用。
+pub(crate) fn kimi_local_plugin_enabled(plugin_root: &Path, id: &str) -> bool {
+    let Ok(home) = kimi_home_of_managed_plugin(plugin_root) else {
+        return false;
+    };
+    std::fs::read_to_string(home.join("plugins").join("installed.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|installed| installed.get("plugins").and_then(|p| p.as_array()).cloned())
+        .is_some_and(|plugins| {
+            plugins.iter().any(|p| {
+                p.get("id").and_then(|v| v.as_str()) == Some(id)
+                    && p.get("enabled").and_then(|v| v.as_bool()) != Some(false)
+            })
+        })
+}
+
 /// 把共享库中的 Skill 同步回某个 Agent 时写入的目录，统一为 `<config_home>/skills`。
 /// Kimi 例外：写入托管插件的 `skills/` 子目录（见 `kimi_skill_plugin_root`）。
 pub fn skill_target_root(id: &str) -> Option<PathBuf> {
@@ -503,6 +750,18 @@ pub fn session_id_for_path(source: &str, path: &Path) -> Option<String> {
             }
             None
         }
+        "copilot" => {
+            // <COPILOT_HOME>/session-state/<会话 UUID>/events.jsonl。会话目录下的
+            // files/、research/ 可能有用户自己的 JSONL，只认事件流本身。
+            if stem != "events" {
+                return None;
+            }
+            path.parent()
+                .and_then(|dir| dir.file_name())
+                .and_then(|name| name.to_str())
+                .filter(|name| uuid::Uuid::parse_str(name).is_ok())
+                .map(str::to_string)
+        }
         "gemini" => {
             // Gemini CLI session: session-<timestamp>-<shortId>.jsonl or <safeSessionId>.jsonl
             if stem.starts_with("session-") {
@@ -561,12 +820,13 @@ pub fn agent_source_info(id: &str) -> Option<AgentSourceInfo> {
         id: id.into(),
         label: agent_label(id).into(),
         supports_hooks: supports_hooks(id),
-        supports_transcript_scan: id != "copilot",
+        supports_transcript_scan: true,
         scan_enabled: transcript_scan_enabled(id),
         transcript_roots: transcript_roots(id)
             .into_iter()
             .map(|path| AgentSourcePathInfo {
-                exists: path.is_dir(),
+                // ZCode 的默认根是会话库文件本身。
+                exists: path.is_dir() || (id == "zcode" && path.is_file()),
                 is_override: has_override,
                 path: path.to_string_lossy().to_string(),
             })
@@ -630,7 +890,7 @@ pub fn agent_source_set_override(
 
 #[tauri::command]
 pub fn agent_source_set_scan_enabled(id: String, enabled: bool) -> Result<AgentSourceInfo, String> {
-    if !is_supported_source(&id) || id == "copilot" {
+    if !is_supported_source(&id) {
         return Err(format!("暂不支持本地转录扫描：{id}"));
     }
     let mut overrides = read_overrides();
@@ -713,6 +973,17 @@ mod tests {
         )
         .is_none());
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn copilot_session_id_comes_only_from_the_session_event_log() {
+        let session = "c96d5d72-5c45-4b63-81a5-9b50f3cde5cd";
+        let events = format!("C:/Users/test/.copilot/session-state/{session}/events.jsonl");
+        assert_eq!(session_id_for_path("copilot", Path::new(&events)).as_deref(), Some(session));
+        let user_file = format!("C:/Users/test/.copilot/session-state/{session}/files/data.jsonl");
+        assert!(session_id_for_path("copilot", Path::new(&user_file)).is_none());
+        let nested = format!("C:/Users/test/.copilot/session-state/{session}/files/export/events.jsonl");
+        assert!(session_id_for_path("copilot", Path::new(&nested)).is_none());
     }
 
     #[test]

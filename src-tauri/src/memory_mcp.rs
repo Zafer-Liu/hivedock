@@ -728,7 +728,12 @@ pub async fn memory_mcp_status(agent_type: String) -> Result<MemoryMcpStatus, St
     }
     // Configuration health is independent of runtime publication and CLI
     // availability. Read the actual registry without starting an MCP session.
-    configuration_status(&agent_type)
+    // Reading configs and hashing the launcher is blocking I/O; twelve agents
+    // are queried at once and must not occupy the async workers that also
+    // serve Hook callbacks.
+    tauri::async_runtime::spawn_blocking(move || configuration_status(&agent_type))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

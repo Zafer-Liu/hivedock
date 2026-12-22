@@ -136,7 +136,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 
 ### 📥 自动沉淀（Agent → 记忆）
 
-- 支持 **Codex、Claude Code、Qoder、WorkBuddy、MiniMax Code、Kimi、GitHub Copilot、ZCode、DeepSeek Harness、Gemini CLI、Antigravity** 十一个来源——Codex / Claude Code / Qoder / WorkBuddy / Gemini CLI / Antigravity 支持 Hook 采集与注入，DeepSeek Harness 支持桥接插件等价注入与 zstd 压缩会话解析，全部支持本地转录扫描
+- 支持 **Codex、Claude Code、Qoder、WorkBuddy、MiniMax Code、Kimi、GitHub Copilot、ZCode、DeepSeek Harness、Gemini CLI、Antigravity** 十一个来源——除 DeepSeek Harness 外均可一键安装 Hook 采集与注入（Kimi 通过托管插件、GitHub Copilot 通过个人 Hook 文件交付），DeepSeek Harness 支持桥接插件等价注入与 zstd 压缩会话解析；全部支持本地转录扫描（ZCode 直接读取其 SQLite 会话库）
 - 会话先落盘本地 SQLite 账本再异步提取——离线、模型未配置都不丢采集记录，排队中的提取可取消，失败会话可手动重跑
 - 「待提取记忆」「已整理对话」面板随时回看完整对话、提取进度与失败原因（失败原因附带模型原始输出，便于诊断）
 - **手动清洗**根据本地 BGE 语义候选和模型建议整理 L1，与默认关闭的**自动记忆巩固（Dreaming）**各自保留任务和审阅记录。

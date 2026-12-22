@@ -94,8 +94,12 @@ fn reference_status(conn: &Connection) -> TelemetryLiveStatus {
                     ROW_NUMBER() OVER (PARTITION BY source, session_id ORDER BY id DESC) AS rank
                FROM agent_events WHERE session_id != 'unknown'
          ), active AS (
-             SELECT source FROM ranked WHERE rank = 1 AND occurred_at >= ?1 AND occurred_at <= ?2
-                AND event_type NOT IN ('Stop', 'TranscriptSync', 'session_end', 'session_usage')
+             SELECT ranked.source FROM ranked WHERE rank = 1 AND occurred_at >= ?1 AND occurred_at <= ?2
+                AND (event_type NOT IN ('Stop', 'TranscriptSync', 'session_end', 'session_usage')
+                     OR (event_type = 'TranscriptSync' AND NOT EXISTS (
+                         SELECT 1 FROM agent_events hook
+                          WHERE hook.source = ranked.source AND hook.session_id = ranked.session_id
+                            AND hook.event_type != 'TranscriptSync')))
          ) SELECT (SELECT COUNT(*) FROM sessions), (SELECT COUNT(*) FROM active),
              (SELECT COUNT(*) FROM agent_events WHERE conversation_state = 'full'),
              (SELECT COUNT(*) FROM agent_events WHERE conversation_state = 'full' AND l1_state = 'stored'
@@ -185,9 +189,16 @@ fn live_status_preserves_id_order_time_boundaries_sources_and_all_counters() {
     event(&conn, "stopped-stop", "claude", "stopped", "Stop", "2026-11-07T11:00:00.000Z");
     event(&conn, "future", "codex", "future", "Prompt", "2026-11-07T13:00:00.000Z");
     event(&conn, "unknown", "qoder", "unknown", "Prompt", "2026-11-07T14:00:00.000Z");
-    for (index, kind) in ["Stop", "TranscriptSync", "session_end", "session_usage"].iter().enumerate() {
+    for (index, kind) in ["Stop", "session_end", "session_usage"].iter().enumerate() {
         event(&conn, &format!("excluded-{index}"), "codex", &format!("excluded-{index}"), kind, NOW);
     }
+    // A session with Hook events keeps the Hook rule even when its transcript
+    // row is the latest one; a transcript-only session is live while its
+    // transcript was written recently.
+    event(&conn, "hooked-prompt", "codex", "hooked", "Prompt", EARLY);
+    event(&conn, "hooked-sync", "codex", "hooked", "TranscriptSync", NOW);
+    event(&conn, "scan-live", "zcode", "scan-live", "TranscriptSync", LATE);
+    event(&conn, "scan-stale", "kimi", "scan-stale", "TranscriptSync", "2026-11-07T11:00:00.000Z");
     conn.execute_batch(
         "INSERT INTO session_token_usage VALUES
              ('codex', 'usage-only', 100, 20, 0, 'native_transcript', '2026-11-07T12:04:00.000Z'),
@@ -202,8 +213,8 @@ fn live_status_preserves_id_order_time_boundaries_sources_and_all_counters() {
     ).unwrap();
     assert_projections(&conn);
     let status = live_status(&conn, CUTOFF, NOW).unwrap();
-    assert_eq!(status.active_sessions, 2);
-    assert_eq!(status.active_sources, vec!["claude", "qoder"]);
+    assert_eq!(status.active_sessions, 3);
+    assert_eq!(status.active_sources, vec!["claude", "qoder", "zcode"]);
     assert_eq!(status.completed_conversations, 6);
     assert_eq!(status.organized_memory_conversations, 1);
     assert_eq!(status.pending_memory_sessions, 1);
@@ -213,7 +224,11 @@ fn live_status_preserves_id_order_time_boundaries_sources_and_all_counters() {
     assert_eq!(status.last_event_at.as_deref(), Some("2026-11-07T14:00:00.000Z"));
     conn.execute("UPDATE agent_events SET occurred_at = ?1 WHERE event_key = 'live'", [NOW]).unwrap();
     assert_projections(&conn);
-    assert_eq!(live_status(&conn, CUTOFF, NOW).unwrap().active_sessions, 2);
+    assert_eq!(live_status(&conn, CUTOFF, NOW).unwrap().active_sessions, 3);
+    // A rescanned transcript advances its activity time and relights the session.
+    conn.execute("UPDATE agent_events SET occurred_at = ?1 WHERE event_key = 'scan-stale'", [NOW]).unwrap();
+    assert_projections(&conn);
+    assert_eq!(live_status(&conn, CUTOFF, NOW).unwrap().active_sources, vec!["claude", "kimi", "qoder", "zcode"]);
 }
 
 #[test]

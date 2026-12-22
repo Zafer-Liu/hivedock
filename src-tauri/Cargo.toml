@@ -88,3 +88,9 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# 调试构建只优化依赖：内置 SQLite（C 代码）、serde_json、sha2 等在 -O0 下
+# 面对 GB 级转录和数 GB 账本会慢一个数量级。本 crate 仍按调试模式编译，
+# 增量编译速度和断点调试不受影响；切换后首次构建会重新编译全部依赖一次。
+[profile.dev.package."*"]
+opt-level = 2

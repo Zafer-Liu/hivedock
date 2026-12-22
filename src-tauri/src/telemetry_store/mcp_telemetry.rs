@@ -66,20 +66,36 @@ impl TelemetryStore {
     }
 
     pub fn mcp_access_logs(&self, limit: u32) -> Result<Vec<McpAccessLog>, String> {
+        self.memory_activity_logs(limit, None)
+    }
+
+    /// `kind` selects one stream with its own window: `hook` (Hook injections
+    /// that actually delivered content) or `mcp` (shared-memory MCP tool
+    /// calls). Per-turn Hooks fire on every prompt and mostly report an
+    /// unchanged profile; sharing one window let them push every MCP call out.
+    pub fn memory_activity_logs(&self, limit: u32, kind: Option<&str>) -> Result<Vec<McpAccessLog>, String> {
+        const HOOK: &str = "ledger.domain = 'hook' AND access.id IS NOT NULL";
+        const MCP: &str = "(ledger.domain = 'mcp'
+                            AND ledger.server_name = 'agent-manager-memory'
+                            AND ledger.event_kind = 'mcp_tool_call')";
+        let filter = match kind {
+            // detail_present survives archiving, unlike the hot detail column.
+            Some("hook") => format!("{HOOK} AND ledger.detail_present != 0"),
+            Some("mcp") => MCP.to_string(),
+            None => format!("{HOOK} OR {MCP}"),
+            Some(other) => return Err(format!("unknown activity log kind: {other}")),
+        };
         self.with_read_connection(|conn| {
             let mut statement = conn
-                .prepare(
+                .prepare(&format!(
                     "SELECT ledger.id, ledger.occurred_at, COALESCE(ledger.client_name, ledger.session_id, ''),
                             ledger.tool_name, COALESCE(access.summary, ledger.error_reason, ledger.status),
                             access.detail, ledger.status = 'success', ledger.access_log_id
                      FROM activity_ledger ledger
                      LEFT JOIN mcp_access_logs access ON access.id = ledger.access_log_id
-                     WHERE ledger.domain = 'hook' AND access.id IS NOT NULL
-                        OR (ledger.domain = 'mcp'
-                            AND ledger.server_name = 'agent-manager-memory'
-                            AND ledger.event_kind = 'mcp_tool_call')
+                     WHERE {filter}
                      ORDER BY ledger.id DESC LIMIT ?1",
-                )
+                ))
                 .map_err(|e| e.to_string())?;
             let raw_rows: Vec<(McpAccessLog, Option<i64>)> = statement
                 .query_map([limit.min(100)], |row| {

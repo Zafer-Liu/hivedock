@@ -97,7 +97,17 @@ async fn handle_connection(mut stream: tokio::net::TcpStream, store: Arc<AgentHt
     let (status, response, hook_audit) = if matches!(method, "GET" | "POST")
         && path.starts_with("/memory/context")
     {
-        prepare_hook_context(path, body)
+        // Hook handling writes the ledger and may wait for its lock while a
+        // large usage batch commits. Never block the async workers with it:
+        // they also serve /health and every Tauri async command.
+        let (path, body) = (path.to_string(), body.to_string());
+        tauri::async_runtime::spawn_blocking(move || prepare_hook_context(&path, &body))
+            .await
+            .unwrap_or_else(|_| (
+                "500 Internal Server Error",
+                json!({"error": "hook context task interrupted"}).to_string(),
+                None,
+            ))
     } else {
         let (status, response) = route(method, path, body, &store).await;
         (status, response, None)
@@ -112,19 +122,22 @@ async fn handle_connection(mut stream: tokio::net::TcpStream, store: Arc<AgentHt
 
     if stream.write_all(http_response.as_bytes()).await.is_ok() && stream.flush().await.is_ok() {
         if let Some(audit) = hook_audit {
-            if let Some(ledger) = crate::telemetry_store::shared_store() {
-                let _ = ledger.try_record_hook_injection(
-                    crate::agent_sources::agent_label(&audit.source),
-                    audit.tool_name,
-                    &audit.summary,
-                    audit.detail.as_deref(),
-                );
-            }
-            if audit.commit_gate {
-                crate::memory_mcp::hook_commit_prompt_fingerprint(
-                    &audit.source, audit.session_id.as_deref(), &audit.fingerprint,
-                );
-            }
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if let Some(ledger) = crate::telemetry_store::shared_store() {
+                    let _ = ledger.try_record_hook_injection(
+                        crate::agent_sources::agent_label(&audit.source),
+                        audit.tool_name,
+                        &audit.summary,
+                        audit.detail.as_deref(),
+                    );
+                }
+                if audit.commit_gate {
+                    crate::memory_mcp::hook_commit_prompt_fingerprint(
+                        &audit.source, audit.session_id.as_deref(), &audit.fingerprint,
+                    );
+                }
+            })
+            .await;
         }
     }
 }
@@ -144,7 +157,7 @@ fn prepare_hook_context(path: &str, body: &str) -> (&'static str, String, Option
     let source = query.split('&').find_map(|part| part.strip_prefix("source="))
         // dsh 的注入由 cordis pre-step 插件发起（记忆注入插件），采集走
         // 本地转录扫描而非 Hook payload。
-        .filter(|source| matches!(*source, "claude" | "qoder" | "codex" | "workbuddy" | "dsh" | "gemini" | "antigravity"))
+        .filter(|source| crate::agent_sources::supports_hooks(source))
         .unwrap_or("unknown");
     // 各 Agent 的“每轮提问”事件名不同：Claude 系 UserPromptSubmit、Gemini CLI
     // BeforeAgent、Antigravity PreInvocation，端点内统一按 per-turn 处理。
@@ -154,7 +167,11 @@ fn prepare_hook_context(path: &str, body: &str) -> (&'static str, String, Option
     let per_turn = matches!(event, "UserPromptSubmit" | "BeforeAgent" | "PreInvocation");
     let payload = serde_json::from_str::<Value>(body).ok();
     let session_id = payload.as_ref()
-        .and_then(|value| value.get("session_id").or_else(|| value.get("conversationId")))
+        .and_then(|value| {
+            value.get("session_id")
+                .or_else(|| value.get("conversationId"))
+                .or_else(|| value.get("sessionId"))
+        })
         .and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 256)
         .map(str::to_owned);
     // dsh 的对话沉淀由转录扫描负责，不把插件请求当 Hook 采集事件入账。
@@ -291,18 +308,26 @@ async fn route(
                         .split('&')
                         .find_map(|part| part.strip_prefix("source="))
                 })
-                .filter(|source| matches!(*source, "claude" | "qoder" | "codex" | "workbuddy" | "gemini" | "antigravity"))
+                // dsh 的采集走转录扫描与 /collect/trigger，不接收 Hook 采集回调。
+                .filter(|source| *source != "dsh" && crate::agent_sources::supports_hooks(source))
                 .unwrap_or("unknown");
-            if let Some(ingest) = crate::memory_ingest::ingest_store() {
-                return match ingest.handle_hook(body, source) {
-                    Ok(resp) => ("200 OK", resp.to_string()),
-                    Err(error) => ("400 Bad Request", json!({"error": error}).to_string()),
-                };
+            let (payload, source) = (body.to_string(), source.to_string());
+            let handled = tauri::async_runtime::spawn_blocking(move || {
+                crate::memory_ingest::ingest_store().map(|ingest| ingest.handle_hook(&payload, &source))
+            })
+            .await;
+            match handled {
+                Ok(Some(Ok(resp))) => ("200 OK", resp.to_string()),
+                Ok(Some(Err(error))) => ("400 Bad Request", json!({"error": error}).to_string()),
+                Ok(None) => (
+                    "200 OK",
+                    json!({"status": "ok", "note": "ingest not ready"}).to_string(),
+                ),
+                Err(_) => (
+                    "500 Internal Server Error",
+                    json!({"error": "hook task interrupted"}).to_string(),
+                ),
             }
-            (
-                "200 OK",
-                json!({"status": "ok", "note": "ingest not ready"}).to_string(),
-            )
         }
 
         // Normalized telemetry endpoint for adapters that do not implement the
@@ -364,17 +389,25 @@ async fn route(
                     return ("400 Bad Request", json!({ "error": error }).to_string());
                 }
             };
-            match crate::telemetry_store::shared_store() {
-                Some(store) => match crate::dsh_observe::record_observation(&store, &observation) {
-                    Ok(()) => (
-                        "202 Accepted",
-                        json!({ "status": "recorded", "phase": if matches!(observation.phase, crate::dsh_observe::DshObservationPhase::Start) { "start" } else { "end" } }).to_string(),
-                    ),
-                    Err(error) => ("500 Internal Server Error", json!({ "error": error }).to_string()),
-                },
-                None => (
+            let phase = if matches!(observation.phase, crate::dsh_observe::DshObservationPhase::Start) { "start" } else { "end" };
+            let recorded = tauri::async_runtime::spawn_blocking(move || {
+                crate::telemetry_store::shared_store()
+                    .map(|store| crate::dsh_observe::record_observation(&store, &observation))
+            })
+            .await;
+            match recorded {
+                Ok(Some(Ok(()))) => (
+                    "202 Accepted",
+                    json!({ "status": "recorded", "phase": phase }).to_string(),
+                ),
+                Ok(Some(Err(error))) => ("500 Internal Server Error", json!({ "error": error }).to_string()),
+                Ok(None) => (
                     "503 Service Unavailable",
                     json!({ "error": "telemetry store not ready" }).to_string(),
+                ),
+                Err(_) => (
+                    "500 Internal Server Error",
+                    json!({ "error": "observation task interrupted" }).to_string(),
                 ),
             }
         }
@@ -635,7 +668,13 @@ fn hook_inject_body(source: &str, event: &str, context: String) -> String {
             })
             .to_string()
         }
-    } else if matches!(source, "claude" | "qoder" | "workbuddy" | "gemini") {
+    } else if matches!(
+        source,
+        // ZCode 只解析以 `{` 开头的 JSON；Kimi 的 SessionStart 只注入
+        // hookSpecificOutput.additionalContext；Copilot 以 PascalCase 事件名
+        // 进入 Claude 兼容模式；MiniMax Code 两种形态都接受。
+        "claude" | "qoder" | "workbuddy" | "gemini" | "zcode" | "kimi" | "minimax" | "copilot"
+    ) {
         json!({
             "hookSpecificOutput": {
                 "hookEventName": event,
@@ -665,7 +704,7 @@ mod tests {
 
     #[test]
     fn claude_shape_sources_get_structured_hook_envelope() {
-        for source in ["claude", "qoder", "workbuddy", "gemini"] {
+        for source in ["claude", "qoder", "workbuddy", "gemini", "zcode", "kimi", "minimax", "copilot"] {
             let body = hook_inject_body(source, "SessionStart", "记忆正文".to_string());
             let value: serde_json::Value =
                 serde_json::from_str(&body).expect("envelope must be valid JSON");

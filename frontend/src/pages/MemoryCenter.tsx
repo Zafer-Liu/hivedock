@@ -36,7 +36,7 @@ const memoryKey = (memory: MemoryItem) => memory.id
 
 export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGraph, onOpenPending, onOpenOrganized, onOpenDreaming, onOpenCapture, onOpenInjection, active = true }: { onOpenUsage?: () => void; onOpenGraph?: () => void; onOpenPending?: () => void; onOpenOrganized?: () => void; onOpenDreaming?: () => void; onOpenCapture?: () => void; onOpenInjection?: () => void; active?: boolean }) {
   const { t } = useTranslation()
-  const { memoryDomains, selectedMemoryDomainId, loading, lastSearchResults, lastSearchQuery, lastSearchRetrieval, inventoryRevision, invalidateMemoryViews, ingestStatus, memoryInjectionLogs, checkIngest, loadMemoryLayers, loadMemoryInjectionLogs, organizeConversations, cancelOrganize, importMemoryFolder, search, loadMemoryDomains, setSelectedMemoryDomain, resetL1ForReextraction, updateMemory, deleteMemory, refreshImportance, setMemoryPinned, hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, agentSources, loadAgentSources } = useMemoryFields('memoryDomains', 'selectedMemoryDomainId', 'loading', 'lastSearchResults', 'lastSearchQuery', 'lastSearchRetrieval', 'inventoryRevision', 'invalidateMemoryViews', 'ingestStatus', 'memoryInjectionLogs', 'checkIngest', 'loadMemoryLayers', 'loadMemoryInjectionLogs', 'organizeConversations', 'cancelOrganize', 'importMemoryFolder', 'search', 'loadMemoryDomains', 'setSelectedMemoryDomain', 'resetL1ForReextraction', 'updateMemory', 'deleteMemory', 'refreshImportance', 'setMemoryPinned', 'hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'agentSources', 'loadAgentSources')
+  const { memoryDomains, selectedMemoryDomainId, loading, lastSearchResults, lastSearchQuery, lastSearchRetrieval, inventoryRevision, invalidateMemoryViews, ingestStatus, memoryInjectionLogs, checkIngest, loadMemoryLayers, loadMemoryInjectionLogs, organizeConversations, cancelOrganize, importMemoryFolder, search, loadMemoryDomains, setSelectedMemoryDomain, resetL1ForReextraction, updateMemory, deleteMemory, refreshImportance, setMemoryPinned, hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, minimaxHookStatus, kimiHookStatus, copilotHookStatus, zcodeHookStatus, agentSources, loadAgentSources } = useMemoryFields('memoryDomains', 'selectedMemoryDomainId', 'loading', 'lastSearchResults', 'lastSearchQuery', 'lastSearchRetrieval', 'inventoryRevision', 'invalidateMemoryViews', 'ingestStatus', 'memoryInjectionLogs', 'checkIngest', 'loadMemoryLayers', 'loadMemoryInjectionLogs', 'organizeConversations', 'cancelOrganize', 'importMemoryFolder', 'search', 'loadMemoryDomains', 'setSelectedMemoryDomain', 'resetL1ForReextraction', 'updateMemory', 'deleteMemory', 'refreshImportance', 'setMemoryPinned', 'hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'minimaxHookStatus', 'kimiHookStatus', 'copilotHookStatus', 'zcodeHookStatus', 'agentSources', 'loadAgentSources')
   const { importanceRevision } = useMemoryFields('importanceRevision')
   const { memoryMcp, checkMemoryMcp, dshBridge, loadDshBridge } = useMcpFields('memoryMcp', 'checkMemoryMcp', 'dshBridge', 'loadDshBridge')
   const browse = useMemoryBrowse(selectedMemoryDomainId, active, inventoryRevision, memoryDomains, importanceRevision)
@@ -350,7 +350,11 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
       : dshHookStatus,
     gemini: geminiHookStatus,
     antigravity: antigravityHookStatus,
-  }), [codexHookStatus, hookStatus, qoderHookStatus, workbuddyHookStatus, dshBridge, dshHookStatus, geminiHookStatus, antigravityHookStatus])
+    minimax: minimaxHookStatus,
+    kimi: kimiHookStatus,
+    copilot: copilotHookStatus,
+    zcode: zcodeHookStatus,
+  }), [codexHookStatus, hookStatus, qoderHookStatus, workbuddyHookStatus, dshBridge, dshHookStatus, geminiHookStatus, antigravityHookStatus, minimaxHookStatus, kimiHookStatus, copilotHookStatus, zcodeHookStatus])
   const injectionReadyCount = agentSources
     .filter((source) => source.supports_hooks && isInjectionReady(hookStatusByAgent[source.id] ?? null))
     .length

@@ -7,21 +7,20 @@ import { useMcpFields } from '../store/mcpStore'
 import { useTelemetryFields } from '../store/telemetryStore'
 import { useVisiblePolling } from '../hooks/useVisiblePolling'
 import { ErrorRecovery, type RecoveryTarget } from '../components/ErrorRecovery'
-import type { HookStatus } from '../types/memory'
+import type { HookAgentType, HookStatus } from '../types/memory'
 import { MemoryBreadcrumb } from '../components/MemoryBreadcrumb'
 import { displayFullTime, sourceLabel } from '../components/ConversationDialog'
 import { extractionFailure, memoryMessage } from '../lib/memoryMessages'
 import { isCaptureReady, isInjectionReady } from '../lib/memoryAgentStatus'
 
-type HookAgentType = 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'dsh' | 'gemini' | 'antigravity'
 // Gemini CLI 的 BeforeAgent / Antigravity 的 PreInvocation 与 UserPromptSubmit
-// 同为“每轮提问”采集事件。
-const COLLECT_EVENTS = ['UserPromptSubmit', 'PostToolUse', 'Stop', 'BeforeAgent', 'PreInvocation']
+// 同为“每轮提问”采集事件；Gemini CLI 的 AfterAgent 是 Stop 的等价事件。
+const COLLECT_EVENTS = ['UserPromptSubmit', 'PostToolUse', 'Stop', 'BeforeAgent', 'PreInvocation', 'AfterAgent']
 const collectEventCount = (hook: HookStatus | null) => hook?.events.filter(event => COLLECT_EVENTS.includes(event)).length ?? 0
 
 export const MemoryCapture = memo(function MemoryCapture({ onBack, onOpenInjection, active = true }: { onBack: () => void; onOpenInjection: () => void; active?: boolean }) {
   const { t } = useTranslation()
-  const { hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, ingestStatus, agentSources, checkIngest, installHook, uninstallHook, setIngestEnabled, loadAgentSources, setAgentSourceOverride, setAgentSourceScanEnabled } = useMemoryFields('hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'ingestStatus', 'agentSources', 'checkIngest', 'installHook', 'uninstallHook', 'setIngestEnabled', 'loadAgentSources', 'setAgentSourceOverride', 'setAgentSourceScanEnabled')
+  const { hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, minimaxHookStatus, kimiHookStatus, copilotHookStatus, zcodeHookStatus, ingestStatus, agentSources, checkIngest, installHook, uninstallHook, setIngestEnabled, loadAgentSources, setAgentSourceOverride, setAgentSourceScanEnabled } = useMemoryFields('hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'minimaxHookStatus', 'kimiHookStatus', 'copilotHookStatus', 'zcodeHookStatus', 'ingestStatus', 'agentSources', 'checkIngest', 'installHook', 'uninstallHook', 'setIngestEnabled', 'loadAgentSources', 'setAgentSourceOverride', 'setAgentSourceScanEnabled')
   // dsh 的采集/注入由独立桥接插件接管，状态与操作走 dsh_bridge 命令。
   const { dshBridge, loadDshBridge, setDshBridge } = useMcpFields('dshBridge', 'loadDshBridge', 'setDshBridge')
   const { telemetryEvents, checkTelemetry } = useTelemetryFields('telemetryEvents', 'checkTelemetry')
@@ -68,6 +67,10 @@ export const MemoryCapture = memo(function MemoryCapture({ onBack, onOpenInjecti
       : dshHookStatus,
     gemini: geminiHookStatus,
     antigravity: antigravityHookStatus,
+    minimax: minimaxHookStatus,
+    kimi: kimiHookStatus,
+    copilot: copilotHookStatus,
+    zcode: zcodeHookStatus,
   }
   const readyCount = agentSources.filter(source => isCaptureReady(source, hookStatusByAgent[source.id])).length
 
@@ -185,14 +188,14 @@ export const MemoryCapture = memo(function MemoryCapture({ onBack, onOpenInjecti
                     ? <span className="text-xs text-slate-500">{t('memory.capture.statusChecking')}</span>
                     : hook.installed && (collectEventCount(hook) > 0 || isInjectionReady(hook))
                     ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-1 text-xs text-emerald-600 dark:text-emerald-400" title={t('memory.capture.captureEventsTitle', { events: hook.events.filter((event) => COLLECT_EVENTS.includes(event) || event === 'agent/pre-step').join(' / ') || t('memory.capture.captureEventsNone') })}><CheckCircle2 size={12} />{collectEventCount(hook) > 0 ? t('memory.capture.hookInstalled', { count: collectEventCount(hook) }) : t('memory.capture.pluginInstalled')}</span>
-                    : hook.installed
+                    : hook.installed || hook.events.length > 0
                       ? <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-1 text-xs text-amber-700 dark:text-amber-300"><XCircle size={12} />{t('memory.capture.hookNeedsRepair')}</span>
                     : <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-500 dark:bg-slate-700 dark:text-slate-400"><XCircle size={12} />{t('memory.capture.hookNotInstalled')}</span>
                 ) : null}
                 {supportsHook && hook && (
                   hook.installed && (collectEventCount(hook) > 0 || isInjectionReady(hook))
                     ? <button onClick={() => { void handleHookUninstall(source.id as HookAgentType, source.label) }} disabled={working} className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700">{working ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> : <X size={13} />}{t('memory.capture.uninstallHook')}</button>
-                    : <button onClick={() => { void handleHookInstall(source.id as HookAgentType, source.label) }} disabled={working} className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-sky-500 disabled:opacity-50">{working ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> : <Zap size={13} />}{t(hook.installed ? 'memory.capture.repairHook' : 'memory.capture.installHook')}</button>
+                    : <button onClick={() => { void handleHookInstall(source.id as HookAgentType, source.label) }} disabled={working} className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-sky-500 disabled:opacity-50">{working ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> : <Zap size={13} />}{t(hook.installed || hook.events.length > 0 ? 'memory.capture.repairHook' : 'memory.capture.installHook')}</button>
                 )}
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">

@@ -5,7 +5,7 @@ import { useMcpFields } from '../store/mcpStore'
 import { useMemoryFields } from '../store/memoryStore'
 import { useVisiblePolling } from '../hooks/useVisiblePolling'
 import { ErrorRecovery, type RecoveryTarget } from '../components/ErrorRecovery'
-import type { HookStatus } from '../types/memory'
+import type { HookAgentType, HookStatus } from '../types/memory'
 import type { MemoryMcpTarget } from '../types/mcp'
 import { displayFullTime } from '../components/ConversationDialog'
 import { MemoryBreadcrumb } from '../components/MemoryBreadcrumb'
@@ -13,10 +13,11 @@ import { isInjectionReady } from '../lib/memoryAgentStatus'
 import { activityClient, memoryActivity } from '../lib/memoryActivity'
 import { memoryMessage } from '../lib/memoryMessages'
 
-type HookAgentType = 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'dsh' | 'gemini' | 'antigravity'
 const HOOK_AGENTS: { id: HookAgentType; label: string }[] = [
   { id: 'codex', label: 'Codex' }, { id: 'claude', label: 'Claude Code' },
   { id: 'qoder', label: 'Qoder' }, { id: 'workbuddy', label: 'WorkBuddy' },
+  { id: 'minimax', label: 'MiniMax Code' }, { id: 'kimi', label: 'Kimi' },
+  { id: 'copilot', label: 'GitHub Copilot' }, { id: 'zcode', label: 'ZCode' },
   { id: 'dsh', label: 'DeepSeek Harness' },
   { id: 'gemini', label: 'Gemini CLI' }, { id: 'antigravity', label: 'Antigravity' },
 ]
@@ -25,7 +26,7 @@ const activityRow = 'flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-2.5 p
 
 export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCapture, active = true }: { onBack: () => void; onOpenCapture: () => void; active?: boolean }) {
   const { t } = useTranslation()
-  const { hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, agentSources, memoryInjectionLogs, memoryInjectionStats, checkIngest, installHook, loadAgentSources, loadMemoryInjectionLogs, loadInjectionStats, setAgentSourceScanEnabled } = useMemoryFields('hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'agentSources', 'memoryInjectionLogs', 'memoryInjectionStats', 'checkIngest', 'installHook', 'loadAgentSources', 'loadMemoryInjectionLogs', 'loadInjectionStats', 'setAgentSourceScanEnabled')
+  const { hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, minimaxHookStatus, kimiHookStatus, copilotHookStatus, zcodeHookStatus, agentSources, memoryInjectionLogs, memoryInjectionStats, checkIngest, installHook, loadAgentSources, loadMemoryInjectionLogs, loadInjectionStats, setAgentSourceScanEnabled } = useMemoryFields('hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'minimaxHookStatus', 'kimiHookStatus', 'copilotHookStatus', 'zcodeHookStatus', 'agentSources', 'memoryInjectionLogs', 'memoryInjectionStats', 'checkIngest', 'installHook', 'loadAgentSources', 'loadMemoryInjectionLogs', 'loadInjectionStats', 'setAgentSourceScanEnabled')
   const { memoryMcp, checkMemoryMcp, installMemoryMcp, uninstallMemoryMcp, dshBridge, loadDshBridge, setDshBridge } = useMcpFields('memoryMcp', 'checkMemoryMcp', 'installMemoryMcp', 'uninstallMemoryMcp', 'dshBridge', 'loadDshBridge', 'setDshBridge')
   const [hookAction, setHookAction] = useState<string | null>(null)
   const [mcpAction, setMcpAction] = useState<string | null>(null)
@@ -57,6 +58,7 @@ export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCap
     codex: codexHookStatus, claude: hookStatus, qoder: qoderHookStatus, workbuddy: workbuddyHookStatus,
     dsh: dshHookStatus,
     gemini: geminiHookStatus, antigravity: antigravityHookStatus,
+    minimax: minimaxHookStatus, kimi: kimiHookStatus, copilot: copilotHookStatus, zcode: zcodeHookStatus,
   }
   // agentSources 的 id 与共享记忆 MCP 的目标 id 并不一致，按来源映射。
   // Claude 的 CLI 与 Desktop 是两份独立配置，分别显示；Codex 两端共用 config.toml，只显示一个真实状态。

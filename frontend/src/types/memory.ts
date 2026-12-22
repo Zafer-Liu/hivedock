@@ -409,6 +409,9 @@ export interface IngestLog {
   detail: string
 }
 
+/** 可安装记忆 Hook（或等价注入插件）的 Agent；dsh 走 cordis 注入插件。 */
+export type HookAgentType = 'claude' | 'qoder' | 'codex' | 'workbuddy' | 'minimax' | 'kimi' | 'copilot' | 'zcode' | 'dsh' | 'gemini' | 'antigravity'
+
 export interface HookStatus {
   installed: boolean
   agent_type: string
