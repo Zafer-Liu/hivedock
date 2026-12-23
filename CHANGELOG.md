@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.3.0](https://github.com/Zafer-Liu/hivedock/compare/v2.2.1...v2.3.0) (2026-12-23)
+
+### Features
+
+* **memory:** add 2026 annual letter and immediate local ledger auto-scan ([e13f2b5](https://github.com/Zafer-Liu/hivedock/commit/e13f2b5625233d8c9293892c48480f1191e0a1e4))
+
 ## [2.2.1](https://github.com/Zafer-Liu/hivedock/compare/v2.2.0...v2.2.1) (2026-12-22)
 
 ### Bug Fixes
