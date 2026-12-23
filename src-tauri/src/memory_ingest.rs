@@ -28,7 +28,10 @@ mod zcode_sessions;
 mod tests;
 pub use hooks::HookStatus;
 pub use layers::{AutoRefreshConfig, MemoryLayerRunResult, start_l2_l3_refresh_scheduler};
-pub(crate) use transcript_readers::{backfill_conversations_impl, collect_dsh_session, dsh_session_uuid};
+pub(crate) use transcript_readers::{
+    backfill_conversations_impl, backfill_conversations_with_store, collect_dsh_session,
+    dsh_session_uuid,
+};
 #[cfg(test)]
 use hooks::*;
 use layers::*;
@@ -1196,9 +1199,29 @@ pub async fn memory_layer_documents(
     telemetry.memory_layer_documents(&layer, 12)
 }
 
+pub(crate) fn connected_agent_count() -> u32 {
+    let mut count = 0u32;
+    for id in crate::agent_sources::AGENT_SOURCE_IDS {
+        let connected = if id == "dsh" {
+            crate::dsh_bridge::dsh_bridge_status().installed
+                || hooks::hook_status_for(id.to_string())
+                    .is_ok_and(|s| s.installed || !s.events.is_empty())
+        } else {
+            hooks::hook_status_for(id.to_string())
+                .is_ok_and(|s| s.installed || !s.events.is_empty())
+        };
+        if connected {
+            count += 1;
+        }
+    }
+    count
+}
+
 #[tauri::command]
-pub fn memory_hook_install(agent_type: String) -> Result<Vec<String>, String> {
-    hooks::install_hook_for(agent_type)
+pub fn memory_hook_install(app: tauri::AppHandle, agent_type: String) -> Result<Vec<String>, String> {
+    let events = hooks::install_hook_for(agent_type)?;
+    crate::telemetry_store::trigger_local_ledger_scan(app);
+    Ok(events)
 }
 
 #[tauri::command]

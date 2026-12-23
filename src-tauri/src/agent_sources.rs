@@ -851,6 +851,7 @@ pub async fn agent_sources_list() -> Result<Vec<AgentSourceInfo>, String> {
 /// 设置或清除某个 Agent 的跨设备路径覆盖。两个字段都传 None/空即恢复自动探测。
 #[tauri::command]
 pub fn agent_source_set_override(
+    app: tauri::AppHandle,
     id: String,
     transcript_roots: Option<Vec<String>>,
     config_home: Option<String>,
@@ -885,11 +886,15 @@ pub fn agent_source_set_override(
         );
     }
     write_overrides(&overrides)?;
-    agent_source_info(&id).ok_or_else(|| format!("暂不支持的 Agent 来源：{id}"))
+    let info = agent_source_info(&id).ok_or_else(|| format!("暂不支持的 Agent 来源：{id}"))?;
+    if transcript_scan_enabled(&id) {
+        crate::telemetry_store::trigger_local_ledger_scan(app);
+    }
+    Ok(info)
 }
 
 #[tauri::command]
-pub fn agent_source_set_scan_enabled(id: String, enabled: bool) -> Result<AgentSourceInfo, String> {
+pub fn agent_source_set_scan_enabled(app: tauri::AppHandle, id: String, enabled: bool) -> Result<AgentSourceInfo, String> {
     if !is_supported_source(&id) {
         return Err(format!("暂不支持本地转录扫描：{id}"));
     }
@@ -900,7 +905,11 @@ pub fn agent_source_set_scan_enabled(id: String, enabled: bool) -> Result<AgentS
         overrides.remove(&id);
     }
     write_overrides(&overrides)?;
-    agent_source_info(&id).ok_or_else(|| format!("暂不支持的 Agent 来源：{id}"))
+    let info = agent_source_info(&id).ok_or_else(|| format!("暂不支持的 Agent 来源：{id}"))?;
+    if enabled {
+        crate::telemetry_store::trigger_local_ledger_scan(app);
+    }
+    Ok(info)
 }
 
 #[cfg(test)]

@@ -20,6 +20,7 @@ pub enum ModelPurpose {
     ProfileBuild,
     ConnectionTest,
     Interactive,
+    AnnualLetter,
 }
 
 #[derive(Clone, Debug)]

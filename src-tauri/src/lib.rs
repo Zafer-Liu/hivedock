@@ -1,6 +1,7 @@
 mod agent_cli;
 mod agent_http;
 mod agent_sources;
+mod annual_letter;
 mod app_paths;
 mod backup;
 mod baidu_gateway;
@@ -302,6 +303,12 @@ pub fn run() {
             memory_dreaming::memory_dreaming_delete,
             memory_dreaming::memory_dreaming_clear,
             memory_dreaming::memory_dreaming_undo,
+            annual_letter::memory_annual_letter_overview,
+            annual_letter::memory_annual_letter_start,
+            annual_letter::memory_annual_letter_cancel,
+            annual_letter::memory_annual_letter_delete,
+            annual_letter::memory_annual_letter_export_markdown,
+            annual_letter::memory_annual_letter_export_png,
             memory_backend::memory_importance_refresh,
             memory_backend::memory_importance_list,
             memory_backend::memory_importance_set_pinned,
@@ -382,6 +389,7 @@ pub fn run() {
             telemetry_mcp_failed_calls,
             memory_injection_stats,
             memory_ingest::telemetry_backfill_conversations,
+            telemetry_store::telemetry_scan_local_ledger,
             // Shared Skill registry
             skill_scan,
             skill_list,

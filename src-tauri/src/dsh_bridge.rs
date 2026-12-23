@@ -778,12 +778,16 @@ pub fn dsh_bridge_status() -> DshBridgeStatus {
 }
 
 #[tauri::command]
-pub async fn dsh_bridge_set(enabled: bool) -> Result<DshBridgeStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+pub async fn dsh_bridge_set(app: tauri::AppHandle, enabled: bool) -> Result<DshBridgeStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(move || {
         with_bridge_operation(if enabled { install_impl } else { uninstall_impl })
     })
     .await
-    .map_err(|_| "dsh 桥接任务中断".to_string())?
+    .map_err(|_| "dsh 桥接任务中断".to_string())??;
+    if enabled {
+        crate::telemetry_store::trigger_local_ledger_scan(app);
+    }
+    Ok(status)
 }
 
 #[tauri::command]

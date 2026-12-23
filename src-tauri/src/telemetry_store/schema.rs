@@ -53,6 +53,29 @@ fn open_existing_for_mcp_relay_at(path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
+#[cfg(test)]
+pub(super) fn open_existing_for_live_test() -> Result<Connection, String> {
+    let path = crate::app_paths::config_root()?.join("telemetry.sqlite3");
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("live test database unavailable: {e}"))?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))
+        .map_err(|e| e.to_string())?;
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if version != SCHEMA_VERSION {
+        return Err(format!(
+            "live test schema mismatch: got {version}, expected {SCHEMA_VERSION}"
+        ));
+    }
+    conn.pragma_update(None, "foreign_keys", true)
+        .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
 /// A capability can only refer to an already initialized store. Evidence reads
 /// must not migrate, probe-write, or recover unrelated model jobs on a request.
 pub(super) fn open_existing_for_evidence(budget: &crate::memory_retrieval::RecallBudget) -> Result<Connection, String> {
@@ -703,6 +726,38 @@ mod tests {
     }
 
     #[test]
+    fn version_nineteen_upgrade_adds_annual_letters_without_rewriting_existing_data() {
+        let conn = initialize_database(Connection::open_in_memory().unwrap()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO local_memory_items
+                 (id, source_event_key, ordinal, memory, memory_type, durability, source,
+                  session_id, created_at, updated_at)
+             VALUES ('local-l1:keep', 'ev-keep', 0, 'Keep me intact', 'fact',
+                     'short_term', 'test', 's-keep', '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z');
+             DROP TABLE annual_letters;
+             DROP TABLE annual_letter_monthly_summaries;
+             PRAGMA user_version=19;",
+        ).unwrap();
+        let conn = initialize_database(conn).unwrap();
+        assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        let letters_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'annual_letters')",
+            [], |r| r.get(0),
+        ).unwrap();
+        let monthly_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'annual_letter_monthly_summaries')",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert!(letters_exists);
+        assert!(monthly_exists);
+        let kept: String = conn.query_row(
+            "SELECT memory FROM local_memory_items WHERE id = 'local-l1:keep'",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(kept, "Keep me intact");
+    }
+
+    #[test]
     fn rejects_read_only_connections_without_changing_existing_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("telemetry.sqlite3");
@@ -726,7 +781,7 @@ mod tests {
 }
 
 /// Increment whenever a durable table, column, trigger or data migration changes.
-pub(super) const SCHEMA_VERSION: i64 = 19;
+pub(super) const SCHEMA_VERSION: i64 = 20;
 
 pub(crate) const fn supported_schema_version() -> i64 {
     SCHEMA_VERSION
@@ -744,7 +799,12 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
     if current > SCHEMA_VERSION {
         return Err(format!("数据库结构版本 {current} 高于当前应用支持的 {SCHEMA_VERSION}，请更新应用"));
     }
-    if current == SCHEMA_VERSION && super::dream_health::effects_present(&conn)? { return Ok(conn); }
+    if current == SCHEMA_VERSION
+        && super::dream_health::effects_present(&conn)?
+        && super::annual_letter::table_present(&conn)?
+    {
+        return Ok(conn);
+    }
 
     let _migration = crate::startup::phase("database.schema_migration");
     // Serialize upgrading processes, then recheck after acquiring the writer.
@@ -824,6 +884,9 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
         }
         if current < 18 {
             super::dream_control::remove_stored_excerpts(&conn)?;
+        }
+        if current < 20 || !super::annual_letter::table_present(&conn)? {
+            super::annual_letter::initialize(&conn)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|error| error.to_string())?;
         conn.execute_batch("COMMIT").map_err(|error| error.to_string())

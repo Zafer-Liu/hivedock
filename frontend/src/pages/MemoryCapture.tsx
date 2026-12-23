@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, FileText, FolderOpen, History, Loader2, RefreshCw, Webhook, X, XCircle, Zap } from 'lucide-react'
 import { useMemoryFields } from '../store/memoryStore'
@@ -35,6 +36,16 @@ export const MemoryCapture = memo(function MemoryCapture({ onBack, onOpenInjecti
   useEffect(() => {
     if (active) void Promise.allSettled([loadAgentSources(), checkTelemetry({ limit: 50, events: true }), loadDshBridge()])
   }, [active, loadAgentSources, checkTelemetry, loadDshBridge])
+  useEffect(() => {
+    if (!active) return
+    const sub = listen('telemetry-updated', () => {
+      void checkTelemetry({ limit: 50, events: true })
+      void checkIngest({ hooks: false })
+    })
+    return () => {
+      void sub.then(unlisten => unlisten())
+    }
+  }, [active, checkTelemetry, checkIngest])
   useVisiblePolling(checkIngest, 10_000, active)
 
   function flash(kind: 'ok' | 'err', text: string, recovery?: RecoveryTarget) {

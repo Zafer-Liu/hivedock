@@ -1,0 +1,375 @@
+/* Heirloom stationery design system for Annual Letters (年度来信). */
+
+@font-face {
+  font-family: "YangRenDongZhuShi";
+  src: url("../assets/fonts/yangrendong-zhushi.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --letter-font-handwriting: "YangRenDongZhuShi", "Kaiti SC", "STKaiti", "KaiTi", "Source Han Serif SC", "Noto Serif SC", Georgia, serif;
+  --letter-font-serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  --letter-paper: #fdfaf3;
+  --letter-paper-glow: rgba(196, 152, 92, 0.09);
+  --letter-paper-edge: #e2d5bf;
+  --letter-paper-soft: #efe7d8;
+  --letter-ink: #2a2219;
+  --letter-ink-muted: #6e6151;
+  --letter-seal: #9a5b13;
+  --letter-seal-soft: rgba(154, 91, 19, 0.1);
+  --letter-quote-bg: #f6efe2;
+  --letter-shadow: 0 18px 48px rgba(38, 30, 20, 0.08), 0 2px 10px rgba(38, 30, 20, 0.04);
+  --letter-envelope-bg: #f6efe1;
+}
+
+.dark {
+  --letter-paper: #1e1a15;
+  --letter-paper-glow: rgba(230, 182, 92, 0.09);
+  --letter-paper-edge: #3c3226;
+  --letter-paper-soft: #2a231b;
+  --letter-ink: #f0e8dc;
+  --letter-ink-muted: #b0a18e;
+  --letter-seal: #e6b65c;
+  --letter-seal-soft: rgba(230, 182, 92, 0.14);
+  --letter-quote-bg: #262019;
+  --letter-shadow: 0 20px 52px rgba(0, 0, 0, 0.44), 0 2px 10px rgba(0, 0, 0, 0.24);
+  --letter-envelope-bg: #241f18;
+}
+
+:root[data-theme="hive-light"] {
+  --letter-paper: #fdf8ec;
+  --letter-paper-glow: rgba(226, 168, 56, 0.13);
+  --letter-paper-edge: #e1c895;
+  --letter-paper-soft: #f2e5c5;
+  --letter-ink: #2c1f10;
+  --letter-ink-muted: #755d3b;
+  --letter-seal: #a84d08;
+  --letter-seal-soft: rgba(180, 83, 9, 0.1);
+  --letter-quote-bg: #f7ecd1;
+  --letter-shadow: 0 18px 46px rgba(92, 58, 13, 0.11), 0 2px 10px rgba(92, 58, 13, 0.05);
+  --letter-envelope-bg: #f6e8c7;
+}
+
+:root[data-theme="hive-dark"] {
+  --letter-paper: #17130e;
+  --letter-paper-glow: rgba(245, 184, 61, 0.11);
+  --letter-paper-edge: #433422;
+  --letter-paper-soft: #261e15;
+  --letter-ink: #f3ece2;
+  --letter-ink-muted: #b5a28a;
+  --letter-seal: #f5b83d;
+  --letter-seal-soft: rgba(245, 184, 61, 0.14);
+  --letter-quote-bg: #211b13;
+  --letter-shadow: 0 22px 54px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.28);
+  --letter-envelope-bg: #1e1811;
+}
+
+.letter-sheet {
+  position: relative;
+  background-color: var(--letter-paper);
+  background-image: radial-gradient(ellipse 68% 360px at 50% 0%, var(--letter-paper-glow) 0%, transparent 100%);
+  color: var(--letter-ink);
+  border: 1px solid var(--letter-paper-edge);
+  border-radius: 18px;
+  box-shadow: var(--letter-shadow);
+  padding: clamp(36px, 5.5vw, 68px) clamp(28px, 6vw, 72px);
+}
+
+.letter-envelope-card {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--letter-paper);
+  background-image:
+    radial-gradient(ellipse 75% 280px at 50% 0%, var(--letter-paper-glow) 0%, transparent 100%),
+    linear-gradient(180deg, var(--letter-paper) 0%, var(--letter-envelope-bg) 100%);
+  color: var(--letter-ink);
+  border: 1px solid var(--letter-paper-edge);
+  border-radius: 20px;
+  box-shadow: var(--letter-shadow);
+}
+
+.letter-envelope-flap {
+  position: absolute;
+  inset: 0 0 auto 0;
+  width: 100%;
+  height: 150px;
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+.letter-medallion {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 9999px;
+  background: var(--letter-paper);
+  border: 1px solid var(--letter-paper-edge);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.06);
+}
+
+.letter-letterhead-rule {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  width: 100%;
+  max-width: 360px;
+}
+
+.letter-letterhead-rule::before,
+.letter-letterhead-rule::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--letter-paper-edge);
+}
+
+.letter-diamond {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  transform: rotate(45deg);
+  background: var(--letter-seal);
+  opacity: 0.8;
+}
+
+.letter-title {
+  font-family: var(--letter-font-handwriting);
+  font-size: clamp(1.5rem, 2.8vw, 1.95rem);
+  font-weight: 400;
+  line-height: 1.42;
+  letter-spacing: 0.04em;
+  color: var(--letter-ink);
+  text-wrap: balance;
+}
+
+.letter-sheet[data-font="serif"] .letter-title {
+  font-family: var(--letter-font-serif);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.letter-sheet[data-font="sans"] .letter-title {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.letter-prose {
+  font-size: 16.5px;
+  line-height: 2.05;
+  letter-spacing: 0.02em;
+  color: var(--letter-ink);
+  font-feature-settings: "kern" 1;
+  text-rendering: optimizeLegibility;
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.letter-prose[data-font="handwriting"] {
+  font-family: var(--letter-font-handwriting);
+  font-size: 17.5px;
+  line-height: 2.08;
+  letter-spacing: 0.025em;
+}
+
+.letter-prose[data-font="handwriting"] > h2,
+.letter-prose[data-font="handwriting"] > h3 {
+  font-weight: 400;
+}
+
+.letter-prose[data-font="serif"] {
+  font-family: var(--letter-font-serif);
+}
+
+.letter-prose[data-font="sans"] {
+  font-family: var(--font-sans);
+}
+
+.letter-prose > h1 {
+  display: none;
+}
+
+.letter-prose > h2 {
+  font-size: 1.2rem;
+  font-weight: 700;
+  line-height: 1.5;
+  margin: 2.1rem 0 0.9rem;
+  color: var(--letter-ink);
+}
+
+.letter-prose > h3 {
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.55;
+  margin: 1.65rem 0 0.7rem;
+  color: var(--letter-ink);
+}
+
+.letter-prose > p {
+  margin: 0 0 1.28em;
+  text-align: justify;
+  text-justify: inter-ideograph;
+  text-align-last: left;
+}
+
+.letter-prose > p:last-child {
+  margin-bottom: 0;
+}
+
+.letter-prose > ul,
+.letter-prose > ol {
+  margin: 0.85rem 0 1.35rem;
+  padding-left: 1.5rem;
+}
+
+.letter-prose > ul {
+  list-style: disc;
+}
+
+.letter-prose > ol {
+  list-style: decimal;
+}
+
+.letter-prose li {
+  margin-bottom: 0.45rem;
+  text-align: justify;
+  text-justify: inter-ideograph;
+  text-align-last: left;
+}
+
+.letter-prose blockquote {
+  position: relative;
+  margin: 1.85rem 0;
+  padding: 1.25rem 2.35rem;
+  background: var(--letter-quote-bg);
+  border: 1px solid var(--letter-paper-edge);
+  border-radius: 12px;
+  color: var(--letter-ink);
+  font-style: normal;
+}
+
+.letter-prose blockquote::before {
+  content: "“";
+  position: absolute;
+  left: 0.78rem;
+  top: 0.42rem;
+  font-family: Georgia, serif;
+  font-size: 2rem;
+  line-height: 1;
+  color: var(--letter-seal);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.letter-prose blockquote::after {
+  content: "”";
+  position: absolute;
+  right: 0.78rem;
+  bottom: 0.15rem;
+  font-family: Georgia, serif;
+  font-size: 2rem;
+  line-height: 1;
+  color: var(--letter-seal);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.letter-prose blockquote > p {
+  margin: 0;
+  text-align: justify;
+  text-justify: inter-ideograph;
+  text-align-last: left;
+}
+
+.letter-prose hr {
+  border: 0;
+  border-top: 1px solid var(--letter-paper-edge);
+  margin: 2rem auto;
+  width: 30%;
+}
+
+.letter-prose strong {
+  font-weight: 700;
+  color: var(--letter-ink);
+}
+
+.letter-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--letter-quote-bg);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+
+.letter-prose a {
+  color: var(--letter-seal);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.letter-signoff {
+  margin-top: 2.5rem;
+  padding-top: 1.25rem;
+  text-align: right;
+  font-family: var(--letter-font-handwriting);
+}
+
+.letter-sheet[data-font="handwriting"] .letter-signoff > p:first-child {
+  font-weight: 400;
+  font-size: 16.5px;
+}
+
+.letter-sheet[data-font="serif"] .letter-signoff {
+  font-family: var(--letter-font-serif);
+}
+
+.letter-sheet[data-font="sans"] .letter-signoff {
+  font-family: var(--font-sans);
+}
+
+.letter-writing-pulse {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.letter-writing-pulse > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--letter-seal);
+  animation: letter-dot-fade 1.6s ease-in-out infinite;
+}
+
+.letter-writing-pulse > span:nth-child(2) {
+  animation-delay: 0.25s;
+}
+
+.letter-writing-pulse > span:nth-child(3) {
+  animation-delay: 0.5s;
+}
+
+.letter-floating-notice {
+  background: var(--letter-paper);
+  color: var(--letter-ink);
+  border: 1px solid var(--letter-paper-edge);
+  border-radius: 14px;
+  box-shadow: var(--letter-shadow);
+}
+
+@keyframes letter-dot-fade {
+  0%, 100% { opacity: 0.26; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .letter-writing-pulse > span {
+    animation: none;
+    opacity: 0.85;
+  }
+}

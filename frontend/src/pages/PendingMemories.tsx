@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import {
   ArrowLeft, Brain, CheckCircle2, Clock3, Loader2, MessagesSquare, RefreshCw, RotateCcw, XCircle, X,
 } from 'lucide-react'
@@ -44,6 +45,16 @@ export const PendingMemories = memo(function PendingMemories({ onBack, active = 
   useEffect(() => {
     if (active) void reload()
   }, [reload, active])
+  useEffect(() => {
+    if (!active) return
+    const sub = listen('telemetry-updated', () => {
+      void reload()
+      void refreshCounts()
+    })
+    return () => {
+      void sub.then(unlisten => unlisten())
+    }
+  }, [active, reload, refreshCounts])
   useVisiblePolling(refreshIngestStatus, 2_000, active)
   useVisiblePolling(refreshCounts, 10_000, active)
 

@@ -609,6 +609,14 @@ pub(crate) fn memory_extraction_provider_by_id(id: &str) -> Result<LlmProvider, 
     Ok(provider)
 }
 
+pub(crate) fn enabled_provider_by_id(id: &str) -> Result<LlmProvider, String> {
+    let provider = resolve_saved_provider(id)?;
+    if !provider.enabled || provider.api_key.trim().is_empty() || provider.model.trim().is_empty() {
+        return Err("所选模型未启用、未填写模型 ID 或缺少 API Key".into());
+    }
+    Ok(provider)
+}
+
 /// Read only the selected registry metadata for a paused Dreaming review. A
 /// status poll must not migrate settings, unlock the vault or start a request.
 pub(crate) fn memory_review_budget_target(conn: &rusqlite::Connection) -> Option<(String, String, u64)> {
@@ -660,6 +668,18 @@ pub async fn complete(
     complete_classified(provider, messages, output_limit, context).await.map_err(|error| error.message)
 }
 
+pub async fn complete_with_temperature(
+    provider: &LlmProvider,
+    messages: &[serde_json::Value],
+    output_limit: Option<u32>,
+    temperature: Option<f32>,
+    context: crate::llm_trace::ModelContext,
+) -> Result<ModelResponse, String> {
+    complete_classified_with_options(provider, messages, output_limit, temperature, context)
+        .await
+        .map_err(|error| error.message)
+}
+
 #[derive(Debug)]
 pub(crate) struct CompletionError {
     // Local persistence failures must never be mistaken for network failures.
@@ -682,10 +702,20 @@ pub(crate) async fn complete_classified(
     output_limit: Option<u32>,
     context: crate::llm_trace::ModelContext,
 ) -> Result<ModelResponse, CompletionError> {
+    complete_classified_with_options(provider, messages, output_limit, None, context).await
+}
+
+pub(crate) async fn complete_classified_with_options(
+    provider: &LlmProvider,
+    messages: &[serde_json::Value],
+    output_limit: Option<u32>,
+    temperature: Option<f32>,
+    context: crate::llm_trace::ModelContext,
+) -> Result<ModelResponse, CompletionError> {
     let mut trace = crate::llm_trace::ModelTrace::start(
         provider, context, crate::telemetry_store::shared_store(),
     )?;
-    complete_traced_classified(provider, messages, output_limit, &mut trace).await
+    complete_traced_classified(provider, messages, output_limit, temperature, &mut trace).await
 }
 
 #[cfg(test)]
@@ -695,16 +725,17 @@ pub(crate) async fn complete_traced(
     output_limit: Option<u32>,
     trace: &mut crate::llm_trace::ModelTrace,
 ) -> Result<ModelResponse, String> {
-    complete_traced_classified(provider, messages, output_limit, trace).await.map_err(|error| error.message)
+    complete_traced_classified(provider, messages, output_limit, None, trace).await.map_err(|error| error.message)
 }
 
 async fn complete_traced_classified(
     provider: &LlmProvider,
     messages: &[serde_json::Value],
     output_limit: Option<u32>,
+    temperature: Option<f32>,
     trace: &mut crate::llm_trace::ModelTrace,
 ) -> Result<ModelResponse, CompletionError> {
-    let result = send_text_request(provider, messages, output_limit, trace).await;
+    let result = send_text_request(provider, messages, output_limit, temperature, trace).await;
     trace.finish(result.as_ref().err().map(|e| e.kind))?;
     result.map(|text| ModelResponse { text, request: trace.snapshot.clone() }).map_err(|error| CompletionError {
         kind: error.kind,
@@ -759,7 +790,11 @@ fn text_request_timeout(is_minimax: bool, purpose: crate::llm_trace::ModelPurpos
     // Refinement includes relational review and can take longer than extraction.
     // Its orchestration layer retains the tighter per-call and whole-batch caps.
     std::time::Duration::from_secs(if is_minimax { 600 }
-        else if purpose == crate::llm_trace::ModelPurpose::MemoryReview { 300 }
+        else if matches!(
+            purpose,
+            crate::llm_trace::ModelPurpose::MemoryReview
+                | crate::llm_trace::ModelPurpose::AnnualLetter
+        ) { 300 }
         else { 120 })
 }
 
@@ -768,7 +803,11 @@ fn text_request_timeout(is_minimax: bool, purpose: crate::llm_trace::ModelPurpos
 pub(crate) fn text_output_limit(provider: &LlmProvider, purpose: crate::llm_trace::ModelPurpose) -> u32 {
     provider.max_output_tokens.unwrap_or_else(|| {
         if is_minimax_provider(provider) { 16_384 }
-        else if purpose == crate::llm_trace::ModelPurpose::MemoryReview { 8_192 }
+        else if matches!(
+            purpose,
+            crate::llm_trace::ModelPurpose::MemoryReview
+                | crate::llm_trace::ModelPurpose::AnnualLetter
+        ) { 8_192 }
         else { 1024 }
     })
 }
@@ -781,6 +820,7 @@ async fn send_text_request(
     provider: &LlmProvider,
     messages: &[serde_json::Value],
     output_limit: Option<u32>,
+    temperature: Option<f32>,
     trace: &mut crate::llm_trace::ModelTrace,
 ) -> Result<String, ModelFailure> {
     let is_minimax = is_minimax_provider(provider);
@@ -791,7 +831,7 @@ async fn send_text_request(
     let mut body = serde_json::json!({
         "model": provider.model,
         "messages": messages,
-        "temperature": 0.1,
+        "temperature": temperature.unwrap_or(0.1),
         "max_tokens": max_output_tokens,
     });
     if is_minimax {
@@ -885,6 +925,7 @@ async fn send_text_request(
         .pointer("/choices/0/finish_reason")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("unknown");
+    let is_annual_letter = trace.snapshot.purpose == crate::llm_trace::ModelPurpose::AnnualLetter;
     let content = value
         .pointer("/choices/0/message/content")
         .and_then(serde_json::Value::as_str)
@@ -895,6 +936,8 @@ async fn send_text_request(
         .ok_or_else(|| failure("empty_content", {
             if is_minimax {
                 format!("MiniMax 未返回最终文本（结束原因：{finish_reason}）。已启用 reasoning_split；请检查模型名称与服务端额度后重试")
+            } else if is_annual_letter {
+                format!("所选模型未返回信件正文（结束原因：{finish_reason}）")
             } else {
                 format!("记忆提取模型未返回最终文本（结束原因：{finish_reason}）")
             }
@@ -903,6 +946,8 @@ async fn send_text_request(
     (!answer.trim().is_empty()).then_some(answer).ok_or_else(|| failure("empty_content", {
         if is_minimax {
             format!("MiniMax 最终文本在思考过滤后为空（结束原因：{finish_reason}）。请提高最大输出 Token 或稍后重试")
+        } else if is_annual_letter {
+            format!("所选模型仅返回了思考内容，未返回信件正文（结束原因：{finish_reason}）")
         } else {
             format!("记忆提取模型仅返回了思考内容，未返回最终文本（结束原因：{finish_reason}）")
         }
@@ -1428,7 +1473,7 @@ mod request_evidence_tests {
             let (provider, server) = upstream_with_headers(status, &body, "Retry-After: 90\r\n");
             let store = Arc::new(TelemetryStore::in_memory());
             let mut trace = ModelTrace::start(&provider, ModelContext::new(ModelPurpose::MemoryReview), Some(store.clone())).unwrap();
-            let error = complete_traced_classified(&provider, &[], None, &mut trace).await.unwrap_err();
+            let error = complete_traced_classified(&provider, &[], None, None, &mut trace).await.unwrap_err();
             server.join().unwrap();
             assert_eq!(error.http_status, Some(status));
             assert_eq!(error.retry_after_seconds, Some(90));
@@ -1449,7 +1494,7 @@ mod request_evidence_tests {
         for (status, body) in [(503, "<html>private gateway failure</html>"), (429, r#"{"usage":{"prompt_tokens":12,"private"#)] {
             let (provider, server) = upstream_with_headers(status, body, "Retry-After: 90\r\n");
             let mut trace = ModelTrace::start(&provider, ModelContext::new(ModelPurpose::MemoryReview), None).unwrap();
-            let error = complete_traced_classified(&provider, &[], None, &mut trace).await.unwrap_err();
+            let error = complete_traced_classified(&provider, &[], None, None, &mut trace).await.unwrap_err();
             server.join().unwrap();
             assert_eq!(error.http_status, Some(status));
             assert_eq!(error.retry_after_seconds, Some(90));
@@ -1457,6 +1502,30 @@ mod request_evidence_tests {
             assert_eq!(trace.snapshot.error_kind.as_deref(), Some("http"));
             assert!(!error.message.contains("private"));
         }
+    }
+
+    #[tokio::test]
+    async fn annual_letter_uses_custom_temperature_and_extended_budget_and_timeout() {
+        let body = json!({
+            "model": "letter-model",
+            "choices": [{"finish_reason": "stop", "message": {"content": "Dear you"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        }).to_string();
+        let (mut provider, server) = upstream(200, &body);
+        provider.model = "letter-model".into();
+        provider.max_output_tokens = None;
+        let mut trace = ModelTrace::start(&provider, ModelContext::new(ModelPurpose::AnnualLetter), None).unwrap();
+        let result = complete_traced_classified(&provider, &[json!({"role": "user", "content": "hi"})], None, Some(0.75), &mut trace).await.unwrap();
+        assert_eq!(result.text, "Dear you");
+        let sent = server.join().unwrap();
+        let temp = sent["temperature"].as_f64().unwrap();
+        assert!((temp - 0.75).abs() < 1e-4, "expected 0.75, got {temp}");
+        assert_eq!(sent["max_tokens"], 8_192);
+        assert_eq!(text_request_timeout(false, ModelPurpose::AnnualLetter).as_secs(), 300);
+        assert_eq!(text_request_timeout(true, ModelPurpose::AnnualLetter).as_secs(), 600);
+        let mut minimax = provider.clone();
+        minimax.model = "MiniMax-M1".into();
+        assert_eq!(text_output_limit(&minimax, ModelPurpose::AnnualLetter), 16_384);
     }
 
     #[tokio::test]

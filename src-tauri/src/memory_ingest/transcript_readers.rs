@@ -100,6 +100,13 @@ pub(crate) fn backfill_conversations_impl() -> Result<u32, String> {
     let Some(store) = crate::telemetry_store::shared_store() else {
         return Ok(0);
     };
+    backfill_conversations_with_store(&store, false)
+}
+
+pub(crate) fn backfill_conversations_with_store(
+    store: &crate::telemetry_store::TelemetryStore,
+    force_reconcile: bool,
+) -> Result<u32, String> {
     let mut updated = 0;
     let payloads = store.unannotated_stop_payloads(50)?;
     // Discover once for the whole batch, including multiple hooks referencing
@@ -113,7 +120,7 @@ pub(crate) fn backfill_conversations_impl() -> Result<u32, String> {
             updated += 1;
         }
     }
-    updated += scan_native_transcripts(&store, false)?;
+    updated += scan_native_transcripts(store, force_reconcile)?;
     Ok(updated)
 }
 

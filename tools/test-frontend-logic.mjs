@@ -15,6 +15,18 @@ import {
   createBrowseSection,
   createMemoryBrowseInventory,
 } from '../frontend/src/lib/memoryBrowseInventory.ts'
+import {
+  letterReadingStats,
+  formatMonthSpan,
+  parseLetterBlocks,
+  selectActiveLetterId,
+  defaultPosterThemeForAppTheme,
+  shouldShowAnnualInvite,
+  stripLeadingH1,
+  formatWarmDate,
+  letterNonPunctuationCount,
+  resolveAnnualLetterReadiness,
+} from '../frontend/src/lib/annualLetterFormat.ts'
 
 function makeDreamRun(overrides = {}) {
   return {
@@ -114,6 +126,136 @@ test('dreamingStatus distinguishes screening, active review, slice breaks, and s
   )
   assert.equal(dreamDisplayStatus(makeDreamRun({ status: 'completed' }), null), 'completed')
   assert.equal(dreamDisplayStatus(makeDreamRun({ status: 'paused_user' }), null), 'paused_user')
+})
+
+test('annualLetterFormat computes reading stats, parses markdown blocks, and maps poster themes', () => {
+  const stats = letterReadingStats('# 写给你的信\n\n你好 world，这是 2026 年的一段真实记录。')
+  assert.ok(stats.units > 10)
+  assert.equal(stats.minutes, 1)
+
+  assert.equal(formatMonthSpan([1, 4, 12], 'zh-CN'), '1月–12月（覆盖 3 个月）')
+  assert.equal(formatMonthSpan([1, 4, 12], 'en'), 'Jan–Dec (3 active months)')
+  assert.equal(formatMonthSpan([6], 'zh-CN'), '6月')
+  assert.equal(formatMonthSpan([], 'en'), 'No monthly span')
+
+  const blocks = parseLetterBlocks('# 标题\n\n这是一段包含 **加粗** 和 *斜体* 以及 `code` 的文字。\n\n> 一句引用\n\n- 要点一\n1. 序号一\n\n---')
+  assert.equal(blocks[0].kind, 'heading')
+  assert.equal(blocks[1].kind, 'paragraph')
+  assert.ok(blocks[1].spans.some((s) => s.kind === 'bold' && s.text === '加粗'))
+  assert.ok(blocks[1].spans.some((s) => s.kind === 'italic' && s.text === '斜体'))
+  assert.ok(blocks[1].spans.some((s) => s.kind === 'code' && s.text === 'code'))
+  assert.equal(blocks[2].kind, 'blockquote')
+  assert.equal(blocks[3].kind, 'listItem')
+  assert.equal(blocks[4].kind, 'listItem')
+  assert.equal(blocks[5].kind, 'divider')
+
+  assert.equal(selectActiveLetterId([{ id: 'a' }, { id: 'b' }], 'b'), 'b')
+  assert.equal(selectActiveLetterId([{ id: 'a' }, { id: 'b' }], 'missing'), 'a')
+  assert.equal(selectActiveLetterId([], 'a'), null)
+
+  assert.equal(defaultPosterThemeForAppTheme('hive-light'), 'beeswax')
+  assert.equal(defaultPosterThemeForAppTheme('hive-dark'), 'midnight')
+  assert.equal(defaultPosterThemeForAppTheme('dark'), 'midnight')
+  assert.equal(defaultPosterThemeForAppTheme('light'), 'cream')
+
+  assert.equal(
+    shouldShowAnnualInvite({
+      onboardingOpen: false,
+      year: 2026,
+      hasMemories: true,
+      letterCount: 0,
+      alreadyInvited: false,
+      generating: false,
+    }),
+    true,
+  )
+  assert.equal(
+    shouldShowAnnualInvite({
+      onboardingOpen: true,
+      year: 2026,
+      hasMemories: true,
+      letterCount: 0,
+      alreadyInvited: false,
+      generating: false,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldShowAnnualInvite({
+      onboardingOpen: false,
+      year: 2026,
+      hasMemories: false,
+      letterCount: 0,
+      alreadyInvited: false,
+      generating: false,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldShowAnnualInvite({
+      onboardingOpen: false,
+      year: 2026,
+      hasMemories: true,
+      letterCount: 1,
+      alreadyInvited: false,
+      generating: false,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldShowAnnualInvite({
+      onboardingOpen: false,
+      year: 2026,
+      hasMemories: true,
+      letterCount: 0,
+      alreadyInvited: true,
+      generating: false,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldShowAnnualInvite({
+      onboardingOpen: false,
+      year: 2026,
+      hasMemories: true,
+      letterCount: 0,
+      alreadyInvited: false,
+      generating: true,
+    }),
+    false,
+  )
+
+  assert.equal(stripLeadingH1('# 写给 2026\n\n你好呀'), '你好呀')
+  assert.equal(stripLeadingH1('没有标题\n\n正文'), '没有标题\n\n正文')
+  assert.equal(formatWarmDate('2026-12-23T17:02:17Z', 'zh-CN'), '2026 年 12 月 23 日')
+  assert.equal(formatWarmDate('2026-12-23T17:02:17Z', 'en'), 'Dec 23, 2026')
+  assert.equal(letterNonPunctuationCount('# 写给 2026 的你！\n\n> 这是一句，温暖的话。\n\n你走过了很长的一段路——真的。', 'zh-CN'), 25)
+  assert.equal(letterNonPunctuationCount("# A Letter for 2026!\n\n> You didn't stop.", 'en'), 7)
+
+  assert.equal(
+    resolveAnnualLetterReadiness({ hasMemories: true, hasProvider: true, connectedAgentCount: 1, sessionCount: 5, pendingSessionCount: 0 }),
+    'ready',
+  )
+  assert.equal(
+    resolveAnnualLetterReadiness({ hasMemories: true, hasProvider: false, connectedAgentCount: 1, sessionCount: 5, pendingSessionCount: 0 }),
+    'need_model',
+  )
+  assert.equal(
+    resolveAnnualLetterReadiness({ hasMemories: false, hasProvider: false, connectedAgentCount: 0, sessionCount: 0, pendingSessionCount: 0 }),
+    'need_agent',
+  )
+  assert.equal(
+    resolveAnnualLetterReadiness({ hasMemories: false, hasProvider: true, connectedAgentCount: 0, sessionCount: 3, pendingSessionCount: 2 }),
+    'need_agent_and_organize',
+  )
+  assert.equal(
+    resolveAnnualLetterReadiness({ hasMemories: false, hasProvider: true, connectedAgentCount: 2, sessionCount: 4, pendingSessionCount: 3 }),
+    'need_organize',
+  )
+  assert.equal(
+    resolveAnnualLetterReadiness({ hasMemories: false, hasProvider: true, connectedAgentCount: 1, sessionCount: 0, pendingSessionCount: 0 }),
+    'need_scan',
+  )
 })
 
 test('virtualListLayout handles empty inputs, multi-column lanes, gaps, and overscan clamping', () => {

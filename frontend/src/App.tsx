@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { LanguageSwitcher } from './components/LanguageSwitcher'
 import { MemoryCenter } from './pages/MemoryCenter'
 import {
   PortManager, NetworkManager, EnvManager, Settings, SkillLibrary, PublishedSkills,
   McpLibrary, UsageAnalytics, PendingMemories, OrganizedConversations,
-  MemoryInjection, MemoryCapture, MemoryBrainGraph, MemoryDreaming, HivePlaza, PageLoadBoundary,
+  MemoryInjection, MemoryCapture, MemoryBrainGraph, MemoryDreaming, MemoryAnnualLetter, HivePlaza, PageLoadBoundary,
   useLikelyPagePreload,
 } from './lib/pageLoaders'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -22,12 +23,19 @@ import { useResizable } from './hooks/useResizable'
 import { Settings2, Brain, BookOpenText, Plug, Wrench, ChevronRight, BarChart3, Hexagon, Search, PanelLeftClose, PanelLeftOpen, Home } from 'lucide-react'
 import logoUrl from './assets/logo.png'
 import { CloseBehaviorDialog } from './features/desktop/CloseBehaviorDialog'
+import { AnnualLetterInviteModal } from './features/annual-letter/AnnualLetterInviteModal'
+import { AnnualLetterFloatingNotice } from './features/annual-letter/AnnualLetterFloatingNotice'
+import { AnnualLetterReadModal } from './features/annual-letter/AnnualLetterReadModal'
+import { AnnualLetterShareModal } from './features/annual-letter/AnnualLetterShareModal'
+import { hasAnnualLetterBeenInvited, useAnnualLetterStore } from './store/annualLetterStore'
+import { shouldShowAnnualInvite } from './lib/annualLetterFormat'
+import type { AnnualLetterFinished, AnnualLetterProgress } from './types/annualLetter'
 import { afterNextPaint, recordStartupPhase } from './lib/startupPerformance'
 import { migrateUsagePricingOnStartup } from './lib/usagePricing'
 
-type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'plaza' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-dreaming' | 'memory-capture' | 'memory-injection'
+type NavPage = 'ports' | 'network' | 'env-vars' | 'settings' | 'settings-general' | 'settings-llm' | 'settings-memory' | 'settings-cloud' | 'memory' | 'memory-graph' | 'skills' | 'published-skills' | 'mcp-library' | 'mcp-tools' | 'mcp-calls' | 'mcp-errors' | 'plaza' | 'usage' | 'pending-memories' | 'organized-conversations' | 'memory-dreaming' | 'memory-letter' | 'memory-capture' | 'memory-injection'
 
-const MEMORY_PAGES = ['memory', 'memory-graph', 'memory-capture', 'memory-injection', 'pending-memories', 'organized-conversations', 'memory-dreaming'] as const
+const MEMORY_PAGES = ['memory', 'memory-graph', 'memory-capture', 'memory-injection', 'pending-memories', 'organized-conversations', 'memory-dreaming', 'memory-letter'] as const
 // Skill 库两页同样「访问过即保持挂载」：重进保留筛选/勾选状态，也免去整树重挂载。
 const SKILL_PAGES = ['skills', 'published-skills'] as const
 const MCP_PAGES = ['mcp-library', 'mcp-tools', 'mcp-calls', 'mcp-errors'] as const
@@ -117,6 +125,73 @@ export default function App() {
   const openPendingMemories = useCallback(() => setPage('pending-memories'), [])
   const openOrganizedConversations = useCallback(() => setPage('organized-conversations'), [])
   const openMemoryDreaming = useCallback(() => setPage('memory-dreaming'), [])
+  const openMemoryLetter = useCallback(() => setPage('memory-letter'), [])
+  const pageRef = useRef<NavPage>(page)
+  useEffect(() => {
+    pageRef.current = page
+  }, [page])
+
+  // Global Annual Letter event subscriptions (background generation survives navigation).
+  useEffect(() => {
+    const store = useAnnualLetterStore.getState()
+    const subProgress = listen<AnnualLetterProgress>('annual-letter-progress', (event) => {
+      store.handleProgress(event.payload)
+    })
+    const subFinished = listen<AnnualLetterFinished>('annual-letter-finished', (event) => {
+      store.handleFinished(event.payload)
+    })
+    const subUpdated = listen('annual-letter-updated', () => {
+      if (pageRef.current === 'memory' || pageRef.current === 'memory-letter') {
+        void useAnnualLetterStore.getState().loadOverview()
+      }
+    })
+    const subVault = listen('memory-vault-updated', () => {
+      if (pageRef.current === 'memory' || pageRef.current === 'memory-letter') {
+        void useAnnualLetterStore.getState().loadOverview()
+      }
+    })
+    const subTelemetry = listen('telemetry-updated', () => {
+      if (pageRef.current === 'memory' || pageRef.current === 'memory-letter') {
+        void useAnnualLetterStore.getState().loadOverview()
+      }
+    })
+    return () => {
+      void Promise.allSettled([subProgress, subFinished, subUpdated, subVault, subTelemetry]).then((results) => {
+        for (const r of results) if (r.status === 'fulfilled') r.value()
+      })
+    }
+  }, [])
+
+  // Post-update gentle annual letter invitation once Onboarding has completed.
+  const annualInviteCheckedRef = useRef(false)
+  useEffect(() => {
+    if (showOnboarding || annualInviteCheckedRef.current) return
+    const timer = window.setTimeout(() => {
+      if (annualInviteCheckedRef.current) return
+      annualInviteCheckedRef.current = true
+      const currentYear = new Date().getFullYear()
+      if (hasAnnualLetterBeenInvited(currentYear)) return
+      const store = useAnnualLetterStore.getState()
+      void Promise.all([store.loadOverview(currentYear), store.loadProviders()]).then(([data]) => {
+        if (!data) return
+        const hasMemories = data.year_l1_count > 0 || data.custom_count > 0 || data.l2_snapshot_count > 0 || data.has_l3_profile
+        const latestState = useAnnualLetterStore.getState()
+        if (
+          shouldShowAnnualInvite({
+            onboardingOpen: false,
+            year: currentYear,
+            hasMemories,
+            letterCount: data.letters.length,
+            alreadyInvited: hasAnnualLetterBeenInvited(currentYear),
+            generating: latestState.generating,
+          })
+        ) {
+          latestState.openInvite()
+        }
+      })
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [showOnboarding])
   const openMemoryInjection = useCallback(() => setPage('memory-injection'), [])
   const openMemoryCapture = useCallback(() => setPage('memory-capture'), [])
   const openSkills = useCallback(() => setPage('skills'), [])
@@ -164,7 +239,7 @@ export default function App() {
   useEffect(() => { if (page === 'settings') setPage('settings-general') }, [page])
 
   const navigationFamilies: Array<{ group: string; icon: ReactNode; pages: Array<[NavPage, string]> }> = [
-    { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized'], ['memory-dreaming', 'nav.memoryDreaming']] },
+    { group: t('nav.memory'), icon: <Brain size={17} />, pages: [['memory', 'nav.memoryOverview'], ['memory-graph', 'nav.memoryGraph'], ['memory-capture', 'nav.memoryCapture'], ['memory-injection', 'nav.memoryInjection'], ['pending-memories', 'nav.memoryPending'], ['organized-conversations', 'nav.memoryOrganized'], ['memory-dreaming', 'nav.memoryDreaming'], ['memory-letter', 'nav.memoryLetter']] },
     { group: t('nav.skills'), icon: <BookOpenText size={17} />, pages: [['skills', 'nav.skillsLocal'], ['published-skills', 'nav.skillsPublished']] },
     { group: t('nav.mcpLibrary'), icon: <Plug size={17} />, pages: [['mcp-library', 'nav.mcpServices'], ['mcp-tools', 'nav.mcpTools'], ['mcp-calls', 'nav.mcpCalls'], ['mcp-errors', 'nav.mcpErrors']] },
     { group: t('nav.plaza'), icon: <Hexagon size={17} />, pages: [['plaza', 'nav.plaza']] },
@@ -215,6 +290,7 @@ export default function App() {
               { id: 'pending-memories' as NavPage, label: t('nav.memoryPending'), onClick: openPendingMemories },
               { id: 'organized-conversations' as NavPage, label: t('nav.memoryOrganized'), onClick: openOrganizedConversations },
               { id: 'memory-dreaming' as NavPage, label: t('nav.memoryDreaming'), onClick: openMemoryDreaming },
+              { id: 'memory-letter' as NavPage, label: t('nav.memoryLetter'), onClick: openMemoryLetter },
             ]).map(sub => (
               <SidebarNavItem
                 key={sub.id}
@@ -333,7 +409,7 @@ export default function App() {
         {keptNow.has('memory') && (
           <div className={`flex flex-1 flex-col overflow-hidden ${page === 'memory' ? '' : 'hidden'}`}>
             <ErrorBoundary>
-              <MemoryCenter onOpenUsage={openUsage} onOpenGraph={openMemoryGraph} onOpenPending={openPendingMemories} onOpenOrganized={openOrganizedConversations} onOpenDreaming={openMemoryDreaming} onOpenCapture={openMemoryCapture} onOpenInjection={openMemoryInjection} active={page === 'memory' && documentVisible} />
+              <MemoryCenter onOpenUsage={openUsage} onOpenGraph={openMemoryGraph} onOpenPending={openPendingMemories} onOpenOrganized={openOrganizedConversations} onOpenDreaming={openMemoryDreaming} onOpenLetter={openMemoryLetter} onOpenCapture={openMemoryCapture} onOpenInjection={openMemoryInjection} active={page === 'memory' && documentVisible} />
             </ErrorBoundary>
           </div>
         )}
@@ -369,6 +445,19 @@ export default function App() {
           <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${page === 'memory-dreaming' ? '' : 'hidden'}`}>
             <PageLoadBoundary>
               <MemoryDreaming onBack={openMemory} active={page === 'memory-dreaming' && documentVisible} />
+            </PageLoadBoundary>
+          </div>
+        )}
+        {keptNow.has('memory-letter') && (
+          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${page === 'memory-letter' ? '' : 'hidden'}`}>
+            <PageLoadBoundary>
+              <MemoryAnnualLetter
+                onBack={openMemory}
+                onOpenLlmSettings={openSettingsLlm}
+                onOpenCapture={openMemoryCapture}
+                onOpenPendingMemories={openPendingMemories}
+                active={page === 'memory-letter' && documentVisible}
+              />
             </PageLoadBoundary>
           </div>
         )}
@@ -453,6 +542,10 @@ export default function App() {
       <NavigationSearch destinations={destinations} onNavigate={id => setPage(id as NavPage)} open={navigationOpen} onClose={() => setNavigationOpen(false)} />
       {showOnboarding && <Onboarding onFinish={() => setShowOnboarding(false)} onNavigate={setPage} />}
       <CloseBehaviorDialog />
+      <AnnualLetterInviteModal onOpenLetterPage={openMemoryLetter} onOpenLlmSettings={openSettingsLlm} />
+      <AnnualLetterFloatingNotice onOpenLetterPage={openMemoryLetter} isOnLetterPage={page === 'memory-letter'} />
+      <AnnualLetterReadModal />
+      <AnnualLetterShareModal />
     </div>
     </RecoveryNavigationContext.Provider>
   )

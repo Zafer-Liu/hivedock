@@ -18,6 +18,7 @@ import { MemoryItemCard } from '../components/MemoryItemCard'
 import { MemoryLayerCards, MemorySectionStatus } from '../features/memory/MemoryLayerCards'
 import { MemoryRefinementPanel } from '../components/MemoryRefinementPanel'
 import { DreamingSummary } from '../components/DreamingSummary'
+import { AnnualLetterSummary } from '../components/AnnualLetterSummary'
 import { MemoryRecallInspector } from '../components/MemoryRecallInspector'
 import { CurrentMemoryEvidence } from '../components/MemoryEvidencePanel'
 import { VirtualList } from '../components/VirtualList'
@@ -34,7 +35,7 @@ import { afterNextPaint, recordStartupPhase } from '../lib/startupPerformance'
 
 const memoryKey = (memory: MemoryItem) => memory.id
 
-export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGraph, onOpenPending, onOpenOrganized, onOpenDreaming, onOpenCapture, onOpenInjection, active = true }: { onOpenUsage?: () => void; onOpenGraph?: () => void; onOpenPending?: () => void; onOpenOrganized?: () => void; onOpenDreaming?: () => void; onOpenCapture?: () => void; onOpenInjection?: () => void; active?: boolean }) {
+export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGraph, onOpenPending, onOpenOrganized, onOpenDreaming, onOpenLetter, onOpenCapture, onOpenInjection, active = true }: { onOpenUsage?: () => void; onOpenGraph?: () => void; onOpenPending?: () => void; onOpenOrganized?: () => void; onOpenDreaming?: () => void; onOpenLetter?: () => void; onOpenCapture?: () => void; onOpenInjection?: () => void; active?: boolean }) {
   const { t } = useTranslation()
   const { memoryDomains, selectedMemoryDomainId, loading, lastSearchResults, lastSearchQuery, lastSearchRetrieval, inventoryRevision, invalidateMemoryViews, ingestStatus, memoryInjectionLogs, checkIngest, loadMemoryLayers, loadMemoryInjectionLogs, organizeConversations, cancelOrganize, importMemoryFolder, search, loadMemoryDomains, setSelectedMemoryDomain, resetL1ForReextraction, updateMemory, deleteMemory, refreshImportance, setMemoryPinned, hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, minimaxHookStatus, kimiHookStatus, copilotHookStatus, zcodeHookStatus, agentSources, loadAgentSources } = useMemoryFields('memoryDomains', 'selectedMemoryDomainId', 'loading', 'lastSearchResults', 'lastSearchQuery', 'lastSearchRetrieval', 'inventoryRevision', 'invalidateMemoryViews', 'ingestStatus', 'memoryInjectionLogs', 'checkIngest', 'loadMemoryLayers', 'loadMemoryInjectionLogs', 'organizeConversations', 'cancelOrganize', 'importMemoryFolder', 'search', 'loadMemoryDomains', 'setSelectedMemoryDomain', 'resetL1ForReextraction', 'updateMemory', 'deleteMemory', 'refreshImportance', 'setMemoryPinned', 'hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'minimaxHookStatus', 'kimiHookStatus', 'copilotHookStatus', 'zcodeHookStatus', 'agentSources', 'loadAgentSources')
   const { importanceRevision } = useMemoryFields('importanceRevision')
@@ -494,7 +495,12 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
         </section>
       )}
 
-      {onOpenDreaming && <DreamingSummary active={active} onOpen={onOpenDreaming} />}
+      {(onOpenDreaming || onOpenLetter) && (
+        <div className={`grid gap-3 ${onOpenDreaming && onOpenLetter ? 'xl:grid-cols-2' : ''}`}>
+          {onOpenDreaming && <DreamingSummary active={active} onOpen={onOpenDreaming} />}
+          {onOpenLetter && <AnnualLetterSummary active={active} onOpen={onOpenLetter} />}
+        </div>
+      )}
       {notice?.kind === 'err' && <ErrorRecovery error={notice.text} />}
       {ingestStatus && !ingestStatus.model_ready && (
         <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">

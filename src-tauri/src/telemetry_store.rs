@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Emitter;
 
@@ -71,6 +72,7 @@ pub(crate) mod memory_evidence;
 mod read_access;
 mod projections;
 pub(crate) mod memory_queries;
+pub(crate) mod annual_letter;
 mod schema;
 mod transcripts;
 
@@ -90,6 +92,11 @@ use transcripts::*;
 pub(crate) use types::{
     is_plaza_memory_id, normalize_l1_memory_type, user_defined_memory_scope, validate_l1_durability,
     PLAZA_DOMAIN_ID, PLAZA_MEMORY_ID_PREFIX,
+};
+pub use annual_letter::{
+    AnnualLetterCorpus, AnnualLetterDialogueRhythm, AnnualLetterEvidenceSummary,
+    AnnualLetterMemoryCandidate, AnnualLetterMonthCount, AnnualLetterNamedCount,
+    AnnualLetterRecord, AnnualLetterSummary, AnnualLetterYearOption,
 };
 pub use types::{
     CloudDomainCatalog, CloudDomainTombstone, CloudLayerProvenance, CloudLayerSourceRef,
@@ -226,6 +233,11 @@ impl TelemetryStore {
 
     pub(crate) fn existing_for_mcp_relay() -> Result<Self, String> {
         schema::open_existing_for_mcp_relay().map(Self::from_connection)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn existing_for_live_test() -> Result<Self, String> {
+        schema::open_existing_for_live_test().map(Self::from_connection)
     }
 
     /// The caller supplies a fresh evaluation path. Never copies the live ledger
@@ -1092,6 +1104,10 @@ impl TelemetryStore {
         })
     }
 
+    pub(crate) fn live_status_summary(&self) -> Result<TelemetryLiveStatus, String> {
+        self.live_status()
+    }
+
     fn live_status(&self) -> Result<TelemetryLiveStatus, String> {
         let recent_cutoff = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
         let now = chrono::Utc::now().to_rfc3339();
@@ -1434,6 +1450,96 @@ pub async fn telemetry_summary(
         .await.map_err(|error| error.to_string())?
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct LocalLedgerScanResult {
+    pub conversations_imported: u32,
+    pub usage_updated: i64,
+}
+
+static LOCAL_LEDGER_SCAN_RUNNING: AtomicBool = AtomicBool::new(false);
+static LOCAL_LEDGER_SCAN_RERUN: AtomicBool = AtomicBool::new(false);
+
+struct LocalScanGuard;
+
+impl Drop for LocalScanGuard {
+    fn drop(&mut self) {
+        LOCAL_LEDGER_SCAN_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn scan_local_ledger_once(store: &TelemetryStore) -> Result<LocalLedgerScanResult, String> {
+    let conversations_imported = crate::memory_ingest::backfill_conversations_with_store(store, true)?;
+    let mut usage_updated = 0i64;
+    if store.reconcile_transcript_usage(true, &mut usage_updated).is_err() {
+        eprintln!("[usage] local ledger scan failed after {usage_updated} committed sessions");
+    }
+    let _ = store.recalculate_costs(false);
+    Ok(LocalLedgerScanResult {
+        conversations_imported,
+        usage_updated,
+    })
+}
+
+/// Trigger an immediate, coalesced background scan of local Agent transcripts
+/// into the conversation ledger and Token usage projections.
+pub(crate) fn trigger_local_ledger_scan(app: tauri::AppHandle) {
+    if LOCAL_LEDGER_SCAN_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        LOCAL_LEDGER_SCAN_RERUN.store(true, Ordering::Release);
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _guard = LocalScanGuard;
+        loop {
+            LOCAL_LEDGER_SCAN_RERUN.store(false, Ordering::Release);
+            let Some(store) = shared_store() else {
+                break;
+            };
+            let handle = app.clone();
+            let store_conv = store.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = crate::memory_ingest::backfill_conversations_with_store(&store_conv, true) {
+                    eprintln!("[memory-ingest] immediate local ledger scan failed: {error}");
+                }
+            })
+            .await;
+            let _ = handle.emit("telemetry-updated", ());
+
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let mut usage = 0i64;
+                if store.reconcile_transcript_usage(true, &mut usage).is_err() {
+                    eprintln!("[usage] immediate local ledger scan failed after {usage} committed sessions");
+                }
+                let _ = store.recalculate_costs(false);
+            })
+            .await;
+            let _ = handle.emit("telemetry-updated", ());
+            let _ = handle.emit("memory-vault-updated", ());
+
+            if !LOCAL_LEDGER_SCAN_RERUN.swap(false, Ordering::AcqRel) {
+                break;
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn telemetry_scan_local_ledger(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, TelemetryStore>,
+) -> Result<LocalLedgerScanResult, String> {
+    let store = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || scan_local_ledger_once(&store))
+        .await
+        .map_err(|error| error.to_string())?;
+    let _ = app.emit("telemetry-updated", ());
+    let _ = app.emit("memory-vault-updated", ());
+    result
+}
+
 #[tauri::command]
 pub async fn telemetry_refresh_usage(
     app: tauri::AppHandle,
@@ -1631,3 +1737,29 @@ pub async fn memory_injection_stats(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod local_ledger_scan_tests {
+    use super::*;
+
+    #[test]
+    fn scan_local_ledger_guard_resets_running_flag_and_live_status_works() {
+        LOCAL_LEDGER_SCAN_RUNNING.store(true, Ordering::Release);
+        {
+            let _guard = LocalScanGuard;
+            assert!(LOCAL_LEDGER_SCAN_RUNNING.load(Ordering::Acquire));
+        }
+        assert!(!LOCAL_LEDGER_SCAN_RUNNING.load(Ordering::Acquire));
+
+        let store = TelemetryStore::in_memory();
+        let summary = store.live_status_summary().unwrap();
+        assert_eq!(summary.pending_memory_sessions, 0);
+        let result = LocalLedgerScanResult {
+            conversations_imported: 2,
+            usage_updated: 3,
+        };
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["conversations_imported"], 2);
+        assert_eq!(json["usage_updated"], 3);
+    }
+}

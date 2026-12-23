@@ -797,7 +797,13 @@ pub async fn memory_mcp_runtime_status(
 /// Configure the user-level MCP registry through the Agent's own CLI.  This
 /// avoids hand-editing Codex TOML or Claude JSON and keeps removal reversible.
 #[tauri::command]
-pub async fn memory_mcp_install(agent_type: String) -> Result<MemoryMcpStatus, String> {
+pub async fn memory_mcp_install(app: tauri::AppHandle, agent_type: String) -> Result<MemoryMcpStatus, String> {
+    let status = memory_mcp_install_impl(agent_type).await?;
+    crate::telemetry_store::trigger_local_ledger_scan(app);
+    Ok(status)
+}
+
+async fn memory_mcp_install_impl(agent_type: String) -> Result<MemoryMcpStatus, String> {
     if !supported_agent(&agent_type) {
         return Err(format!("暂不支持 {agent_type} 的 MCP 配置"));
     }
