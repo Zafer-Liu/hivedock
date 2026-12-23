@@ -3812,11 +3812,25 @@ mod tests {
                     ('local-l1:work2', 'work', 1.0, 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
                     ('local-l1:proj1', 'project', 1.0, 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
                     ('local-l1:proj2', 'project', 1.0, 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
-                    ('local-l1:story', 'life', 1.0, 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
-                 INSERT INTO usage_records (record_id, source, session_id, occurred_at, record_kind, input_tokens, output_tokens, origin)
+                    ('local-l1:story', 'life', 1.0, 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+            let morning_ts = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 10, 8, 15, 0)
+                .earliest()
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339();
+            let night_ts = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 15, 23, 30, 0)
+                .earliest()
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339();
+            conn.execute(
+                "INSERT INTO usage_records (record_id, source, session_id, occurred_at, record_kind, input_tokens, output_tokens, origin)
                  VALUES
-                    ('u-morning', 'claude', 'sess-tutor', '2026-11-10T00:15:00Z', 'response', 100, 50, 'native_transcript'),
-                    ('u-night', 'claude', 'sess-story', '2026-11-15T18:30:00Z', 'response', 200, 80, 'native_transcript');",
+                    ('u-morning', 'claude', 'sess-tutor', ?1, 'response', 100, 50, 'native_transcript'),
+                    ('u-night', 'claude', 'sess-story', ?2, 'response', 200, 80, 'native_transcript')",
+                rusqlite::params![morning_ts, night_ts],
             )
             .unwrap();
         }

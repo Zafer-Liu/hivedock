@@ -1455,13 +1455,24 @@ mod tests {
         // Verify fallback to agent_events when usage_records is empty
         let store = TelemetryStore::in_memory();
         {
+            let ev_morning = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 1, 8, 0, 0)
+                .earliest()
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339();
+            let ev_night = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 1, 22, 30, 0)
+                .earliest()
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339();
             let conn = store.conn.lock().unwrap();
-            conn.execute_batch(
+            conn.execute(
                 "INSERT INTO agent_events
                     (event_key, source, session_id, project_path, event_type, occurred_at, payload_json)
                  VALUES
-                    ('ev-r1', 'claude', 's1', NULL, 'Stop', '2026-11-01T00:00:00Z', '{}'),
-                    ('ev-r2', 'claude', 's1', NULL, 'Stop', '2026-11-01T15:30:00Z', '{}');",
+                    ('ev-r1', 'claude', 's1', NULL, 'Stop', ?1, '{}'),
+                    ('ev-r2', 'claude', 's1', NULL, 'Stop', ?2, '{}')",
+                params![ev_morning, ev_night],
             )
             .unwrap();
         }
@@ -1469,6 +1480,7 @@ mod tests {
         assert_eq!(fallback.source_table, "agent_events");
         assert_eq!(fallback.usage_active_days, 1);
         assert!(fallback.earliest_dialogue.is_some());
+        assert!(fallback.latest_dialogue.is_some());
     }
 
     #[test]
