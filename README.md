@@ -21,11 +21,31 @@ Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Ki
 
 <a href="https://trendshift.io/repositories/49930?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-49930" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/49930/daily?language=Rust" alt="Zafer-Liu%2Fhivedock | Trendshift" width="250" height="55"/></a>
 
-[🌐 Website](https://easysi.si) · [📖 Help Docs](https://easysi.si/docs) · [📝 Changelog](./CHANGELOG.md) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
+[🌐 Website](https://easysi.si) · [📖 Help Docs](https://easysi.si/docs) · [📝 Changelog](./CHANGELOG.md) · [💌 Special Event](#special-event) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
 
 **[简体中文](./README_ZH.md)** | English
 
 </div>
+
+---
+
+<a id="special-event"></a>
+
+## 💌 Special Event: 2026 Annual Letter
+
+> **Special in v2.3.0** — How many days, late nights, and milestones did you and your AI coding agents share this year? Update to **v2.3.0** and open **Memory Center → Annual Letter** in HiveDock to generate your personalized 2026 letter and export a shareable poster.
+
+<p align="center">
+  <a href="https://youtu.be/SCza0GuPKL0">
+    <img src="./Images/en/annual-letter-2026-cover.jpg" alt="HiveDock Special Event: 2026 Annual Letter (Watch English version on YouTube)" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://youtu.be/SCza0GuPKL0"><img src="https://img.shields.io/badge/YouTube-Watch%20in%20HD-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch in HD (English) on YouTube" /></a>
+  &nbsp;
+  <a href="https://www.bilibili.com/video/BV1SvSszFEUA/"><img src="https://img.shields.io/badge/Bilibili-观看中文高清版-00A1D6?style=for-the-badge&logo=bilibili&logoColor=white" alt="Watch Chinese Version on Bilibili" /></a>
+</p>
 
 ---
 
@@ -75,6 +95,7 @@ Thanks to **[88API](https://88api.net/sign-up?aff=VNNV)** for sponsoring this pr
 
 ## 📑 Table of Contents
 
+- [💌 Special Event: 2026 Annual Letter](#special-event)
 - [How It Works](#how-it-works)
 - [Memory Center](#memory)
   - [Live Client Capture & Distribution Topology](#hive-topology)

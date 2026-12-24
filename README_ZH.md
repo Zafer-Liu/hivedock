@@ -20,11 +20,31 @@
 
 <a href="https://trendshift.io/repositories/49930?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-49930" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/49930/daily?language=Rust" alt="Zafer-Liu%2Fhivedock | Trendshift" width="250" height="55"/></a>
 
-[🌐 官网主页](https://easysi.si) · [📖 帮助文档](https://easysi.si/docs) · [📝 更新日志](./CHANGELOG.md) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
+[🌐 官网主页](https://easysi.si) · [📖 帮助文档](https://easysi.si/docs) · [📝 更新日志](./CHANGELOG.md) · [💌 特别活动](#特别活动) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
 
 [English](./README.md) | **简体中文**
 
 </div>
+
+---
+
+<a id="特别活动"></a>
+
+## 💌 特别活动：2026 年度来信
+
+> **v2.3.0 特别上新** —— 这一年你与 AI 助理并肩写下了多少代码、走过了多少深夜？更新至 **v2.3.0**，打开 HiveDock「**记忆中心 → 年度来信**」，一键回顾属于你的 2026，生成可保存分享的专属长图来信。
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1SvSszFEUA/">
+    <img src="./Images/annual-letter-2026-cover.jpg" alt="HiveDock 特别活动：2026 年度来信（点击前往 Bilibili 观看中文版）" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1SvSszFEUA/"><img src="https://img.shields.io/badge/Bilibili-观看中文高清版-00A1D6?style=for-the-badge&logo=bilibili&logoColor=white" alt="在 Bilibili 观看中文高清版" /></a>
+  &nbsp;
+  <a href="https://youtu.be/SCza0GuPKL0"><img src="https://img.shields.io/badge/YouTube-Watch%20English%20Version-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch English Version on YouTube" /></a>
+</p>
 
 ---
 
@@ -76,6 +96,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 
 ## 📑 完整目录
 
+- [💌 特别活动：2026 年度来信](#特别活动)
 - [核心原理](#核心原理)
 - [记忆中心](#记忆中心)
   - [实时蜂巢采集与分发拓扑](#蜂巢拓扑)
