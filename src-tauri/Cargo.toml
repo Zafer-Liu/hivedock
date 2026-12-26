@@ -1,6 +1,6 @@
 [package]
 name = "agent-manager"
-version = "2.4.0"
+version = "2.5.0"
 description = "Local memory, Skill and MCP management workspace"
 authors = ["you"]
 edition = "2021"

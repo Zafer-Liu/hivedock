@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.5.0](https://github.com/Zafer-Liu/hivedock/compare/v2.4.0...v2.5.0) (2026-12-26)
+
+### Features
+
+* **cloud-mcp:** add masked mobile credentials quick-copy and server OAuth credential sync ([ac4caa4](https://github.com/Zafer-Liu/hivedock/commit/ac4caa4ef3c9e1ce7acd889487b3368070b4e42e))
+
 ## [2.4.0](https://github.com/Zafer-Liu/hivedock/compare/v2.3.0...v2.4.0) (2026-12-26)
 
 ### Features
