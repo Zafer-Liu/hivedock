@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.4.0](https://github.com/Zafer-Liu/hivedock/compare/v2.3.0...v2.4.0) (2026-12-26)
+
+### Features
+
+* **cloud-mcp:** add Remote MCP server, dual-mode upstream bridge, persistent vector cache, and date/type recall ([afe29ec](https://github.com/Zafer-Liu/hivedock/commit/afe29ecae6adad58bda983ebfc499ed22b015a19))
+
 ## [2.3.0](https://github.com/Zafer-Liu/hivedock/compare/v2.2.1...v2.3.0) (2026-12-23)
 
 ### Features
