@@ -3,10 +3,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
-  Check,
   ChevronDown,
   Cloud,
-  Copy,
   GitMerge,
   Loader2,
   RefreshCw,
@@ -19,9 +17,9 @@ import {
   cloudKindLabelKey,
   cloudMcpStateStyle,
   cloudStateStyle,
-  copyText,
   mobileEndpoints,
 } from '../lib/cloudVaultUi'
+import { CloudMobileConnectFields } from './CloudMobileConnectFields'
 import type { CloudConflict } from '../types/cloudVault'
 
 export function CloudVaultCard({
@@ -60,7 +58,7 @@ export function CloudVaultCard({
   const [selectedConflictKey, setSelectedConflictKey] = useState<string | null>(null)
   const [mergedContent, setMergedContent] = useState('')
   const [resolving, setResolving] = useState<string | null>(null)
-  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const [mobileOpen, setMobileOpen] = useState(false)
 
   const loadConflicts = useCallback(async () => {
     try {
@@ -102,13 +100,6 @@ export function CloudVaultCard({
     }
   }
 
-  const handleCopy = async (key: string, value: string) => {
-    const ok = await copyText(value)
-    if (!ok) return
-    setCopiedKey(key)
-    window.setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 2000)
-  }
-
   const configured = status?.configured ?? false
   const enabled = status?.enabled ?? false
   const busySync = syncing !== 'idle'
@@ -125,7 +116,6 @@ export function CloudVaultCard({
   const hasMcp = kind === 'server' || Boolean(effectiveMcpBaseUrl)
   const mcp = probe?.mcp
   const endpoints = hasMcp && configured ? mobileEndpoints(effectiveMcpBaseUrl) : null
-  const systemPrompt = t('memory.injection.cloudMcp.systemPromptText')
   const zeroKnowledge = hasMcp && mcpState === 'zero_knowledge'
 
   const selected = conflicts.find((item) => item.object_key === selectedConflictKey) ?? null
@@ -324,43 +314,27 @@ export function CloudVaultCard({
           )}
 
           {endpoints && (
-            <details className="rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] px-3 py-2">
+            <details
+              open={mobileOpen}
+              onToggle={(e) => setMobileOpen(e.currentTarget.open)}
+              className="rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] px-3 py-2"
+            >
               <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-[var(--app-text)]">
                 <Smartphone size={13} className="text-[var(--app-accent)]" aria-hidden="true" />
                 <span>{t('memory.cloudCard.mobileConnect')}</span>
-                <ChevronDown size={13} className="ml-auto text-[var(--app-secondary)]" aria-hidden="true" />
+                <ChevronDown size={13} className={`ml-auto text-[var(--app-secondary)] transition ${mobileOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
               </summary>
-              <div className="mt-2.5 space-y-2 border-t border-[var(--app-stroke)] pt-2.5">
-                <EndpointCopyRow
-                  label={t('memory.cloudCard.mcpEndpoint')}
-                  value={endpoints.mcpUrl}
-                  copied={copiedKey === 'mcp'}
-                  onCopy={() => { void handleCopy('mcp', endpoints.mcpUrl) }}
-                  copyLabel={t('common.copy')}
-                  copiedLabel={t('common.copied')}
-                />
-                <EndpointCopyRow
-                  label={t('memory.cloudCard.restEndpoint')}
-                  value={endpoints.contextUrl}
-                  copied={copiedKey === 'rest'}
-                  onCopy={() => { void handleCopy('rest', endpoints.contextUrl) }}
-                  copyLabel={t('common.copy')}
-                  copiedLabel={t('common.copied')}
-                />
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-[11px] text-[var(--app-secondary)]">
-                    {zeroKnowledge ? t('memory.cloudCard.mobileZeroKnowledgeHint') : t('memory.cloudCard.mobileAuthHint')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => { void handleCopy('prompt', systemPrompt) }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2 py-1 text-[11px] font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]"
-                  >
-                    {copiedKey === 'prompt' ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
-                    {copiedKey === 'prompt' ? t('common.copied') : t('memory.cloudCard.systemPrompt')}
-                  </button>
+              {mobileOpen && (
+                <div className="mt-2.5 border-t border-[var(--app-stroke)] pt-2.5">
+                  <CloudMobileConnectFields
+                    refreshKey={`${effectiveMcpBaseUrl ?? ''}|${probe?.checked_at ?? ''}`}
+                    fallbackMcpUrl={endpoints.mcpUrl}
+                    fallbackContextUrl={endpoints.contextUrl}
+                    zeroKnowledge={zeroKnowledge}
+                    onOpenSettings={onOpenSettings}
+                  />
                 </div>
-              </div>
+              )}
             </details>
           )}
         </div>
@@ -433,39 +407,6 @@ export function CloudVaultCard({
         </div>
       )}
     </section>
-  )
-}
-
-function EndpointCopyRow({
-  label,
-  value,
-  copied,
-  onCopy,
-  copyLabel,
-  copiedLabel,
-}: {
-  label: string
-  value: string
-  copied: boolean
-  onCopy: () => void
-  copyLabel: string
-  copiedLabel: string
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="min-w-32 text-[11px] font-medium text-[var(--app-secondary)]">{label}</span>
-      <code className="min-w-0 flex-1 truncate rounded bg-[var(--app-surface)] px-2 py-1 text-[11px] text-[var(--app-text)] border border-[var(--app-stroke)]" title={value}>
-        {value}
-      </code>
-      <button
-        type="button"
-        onClick={onCopy}
-        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2 py-1 text-[11px] font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]"
-      >
-        {copied ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
-        {copied ? copiedLabel : copyLabel}
-      </button>
-    </div>
   )
 }
 

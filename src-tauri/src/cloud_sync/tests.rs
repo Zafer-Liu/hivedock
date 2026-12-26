@@ -2575,3 +2575,228 @@ fn external_mcp_settings_persist_independently_and_clear_pat_on_host_change() {
     assert_eq!(cfg.mcp_url, "https://opi.example.com");
     assert_eq!(cfg.mcp_pat, "ext-pat-123");
 }
+
+#[test]
+fn oauth_settings_persist_and_clear_secret_on_client_id_change() {
+    // 1. Save new client ID + secret.
+    let updates = oauth_settings_updates(
+        "",
+        Some("  client-a  ".into()),
+        Some("  secret-a  ".into()),
+    )
+    .unwrap();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].0, SETTING_MCP_OAUTH_CLIENT_ID);
+    assert_eq!(
+        crate::llm::decrypt_api_key(updates[0].1.as_str().unwrap()),
+        "client-a"
+    );
+    assert_eq!(updates[1].0, SETTING_MCP_OAUTH_CLIENT_SECRET);
+    assert_eq!(
+        crate::llm::decrypt_api_key(updates[1].1.as_str().unwrap()),
+        "secret-a"
+    );
+
+    // 2. Same client ID with blank secret leaves existing secret untouched.
+    let same = oauth_settings_updates("client-a", Some("client-a".into()), Some("".into())).unwrap();
+    assert_eq!(same.len(), 1);
+    assert_eq!(same[0].0, SETTING_MCP_OAUTH_CLIENT_ID);
+
+    // 3. Same client ID with None secret leaves existing secret untouched.
+    let same_none = oauth_settings_updates("client-a", Some("client-a".into()), None).unwrap();
+    assert_eq!(same_none.len(), 1);
+    assert_eq!(same_none[0].0, SETTING_MCP_OAUTH_CLIENT_ID);
+
+    // 4. Changing client ID without a new secret clears the stale secret.
+    let changed = oauth_settings_updates("client-a", Some("client-b".into()), None).unwrap();
+    assert_eq!(changed.len(), 2);
+    assert_eq!(changed[0].0, SETTING_MCP_OAUTH_CLIENT_ID);
+    assert_eq!(changed[1].0, SETTING_MCP_OAUTH_CLIENT_SECRET);
+    assert_eq!(changed[1].1, serde_json::json!(""));
+
+    // 5. Clearing client ID clears both ID and secret.
+    let cleared = oauth_settings_updates(
+        "client-a",
+        Some("   ".into()),
+        Some("ignored-secret".into()),
+    )
+    .unwrap();
+    assert_eq!(cleared.len(), 2);
+    assert_eq!(cleared[0].1, serde_json::json!(""));
+    assert_eq!(cleared[1].1, serde_json::json!(""));
+
+    // 6. Updating secret alone when client ID is omitted keeps client ID unchanged.
+    let sec_only = oauth_settings_updates("client-a", None, Some("secret-b".into())).unwrap();
+    assert_eq!(sec_only.len(), 1);
+    assert_eq!(sec_only[0].0, SETTING_MCP_OAUTH_CLIENT_SECRET);
+    assert_eq!(
+        crate::llm::decrypt_api_key(sec_only[0].1.as_str().unwrap()),
+        "secret-b"
+    );
+}
+
+#[test]
+fn resolve_mobile_credentials_covers_server_and_bridge_modes() {
+    // Mode 1: self-hosted server
+    let server_store = paired("https://unused.example/dav");
+    server_store.app_setting_set(SETTING_KIND, &"server").unwrap();
+    server_store.app_setting_set(SETTING_CRED_KIND, &"server").unwrap();
+    server_store
+        .app_setting_set(SETTING_URL, &"https://vault.example.com/mcp/")
+        .unwrap();
+    server_store
+        .app_setting_set(SETTING_PAT, &crate::llm::encrypt_api_key("srv-pat-1").unwrap())
+        .unwrap();
+    server_store
+        .app_setting_set(
+            SETTING_MCP_OAUTH_CLIENT_ID,
+            &crate::llm::encrypt_api_key("gemini-client").unwrap(),
+        )
+        .unwrap();
+    server_store
+        .app_setting_set(
+            SETTING_MCP_OAUTH_CLIENT_SECRET,
+            &crate::llm::encrypt_api_key("gemini-secret").unwrap(),
+        )
+        .unwrap();
+    let srv_cfg = vault_config(&server_store).unwrap();
+    let srv_creds = resolve_mobile_credentials(&srv_cfg);
+    assert_eq!(
+        srv_creds,
+        CloudMobileCredentials {
+            mcp_url: Some("https://vault.example.com/mcp".into()),
+            rest_context_url: Some("https://vault.example.com/memory/context?format=markdown".into()),
+            oauth_client_id: Some("gemini-client".into()),
+            oauth_client_secret: Some("gemini-secret".into()),
+            pat: Some("srv-pat-1".into()),
+        }
+    );
+
+    // Mode 2: baidu with external MCP
+    let bridge_store = paired("https://unused.example/dav");
+    bridge_store.app_setting_set(SETTING_KIND, &"baidu").unwrap();
+    bridge_store
+        .app_setting_set(SETTING_MCP_URL, &"https://opi.example.com")
+        .unwrap();
+    bridge_store
+        .app_setting_set(SETTING_MCP_PAT, &crate::llm::encrypt_api_key("ext-pat-2").unwrap())
+        .unwrap();
+    bridge_store
+        .app_setting_set(
+            SETTING_MCP_OAUTH_CLIENT_ID,
+            &crate::llm::encrypt_api_key("opi-client").unwrap(),
+        )
+        .unwrap();
+    bridge_store
+        .app_setting_set(
+            SETTING_MCP_OAUTH_CLIENT_SECRET,
+            &crate::llm::encrypt_api_key("opi-secret").unwrap(),
+        )
+        .unwrap();
+    let bridge_cfg = vault_config(&bridge_store).unwrap();
+    assert_eq!(
+        resolve_mobile_credentials(&bridge_cfg),
+        CloudMobileCredentials {
+            mcp_url: Some("https://opi.example.com/mcp".into()),
+            rest_context_url: Some("https://opi.example.com/memory/context?format=markdown".into()),
+            oauth_client_id: Some("opi-client".into()),
+            oauth_client_secret: Some("opi-secret".into()),
+            pat: Some("ext-pat-2".into()),
+        }
+    );
+
+    // Mode 2: baidu without external MCP returns all None
+    let bare_store = paired("https://unused.example/dav");
+    bare_store.app_setting_set(SETTING_KIND, &"baidu").unwrap();
+    let bare_cfg = vault_config(&bare_store).unwrap();
+    assert_eq!(
+        resolve_mobile_credentials(&bare_cfg),
+        CloudMobileCredentials {
+            mcp_url: None,
+            rest_context_url: None,
+            oauth_client_id: None,
+            oauth_client_secret: None,
+            pat: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn mobile_credentials_fetches_and_caches_server_oauth_with_fallback() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mode: Arc<Mutex<(u16, String)>> = Arc::new(Mutex::new((
+        200,
+        r#"{"oauth_enabled":true,"client_id":"srv-id-1","client_secret":"srv-sec-1"}"#.into(),
+    )));
+    let expected_auth = "authorization: bearer ext-pat-live";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_mode = Arc::clone(&mode);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { break };
+            let m = Arc::clone(&srv_mode);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let (status, body) = if !req.starts_with("get /oauth/client-credentials ") {
+                    (404, r#"{"error":"not found"}"#.to_string())
+                } else if !req.contains(expected_auth) {
+                    (401, "unauthorized".to_string())
+                } else {
+                    m.lock().unwrap().clone()
+                };
+                let status_line = match status {
+                    200 => "200 OK",
+                    401 => "401 Unauthorized",
+                    _ => "404 Not Found",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let base_url = format!("http://{addr}");
+    let store = paired("https://unused.example/dav");
+    store.app_setting_set(SETTING_KIND, &"baidu").unwrap();
+    store.app_setting_set(SETTING_MCP_URL, &base_url).unwrap();
+    store
+        .app_setting_set(SETTING_MCP_PAT, &crate::llm::encrypt_api_key("ext-pat-live").unwrap())
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Empty local cache fetches live credentials from server and stores them encrypted locally.
+    let creds1 = load_mobile_credentials_with_client(store.clone(), &client).await.unwrap();
+    assert_eq!(creds1.oauth_client_id.as_deref(), Some("srv-id-1"));
+    assert_eq!(creds1.oauth_client_secret.as_deref(), Some("srv-sec-1"));
+    let cfg1 = vault_config(&store).unwrap();
+    assert_eq!(cfg1.mcp_oauth_client_id, "srv-id-1");
+    assert_eq!(cfg1.mcp_oauth_client_secret, "srv-sec-1");
+
+    // 2. Rotated server values override stale local cache and refresh it.
+    *mode.lock().unwrap() = (
+        200,
+        r#"{"oauth_enabled":true,"client_id":"srv-id-2","client_secret":"srv-sec-2"}"#.into(),
+    );
+    let creds2 = load_mobile_credentials_with_client(store.clone(), &client).await.unwrap();
+    assert_eq!(creds2.oauth_client_id.as_deref(), Some("srv-id-2"));
+    assert_eq!(creds2.oauth_client_secret.as_deref(), Some("srv-sec-2"));
+    let cfg2 = vault_config(&store).unwrap();
+    assert_eq!(cfg2.mcp_oauth_client_id, "srv-id-2");
+    assert_eq!(cfg2.mcp_oauth_client_secret, "srv-sec-2");
+
+    // 3. 404 from older server falls back cleanly to locally cached values.
+    *mode.lock().unwrap() = (404, "not found".into());
+    let creds3 = load_mobile_credentials_with_client(store, &client).await.unwrap();
+    assert_eq!(creds3.oauth_client_id.as_deref(), Some("srv-id-2"));
+    assert_eq!(creds3.oauth_client_secret.as_deref(), Some("srv-sec-2"));
+
+    handle.abort();
+}

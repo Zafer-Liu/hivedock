@@ -1,11 +1,12 @@
 import { memo, useCallback, useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Cloud, Copy, Gauge, Loader2, PenLine, RefreshCw, RotateCcw, Server, Settings2, Zap } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Cloud, Gauge, Loader2, PenLine, RefreshCw, RotateCcw, Server, Settings2, Zap } from 'lucide-react'
 import { useMcpFields } from '../store/mcpStore'
 import { useMemoryFields } from '../store/memoryStore'
 import { deriveCloudMcpState, useCloudVaultFields, useCloudVaultStore } from '../store/cloudVaultStore'
-import { cloudKindLabelKey, cloudMcpStateStyle, copyText, mobileEndpoints } from '../lib/cloudVaultUi'
+import { cloudKindLabelKey, cloudMcpStateStyle, mobileEndpoints } from '../lib/cloudVaultUi'
+import { CloudMobileConnectFields } from '../components/CloudMobileConnectFields'
 import { useVisiblePolling } from '../hooks/useVisiblePolling'
 import { ErrorRecovery, type RecoveryTarget } from '../components/ErrorRecovery'
 import type { HookAgentType, HookStatus } from '../types/memory'
@@ -83,7 +84,6 @@ export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCap
   const { hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, minimaxHookStatus, kimiHookStatus, copilotHookStatus, zcodeHookStatus, agentSources, memoryInjectionLogs, memoryInjectionStats, checkIngest, installHook, loadAgentSources, loadMemoryInjectionLogs, loadInjectionStats, setAgentSourceScanEnabled } = useMemoryFields('hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'minimaxHookStatus', 'kimiHookStatus', 'copilotHookStatus', 'zcodeHookStatus', 'agentSources', 'memoryInjectionLogs', 'memoryInjectionStats', 'checkIngest', 'installHook', 'loadAgentSources', 'loadMemoryInjectionLogs', 'loadInjectionStats', 'setAgentSourceScanEnabled')
   const { memoryMcp, checkMemoryMcp, installMemoryMcp, uninstallMemoryMcp, dshBridge, loadDshBridge, setDshBridge } = useMcpFields('memoryMcp', 'checkMemoryMcp', 'installMemoryMcp', 'uninstallMemoryMcp', 'dshBridge', 'loadDshBridge', 'setDshBridge')
   const { status: cloudStatus, probe: cloudProbe, probing: cloudProbing, refreshStatus: refreshCloudStatus, runProbe: runCloudProbe } = useCloudVaultFields('status', 'probe', 'probing', 'refreshStatus', 'runProbe')
-  const [copiedCloudKey, setCopiedCloudKey] = useState<string | null>(null)
   const [hookAction, setHookAction] = useState<string | null>(null)
   const [mcpAction, setMcpAction] = useState<string | null>(null)
   const [scanAction, setScanAction] = useState<string | null>(null)
@@ -206,24 +206,18 @@ export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCap
       setUndoBusyLogId(null)
     }
   }
-  async function handleCloudCopy(key: string, value: string) {
-    const ok = await copyText(value)
-    if (!ok) {
-      flash('err', t('memory.injection.cloudMcp.copyFailed'))
-      return
-    }
-    setCopiedCloudKey(key)
-    window.setTimeout(() => setCopiedCloudKey((curr) => (curr === key ? null : curr)), 2000)
-  }
   const cloudMcpState = deriveCloudMcpState(cloudStatus, cloudProbe, cloudProbing)
   const cloudMcpStyle = cloudMcpStateStyle(cloudMcpState)
   const cloudMcp = cloudProbe?.mcp
   const cloudKind = cloudStatus?.kind ?? cloudProbe?.kind ?? 'server'
   const cloudHost = cloudProbe?.host ?? cloudStatus?.host
-  const cloudEndpoints = cloudKind === 'server' && cloudStatus?.configured
-    ? mobileEndpoints(cloudProbe?.base_url ?? cloudStatus.base_url)
+  const effectiveMcpBaseUrl = cloudKind === 'server'
+    ? (cloudProbe?.base_url ?? cloudStatus?.base_url ?? null)
+    : (cloudStatus?.mcp_base_url ?? (cloudMcp?.endpoint ? cloudMcp.endpoint.replace(/\/mcp\/?$/i, '') : null))
+  const hasCloudMcp = cloudKind === 'server' || Boolean(effectiveMcpBaseUrl)
+  const cloudEndpoints = hasCloudMcp && cloudStatus?.configured
+    ? mobileEndpoints(effectiveMcpBaseUrl)
     : null
-  const cloudPrompt = t('memory.injection.cloudMcp.systemPromptText')
   const hookStatusByAgent: Record<string, HookStatus | null> = {
     codex: codexHookStatus, claude: hookStatus, qoder: qoderHookStatus, workbuddy: workbuddyHookStatus,
     dsh: dshHookStatus,
@@ -454,7 +448,7 @@ export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCap
             <p className="text-[var(--app-secondary)]">{t('memory.injection.cloudMcp.unconfigured')}</p>
           ) : !cloudStatus.enabled ? (
             <p className="text-[var(--app-secondary)]">{t('memory.injection.cloudMcp.disabled')}</p>
-          ) : cloudKind !== 'server' ? (
+          ) : !hasCloudMcp ? (
             <p className="text-[var(--app-secondary)]">{t('memory.injection.cloudMcp.notServer', { target: t(cloudKindLabelKey(cloudKind)) })}</p>
           ) : (
             <div className="space-y-3">
@@ -496,33 +490,16 @@ export const MemoryInjection = memo(function MemoryInjection({ onBack, onOpenCap
                 </div>
               )}
 
-              {cloudEndpoints && (
-                <div className="grid gap-2">
-                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] px-3 py-2">
-                    <span className="min-w-44 font-medium text-[var(--app-text)]">{t('memory.injection.cloudMcp.mcpEndpoint')}</span>
-                    <code className="min-w-0 flex-1 truncate rounded border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2 py-1 text-[11px] text-[var(--app-text)]" title={cloudEndpoints.mcpUrl}>{cloudEndpoints.mcpUrl}</code>
-                    <button type="button" onClick={() => { void handleCloudCopy('mcp', cloudEndpoints.mcpUrl) }} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2.5 py-1 font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]">
-                      {copiedCloudKey === 'mcp' ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-                      {copiedCloudKey === 'mcp' ? t('common.copied') : t('common.copy')}
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] px-3 py-2">
-                    <span className="min-w-44 font-medium text-[var(--app-text)]">{t('memory.injection.cloudMcp.restEndpoint')}</span>
-                    <code className="min-w-0 flex-1 truncate rounded border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2 py-1 text-[11px] text-[var(--app-text)]" title={cloudEndpoints.contextUrl}>{cloudEndpoints.contextUrl}</code>
-                    <button type="button" onClick={() => { void handleCloudCopy('rest', cloudEndpoints.contextUrl) }} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2.5 py-1 font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]">
-                      {copiedCloudKey === 'rest' ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-                      {copiedCloudKey === 'rest' ? t('common.copied') : t('common.copy')}
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap items-start gap-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] px-3 py-2">
-                    <span className="min-w-44 pt-0.5 font-medium text-[var(--app-text)]">{t('memory.injection.cloudMcp.systemPrompt')}</span>
-                    <p className="min-w-0 flex-1 leading-5 text-[var(--app-secondary)]">{cloudPrompt}</p>
-                    <button type="button" onClick={() => { void handleCloudCopy('prompt', cloudPrompt) }} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2.5 py-1 font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)]">
-                      {copiedCloudKey === 'prompt' ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-                      {copiedCloudKey === 'prompt' ? t('common.copied') : t('common.copy')}
-                    </button>
-                  </div>
-                </div>
+              {active && cloudEndpoints && (
+                <CloudMobileConnectFields
+                  refreshKey={`${effectiveMcpBaseUrl ?? ''}|${cloudProbe?.checked_at ?? ''}`}
+                  fallbackMcpUrl={cloudEndpoints.mcpUrl}
+                  fallbackContextUrl={cloudEndpoints.contextUrl}
+                  zeroKnowledge={cloudMcpState === 'zero_knowledge'}
+                  onOpenSettings={onOpenCloudSettings}
+                  onCopyFailed={() => flash('err', t('memory.injection.cloudMcp.copyFailed'))}
+                  showPromptPreview
+                />
               )}
             </div>
           )}

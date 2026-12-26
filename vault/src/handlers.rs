@@ -220,6 +220,7 @@ pub fn router_with_state(state: AppState) -> Router {
         .route("/memory/save", post(memory_save))
         .route("/memory/forget", post(memory_forget))
         .route("/vault/upstream/sync", post(upstream_sync))
+        .route("/oauth/client-credentials", get(oauth_client_credentials))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth,
@@ -397,6 +398,30 @@ async fn upstream_sync(State(state): State<AppState>) -> Response {
         )
             .into_response(),
     }
+}
+
+async fn oauth_client_credentials(State(state): State<AppState>) -> Response {
+    let (oauth_enabled, client_id, client_secret) = match state.oauth.as_ref() {
+        Some(cfg) => (
+            true,
+            cfg.static_client_id.clone(),
+            cfg.static_client_secret.clone(),
+        ),
+        None => (false, None, None),
+    };
+    let mut res = Json(json!({
+        "oauth_enabled": oauth_enabled,
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }))
+    .into_response();
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, private"),
+    );
+    res.headers_mut()
+        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    res
 }
 
 async fn list_objects(
@@ -1770,5 +1795,80 @@ mod tests {
         assert_eq!(st, 200);
         let tok2: Value = serde_json::from_str(&body).unwrap();
         assert!(tok2["access_token"].as_str().unwrap().starts_with("voa-"));
+    }
+
+    #[tokio::test]
+    async fn oauth_client_credentials_requires_pat_and_disables_caching() {
+        let store = Arc::new(store::open(":memory:").unwrap());
+        let _ = store::bootstrap_tokens(&store, Some("admin-pat"));
+        let key = vault_key("pw");
+        let oauth_cfg = Arc::new(OAuthConfig {
+            public_url: Some("https://mcp.example.com".into()),
+            passcode: None,
+            static_client_id: Some("static-id".into()),
+            static_client_secret: Some("static-secret".into()),
+        });
+        let app = router_with_state(AppState::with_options(
+            store.clone(),
+            Some(key),
+            None,
+            Some(oauth_cfg),
+        ));
+
+        // 1. Unauthenticated -> 401
+        let (st, _, _) = send_http(app.clone(), "GET", "/oauth/client-credentials", &[], "").await;
+        assert_eq!(st, 401);
+
+        // 2. OAuth access token -> 403 insufficient_scope (PAT-only endpoint)
+        let access_tok = "voa-test-scope-check";
+        store::insert_oauth_token(&store, access_tok, "access", "static-id", "mcp", 3600).unwrap();
+        let oauth_auth = format!("Bearer {access_tok}");
+        let (st, _, _) = send_http(
+            app.clone(),
+            "GET",
+            "/oauth/client-credentials",
+            &[("Authorization", &oauth_auth)],
+            "",
+        )
+        .await;
+        assert_eq!(st, 403);
+
+        // 3. Valid PAT -> 200 with no-store header and static credentials
+        let pat_auth = "Bearer admin-pat";
+        let (st, hdrs, body) = send_http(
+            app,
+            "GET",
+            "/oauth/client-credentials",
+            &[("Authorization", pat_auth)],
+            "",
+        )
+        .await;
+        assert_eq!(st, 200, "{body}");
+        assert!(
+            hdrs.to_ascii_lowercase().contains("cache-control: no-store"),
+            "missing no-store header: {hdrs}"
+        );
+        let json: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["oauth_enabled"], true);
+        assert_eq!(json["client_id"], "static-id");
+        assert_eq!(json["client_secret"], "static-secret");
+
+        // 4. OAuth disabled -> 200 with oauth_enabled=false and null credentials
+        let store2 = Arc::new(store::open(":memory:").unwrap());
+        let _ = store::bootstrap_tokens(&store2, Some("admin-pat"));
+        let app2 = router_with_state(AppState::with_options(store2, Some(key), None, None));
+        let (st, _, body) = send_http(
+            app2,
+            "GET",
+            "/oauth/client-credentials",
+            &[("Authorization", pat_auth)],
+            "",
+        )
+        .await;
+        assert_eq!(st, 200, "{body}");
+        let json2: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json2["oauth_enabled"], false);
+        assert!(json2["client_id"].is_null());
+        assert!(json2["client_secret"].is_null());
     }
 }

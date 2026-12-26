@@ -17,6 +17,8 @@ const SETTING_URL: &str = "cloud_vault.url";
 const SETTING_PAT: &str = "cloud_vault.pat";
 const SETTING_MCP_URL: &str = "cloud_vault.mcp_url";
 const SETTING_MCP_PAT: &str = "cloud_vault.mcp_pat";
+const SETTING_MCP_OAUTH_CLIENT_ID: &str = "cloud_vault.mcp_oauth_client_id";
+const SETTING_MCP_OAUTH_CLIENT_SECRET: &str = "cloud_vault.mcp_oauth_client_secret";
 /// 同步目标：`server` / `webdav` / `s3` / `baidu`。缺省按 `server` 处理。
 const SETTING_KIND: &str = "cloud_vault.kind";
 /// WebDAV 用户名 / S3 Access Key ID。
@@ -87,6 +89,17 @@ pub struct CloudVaultSettingsView {
     pub sync_models: bool,
     pub mcp_url: String,
     pub mcp_pat_set: bool,
+    pub mcp_oauth_client_id: String,
+    pub mcp_oauth_client_secret_set: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct CloudMobileCredentials {
+    pub mcp_url: Option<String>,
+    pub rest_context_url: Option<String>,
+    pub oauth_client_id: Option<String>,
+    pub oauth_client_secret: Option<String>,
+    pub pat: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -325,6 +338,8 @@ struct VaultConfig {
     sync_models: bool,
     mcp_url: String,
     mcp_pat: String,
+    mcp_oauth_client_id: String,
+    mcp_oauth_client_secret: String,
 }
 
 fn vault_config(store: &TelemetryStore) -> Result<VaultConfig, String> {
@@ -333,10 +348,11 @@ fn vault_config(store: &TelemetryStore) -> Result<VaultConfig, String> {
     let values = {
         let conn = store.conn.lock().map_err(|_| "云端同步设置已锁定")?;
         let mut stmt = conn.prepare_cached("SELECT setting_key, value_json FROM app_settings
-            WHERE setting_key IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)").map_err(|e| e.to_string())?;
+            WHERE setting_key IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)").map_err(|e| e.to_string())?;
         let rows = stmt.query_map(rusqlite::params![SETTING_KIND, SETTING_CRED_KIND, SETTING_URL,
             SETTING_USER, SETTING_PAT, SETTING_ENDPOINT, SETTING_REGION, SETTING_PATH_STYLE,
-            SETTING_ENABLED, SETTING_PASSWORD, SETTING_SYNC_MODELS, SETTING_MCP_URL, SETTING_MCP_PAT], |row| {
+            SETTING_ENABLED, SETTING_PASSWORD, SETTING_SYNC_MODELS, SETTING_MCP_URL, SETTING_MCP_PAT,
+            SETTING_MCP_OAUTH_CLIENT_ID, SETTING_MCP_OAUTH_CLIENT_SECRET], |row| {
                 let raw: String = row.get(1)?;
                 Ok((row.get::<_, String>(0)?, serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_default()))
             }).map_err(|e| e.to_string())?;
@@ -367,6 +383,8 @@ fn vault_config(store: &TelemetryStore) -> Result<VaultConfig, String> {
         sync_models: flag(SETTING_SYNC_MODELS),
         mcp_url: text(SETTING_MCP_URL).into(),
         mcp_pat: crate::llm::decrypt_api_key(text(SETTING_MCP_PAT)),
+        mcp_oauth_client_id: crate::llm::decrypt_api_key(text(SETTING_MCP_OAUTH_CLIENT_ID)),
+        mcp_oauth_client_secret: crate::llm::decrypt_api_key(text(SETTING_MCP_OAUTH_CLIENT_SECRET)),
     })
 }
 
@@ -466,8 +484,187 @@ pub async fn cloud_vault_get_settings(
             sync_models: config.sync_models,
             mcp_url: config.mcp_url,
             mcp_pat_set: !config.mcp_pat.is_empty(),
+            mcp_oauth_client_id: config.mcp_oauth_client_id,
+            mcp_oauth_client_secret_set: !config.mcp_oauth_client_secret.is_empty(),
         })
     }).await.map_err(|error| error.to_string())?
+}
+
+fn non_empty_trimmed(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn resolve_mobile_credentials(config: &VaultConfig) -> CloudMobileCredentials {
+    let base_url = if config.remote.kind == RemoteKind::Server {
+        normalized_mcp_base(&config.remote.url)
+    } else {
+        normalized_mcp_base(&config.mcp_url)
+    };
+    let Some(base) = base_url else {
+        return CloudMobileCredentials {
+            mcp_url: None,
+            rest_context_url: None,
+            oauth_client_id: None,
+            oauth_client_secret: None,
+            pat: None,
+        };
+    };
+    let pat = if config.remote.kind == RemoteKind::Server {
+        non_empty_trimmed(&config.remote.credential)
+    } else {
+        non_empty_trimmed(&config.mcp_pat)
+    };
+    CloudMobileCredentials {
+        mcp_url: Some(format!("{base}/mcp")),
+        rest_context_url: Some(format!("{base}/memory/context?format=markdown")),
+        oauth_client_id: non_empty_trimmed(&config.mcp_oauth_client_id),
+        oauth_client_secret: non_empty_trimmed(&config.mcp_oauth_client_secret),
+        pat,
+    }
+}
+
+async fn fetch_server_oauth_credentials(
+    client: &reqwest::Client,
+    base_url: &str,
+    pat: &str,
+) -> Option<(Option<String>, Option<String>)> {
+    let url = format!("{}/oauth/client-credentials", base_url.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {pat}"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let client_id = body.get("client_id").and_then(|v| v.as_str()).and_then(non_empty_trimmed);
+    let client_secret = body.get("client_secret").and_then(|v| v.as_str()).and_then(non_empty_trimmed);
+    Some((client_id, client_secret))
+}
+
+async fn load_mobile_credentials_with_client(
+    store: TelemetryStore,
+    client: &reqwest::Client,
+) -> Result<CloudMobileCredentials, String> {
+    let read_store = store.clone();
+    let (base_url, pat, stored_id, stored_secret, mut creds) =
+        tauri::async_runtime::spawn_blocking(move || {
+            let config = vault_config(&read_store)?;
+            let base_url = if config.remote.kind == RemoteKind::Server {
+                normalized_mcp_base(&config.remote.url)
+            } else {
+                normalized_mcp_base(&config.mcp_url)
+            };
+            let pat = base_url.as_ref().and_then(|_| {
+                if config.remote.kind == RemoteKind::Server {
+                    non_empty_trimmed(&config.remote.credential)
+                } else {
+                    non_empty_trimmed(&config.mcp_pat)
+                }
+            });
+            let creds = resolve_mobile_credentials(&config);
+            Ok::<_, String>((
+                base_url,
+                pat,
+                config.mcp_oauth_client_id,
+                config.mcp_oauth_client_secret,
+                creds,
+            ))
+        })
+        .await
+        .map_err(|error| error.to_string())??;
+
+    if let (Some(base), Some(token)) = (base_url, pat) {
+        if let Some((srv_id, srv_secret)) = fetch_server_oauth_credentials(client, &base, &token).await {
+            let mut updates: Vec<(&'static str, String)> = Vec::new();
+            if let Some(id) = srv_id {
+                if id != stored_id.trim() {
+                    updates.push((SETTING_MCP_OAUTH_CLIENT_ID, id.clone()));
+                }
+                creds.oauth_client_id = Some(id);
+            }
+            if let Some(sec) = srv_secret {
+                if sec != stored_secret.trim() {
+                    updates.push((SETTING_MCP_OAUTH_CLIENT_SECRET, sec.clone()));
+                }
+                creds.oauth_client_secret = Some(sec);
+            }
+            if !updates.is_empty() {
+                let write_store = store.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    for (key, plain) in updates {
+                        if let Ok(sealed) = crate::llm::encrypt_api_key(&plain) {
+                            let _ = write_store.app_setting_set(key, &sealed);
+                        }
+                    }
+                })
+                .await;
+            }
+        }
+    }
+    Ok(creds)
+}
+
+#[tauri::command]
+pub async fn cloud_vault_get_mobile_credentials(
+    telemetry: State<'_, TelemetryStore>,
+) -> Result<CloudMobileCredentials, String> {
+    let client = crate::network_proxy::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| e.to_string())?;
+    load_mobile_credentials_with_client(telemetry.inner().clone(), &client).await
+}
+
+fn oauth_settings_updates(
+    stored_client_id: &str,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> Result<Vec<(&'static str, serde_json::Value)>, String> {
+    let mut fields = Vec::new();
+    match client_id {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                fields.push((SETTING_MCP_OAUTH_CLIENT_ID, serde_json::json!("")));
+                fields.push((SETTING_MCP_OAUTH_CLIENT_SECRET, serde_json::json!("")));
+                return Ok(fields);
+            }
+            fields.push((
+                SETTING_MCP_OAUTH_CLIENT_ID,
+                serde_json::json!(crate::llm::encrypt_api_key(trimmed)?),
+            ));
+            let same_client = trimmed == stored_client_id.trim();
+            if let Some(sec) = client_secret {
+                let sec_trimmed = sec.trim();
+                if !sec_trimmed.is_empty() {
+                    fields.push((
+                        SETTING_MCP_OAUTH_CLIENT_SECRET,
+                        serde_json::json!(crate::llm::encrypt_api_key(sec_trimmed)?),
+                    ));
+                } else if !same_client {
+                    fields.push((SETTING_MCP_OAUTH_CLIENT_SECRET, serde_json::json!("")));
+                }
+            } else if !same_client {
+                fields.push((SETTING_MCP_OAUTH_CLIENT_SECRET, serde_json::json!("")));
+            }
+        }
+        None => {
+            if let Some(sec) = client_secret {
+                let sec_trimmed = sec.trim();
+                if !sec_trimmed.is_empty() {
+                    fields.push((
+                        SETTING_MCP_OAUTH_CLIENT_SECRET,
+                        serde_json::json!(crate::llm::encrypt_api_key(sec_trimmed)?),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(fields)
 }
 
 fn normalized_mcp_base(raw: &str) -> Option<String> {
@@ -534,6 +731,8 @@ pub fn cloud_vault_save_settings(
     sync_models: Option<bool>,
     mcp_url: Option<String>,
     mcp_pat: Option<String>,
+    mcp_oauth_client_id: Option<String>,
+    mcp_oauth_client_secret: Option<String>,
 ) -> Result<(), String> {
     let kind = resolve_kind(kind, &url, RemoteKind::Server);
     let stored_cfg = vault_config(&telemetry)?;
@@ -583,6 +782,11 @@ pub fn cloud_vault_save_settings(
         fields.push((SETTING_SYNC_MODELS, serde_json::json!(value)));
     }
     fields.extend(mcp_settings_updates(&stored_cfg.mcp_url, mcp_url, mcp_pat)?);
+    fields.extend(oauth_settings_updates(
+        &stored_cfg.mcp_oauth_client_id,
+        mcp_oauth_client_id,
+        mcp_oauth_client_secret,
+    )?);
     // Publish the selected target and its credentials together to the scheduler.
     let mut conn = telemetry.conn.lock().map_err(|_| "云端同步设置已锁定")?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;

@@ -356,6 +356,8 @@ interface VaultSettingsView {
   sync_models: boolean
   mcp_url: string
   mcp_pat_set: boolean
+  mcp_oauth_client_id: string
+  mcp_oauth_client_secret_set: boolean
 }
 
 type VaultStatus =
@@ -382,6 +384,9 @@ function CloudVaultSettings() {
   const [mcpUrl, setMcpUrl] = useState('')
   const [mcpPat, setMcpPat] = useState('')
   const [mcpPatSet, setMcpPatSet] = useState(false)
+  const [mcpOauthClientId, setMcpOauthClientId] = useState('')
+  const [mcpOauthClientSecret, setMcpOauthClientSecret] = useState('')
+  const [mcpOauthClientSecretSet, setMcpOauthClientSecretSet] = useState(false)
   const [status, setStatus] = useState<VaultStatus>({ kind: 'idle' })
   const [diag, setDiag] = useState<CloudVaultProbeResult | null>(null)
   const [baiduReady, setBaiduReady] = useState(false)
@@ -405,6 +410,8 @@ function CloudVaultSettings() {
       setSyncModels(Boolean(v.sync_models))
       setMcpUrl(v.mcp_url ?? '')
       setMcpPatSet(Boolean(v.mcp_pat_set))
+      setMcpOauthClientId(v.mcp_oauth_client_id ?? '')
+      setMcpOauthClientSecretSet(Boolean(v.mcp_oauth_client_secret_set))
       setLoaded(true)
     })
   }, [])
@@ -513,6 +520,8 @@ function CloudVaultSettings() {
         syncModels,
         mcpUrl: kind !== 'server' ? mcpUrl : null,
         mcpPat: kind !== 'server' ? (mcpPat || null) : null,
+        mcpOauthClientId,
+        mcpOauthClientSecret: mcpOauthClientSecret || null,
       })
       if (pat) {
         setPat('')
@@ -531,13 +540,20 @@ function CloudVaultSettings() {
           setMcpPatSet(true)
         }
       }
+      if (mcpOauthClientSecret) {
+        setMcpOauthClientSecret('')
+      }
       setRefill(false)
       setDiag((curr) => (curr && curr.state === 'online' && curr.mcp.state !== 'auth_error' && curr.mcp.state !== 'offline' ? curr : null))
-      if (kind === 'server') {
-        void invoke<VaultSettingsView>('cloud_vault_get_settings')
-          .then((saved) => { setUrl(saved.url) })
-          .catch(() => {})
-      }
+      void invoke<VaultSettingsView>('cloud_vault_get_settings')
+        .then((saved) => {
+          if (kind === 'server') {
+            setUrl(saved.url)
+          }
+          setMcpOauthClientId(saved.mcp_oauth_client_id ?? '')
+          setMcpOauthClientSecretSet(Boolean(saved.mcp_oauth_client_secret_set))
+        })
+        .catch(() => {})
       setStatus({ kind: 'success', label: t('settings.cloudVault.saved'), fromSave: true })
       // Reset stale probe/sync error state and re-probe against the newly saved configuration.
       void useCloudVaultStore.getState().resetAfterSettingsSaved()
@@ -690,6 +706,46 @@ function CloudVaultSettings() {
         </>
       )}
       </>}
+      {kind === 'server' && (
+        <div className="space-y-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] p-3">
+          <div>
+            <p className="text-xs font-medium text-[var(--app-text)]">
+              {t('settings.cloudVault.oauthSectionTitle')}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[var(--app-secondary)]">
+              {t('settings.cloudVault.oauthSectionHint')}
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-gray-600 dark:text-gray-300">
+              {t('settings.cloudVault.oauthClientId')}
+            </label>
+            <input
+              value={mcpOauthClientId}
+              onChange={(e) => { setMcpOauthClientId(e.target.value) }}
+              placeholder={t('settings.cloudVault.oauthClientIdPlaceholder')}
+              className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-gray-600 dark:text-gray-300">
+              {t('settings.cloudVault.oauthClientSecret')}
+              {mcpOauthClientSecretSet && !mcpOauthClientSecret && (
+                <span className="ml-2 font-normal text-green-600 dark:text-green-400">
+                  {t('settings.cloudVault.patSaved')}
+                </span>
+              )}
+            </label>
+            <input
+              value={mcpOauthClientSecret}
+              onChange={(e) => { setMcpOauthClientSecret(e.target.value) }}
+              type="password"
+              placeholder={mcpOauthClientSecretSet ? '••••••••' : t('settings.cloudVault.secretPlaceholder')}
+              className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
+            />
+          </div>
+        </div>
+      )}
       {kind !== 'server' && (
         <div className="space-y-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] p-3">
           <div>
@@ -727,6 +783,44 @@ function CloudVaultSettings() {
               placeholder={mcpPatSet ? '••••••••' : t('settings.cloudVault.secretPlaceholder')}
               className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
             />
+          </div>
+          <div className="space-y-2 border-t border-[var(--app-stroke)] pt-2">
+            <div>
+              <p className="text-xs font-medium text-[var(--app-text)]">
+                {t('settings.cloudVault.oauthSectionTitle')}
+              </p>
+              <p className="mt-0.5 text-[11px] text-[var(--app-secondary)]">
+                {t('settings.cloudVault.oauthSectionHint')}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-gray-600 dark:text-gray-300">
+                {t('settings.cloudVault.oauthClientId')}
+              </label>
+              <input
+                value={mcpOauthClientId}
+                onChange={(e) => { setMcpOauthClientId(e.target.value) }}
+                placeholder={t('settings.cloudVault.oauthClientIdPlaceholder')}
+                className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-gray-600 dark:text-gray-300">
+                {t('settings.cloudVault.oauthClientSecret')}
+                {mcpOauthClientSecretSet && !mcpOauthClientSecret && (
+                  <span className="ml-2 font-normal text-green-600 dark:text-green-400">
+                    {t('settings.cloudVault.patSaved')}
+                  </span>
+                )}
+              </label>
+              <input
+                value={mcpOauthClientSecret}
+                onChange={(e) => { setMcpOauthClientSecret(e.target.value) }}
+                type="password"
+                placeholder={mcpOauthClientSecretSet ? '••••••••' : t('settings.cloudVault.secretPlaceholder')}
+                className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
+              />
+            </div>
           </div>
         </div>
       )}

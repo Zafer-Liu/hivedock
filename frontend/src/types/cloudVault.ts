@@ -87,3 +87,11 @@ export interface CloudSyncReport {
   usage_imported: number
   errors: string[]
 }
+
+export interface CloudMobileCredentials {
+  mcp_url: string | null
+  rest_context_url: string | null
+  oauth_client_id: string | null
+  oauth_client_secret: string | null
+  pat: string | null
+}

@@ -479,6 +479,7 @@ pub fn run() {
             baidu_gateway::cloud_vault_baidu_setup,
             baidu_gateway::cloud_vault_baidu_deploy,
             cloud_sync::cloud_vault_get_settings,
+            cloud_sync::cloud_vault_get_mobile_credentials,
             cloud_sync::cloud_vault_save_settings,
             cloud_sync::cloud_vault_test_connection,
             cloud_sync::cloud_vault_probe,
