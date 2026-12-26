@@ -5,7 +5,7 @@ import { open } from '@tauri-apps/plugin-dialog'
 import {
   Brain, Search, Trash2, CheckCircle2, XCircle, Loader2, X,
   Webhook, RefreshCw, ChevronDown, ChevronUp, Star, Database, FolderOpen,
-  ChevronRight,
+  ChevronRight, CheckSquare,
 } from 'lucide-react'
 import { useMemoryFields } from '../store/memoryStore'
 import { useMcpFields } from '../store/mcpStore'
@@ -13,7 +13,8 @@ import { useTelemetryFields } from '../store/telemetryStore'
 import { useVisiblePolling } from '../hooks/useVisiblePolling'
 import { useMemoryBrowse } from '../hooks/useMemoryBrowse'
 import { ErrorRecovery } from '../components/ErrorRecovery'
-import type { HookStatus, MemoryDomainItem, MemoryImportResult, MemoryItem, MemoryRetrievalResponse } from '../types/memory'
+import type { FilterDeletePreview, HookStatus, MemoryDomainItem, MemoryImportResult, MemoryItem, MemoryRetrievalResponse } from '../types/memory'
+import { PLAZA_MEMORY_ID_PREFIX } from '../types/plaza'
 import { MemoryItemCard } from '../components/MemoryItemCard'
 import { MemoryLayerCards, MemorySectionStatus } from '../features/memory/MemoryLayerCards'
 import { MemoryRefinementPanel } from '../components/MemoryRefinementPanel'
@@ -35,12 +36,30 @@ import { afterNextPaint, recordStartupPhase } from '../lib/startupPerformance'
 
 const memoryKey = (memory: MemoryItem) => memory.id
 
-export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGraph, onOpenPending, onOpenOrganized, onOpenDreaming, onOpenLetter, onOpenCapture, onOpenInjection, active = true }: { onOpenUsage?: () => void; onOpenGraph?: () => void; onOpenPending?: () => void; onOpenOrganized?: () => void; onOpenDreaming?: () => void; onOpenLetter?: () => void; onOpenCapture?: () => void; onOpenInjection?: () => void; active?: boolean }) {
+const MEMORY_TYPE_OPTIONS = [
+  'fact',
+  'decision',
+  'constraint',
+  'preference_candidate',
+  'open_item',
+  'summary',
+] as const
+
+function normalizeMemoryTypeFilter(raw?: string | null): string {
+  const lower = (raw ?? '').trim().toLowerCase()
+  if (lower === 'preference' || lower === 'profile' || lower === 'preference_candidate') {
+    return 'preference_candidate'
+  }
+  if (lower === 'conversation') return 'fact'
+  return lower
+}
+
+export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGraph, onOpenPending, onOpenOrganized, onOpenDreaming, onOpenLetter, onOpenCapture, onOpenInjection, onOpenCloudSettings, active = true }: { onOpenUsage?: () => void; onOpenGraph?: () => void; onOpenPending?: () => void; onOpenOrganized?: () => void; onOpenDreaming?: () => void; onOpenLetter?: () => void; onOpenCapture?: () => void; onOpenInjection?: () => void; onOpenCloudSettings?: () => void; active?: boolean }) {
   const { t } = useTranslation()
-  const { memoryDomains, selectedMemoryDomainId, loading, lastSearchResults, lastSearchQuery, lastSearchRetrieval, inventoryRevision, invalidateMemoryViews, ingestStatus, memoryInjectionLogs, checkIngest, loadMemoryLayers, loadMemoryInjectionLogs, organizeConversations, cancelOrganize, importMemoryFolder, search, loadMemoryDomains, setSelectedMemoryDomain, resetL1ForReextraction, updateMemory, deleteMemory, refreshImportance, setMemoryPinned, hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, minimaxHookStatus, kimiHookStatus, copilotHookStatus, zcodeHookStatus, agentSources, loadAgentSources } = useMemoryFields('memoryDomains', 'selectedMemoryDomainId', 'loading', 'lastSearchResults', 'lastSearchQuery', 'lastSearchRetrieval', 'inventoryRevision', 'invalidateMemoryViews', 'ingestStatus', 'memoryInjectionLogs', 'checkIngest', 'loadMemoryLayers', 'loadMemoryInjectionLogs', 'organizeConversations', 'cancelOrganize', 'importMemoryFolder', 'search', 'loadMemoryDomains', 'setSelectedMemoryDomain', 'resetL1ForReextraction', 'updateMemory', 'deleteMemory', 'refreshImportance', 'setMemoryPinned', 'hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'minimaxHookStatus', 'kimiHookStatus', 'copilotHookStatus', 'zcodeHookStatus', 'agentSources', 'loadAgentSources')
+  const { memoryDomains, selectedMemoryDomainId, selectedMemoryType, loading, lastSearchResults, lastSearchQuery, lastSearchRetrieval, inventoryRevision, invalidateMemoryViews, ingestStatus, memoryInjectionLogs, checkIngest, loadMemoryLayers, loadMemoryInjectionLogs, organizeConversations, cancelOrganize, importMemoryFolder, search, loadMemoryDomains, setSelectedMemoryDomain, setSelectedMemoryType, resetL1ForReextraction, updateMemory, deleteMemory, deleteMemoriesBatch, previewFilterDelete, deleteMemoriesByFilter, refreshImportance, setMemoryPinned, hookStatus, qoderHookStatus, codexHookStatus, workbuddyHookStatus, dshHookStatus, geminiHookStatus, antigravityHookStatus, minimaxHookStatus, kimiHookStatus, copilotHookStatus, zcodeHookStatus, agentSources, loadAgentSources } = useMemoryFields('memoryDomains', 'selectedMemoryDomainId', 'selectedMemoryType', 'loading', 'lastSearchResults', 'lastSearchQuery', 'lastSearchRetrieval', 'inventoryRevision', 'invalidateMemoryViews', 'ingestStatus', 'memoryInjectionLogs', 'checkIngest', 'loadMemoryLayers', 'loadMemoryInjectionLogs', 'organizeConversations', 'cancelOrganize', 'importMemoryFolder', 'search', 'loadMemoryDomains', 'setSelectedMemoryDomain', 'setSelectedMemoryType', 'resetL1ForReextraction', 'updateMemory', 'deleteMemory', 'deleteMemoriesBatch', 'previewFilterDelete', 'deleteMemoriesByFilter', 'refreshImportance', 'setMemoryPinned', 'hookStatus', 'qoderHookStatus', 'codexHookStatus', 'workbuddyHookStatus', 'dshHookStatus', 'geminiHookStatus', 'antigravityHookStatus', 'minimaxHookStatus', 'kimiHookStatus', 'copilotHookStatus', 'zcodeHookStatus', 'agentSources', 'loadAgentSources')
   const { importanceRevision } = useMemoryFields('importanceRevision')
   const { memoryMcp, checkMemoryMcp, dshBridge, loadDshBridge } = useMcpFields('memoryMcp', 'checkMemoryMcp', 'dshBridge', 'loadDshBridge')
-  const browse = useMemoryBrowse(selectedMemoryDomainId, active, inventoryRevision, memoryDomains, importanceRevision)
+  const browse = useMemoryBrowse(selectedMemoryDomainId, selectedMemoryType, active, inventoryRevision, memoryDomains, importanceRevision)
   const { memoryLoadState, applyRecallResponse, lastSearchEvidenceAccess } = useMemoryFields('memoryLoadState', 'applyRecallResponse', 'lastSearchEvidenceAccess')
   const { telemetrySummary, telemetryLiveStatus, telemetryEvents, checkTelemetry } = useTelemetryFields('telemetrySummary', 'telemetryLiveStatus', 'telemetryEvents', 'checkTelemetry')
 
@@ -59,6 +78,18 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
   const [editContent, setEditContent] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<MemoryItem | null>(null)
   const [deleteDontAsk, setDeleteDontAsk] = useState(false)
+  const [selectionMode, setSelectionMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [batchDeleteConfirmOpen, setBatchDeleteConfirmOpen] = useState(false)
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  const [filterDeleteOpen, setFilterDeleteOpen] = useState(false)
+  const [filterDeleteLoading, setFilterDeleteLoading] = useState(false)
+  const [filterDeletePreview, setFilterDeletePreview] = useState<FilterDeletePreview | null>(null)
+  const [filterDeleteIncludeUser, setFilterDeleteIncludeUser] = useState(false)
+  const [filterDeleting, setFilterDeleting] = useState(false)
+  useEffect(() => {
+    setSelectedIds(new Set())
+  }, [selectedMemoryDomainId, selectedMemoryType, selectionMode])
   // 「不再提醒」的直删路径要调用组件后部声明的 confirmDelete：用
   // latest-ref 桥接（函数声明提升，渲染时即可赋值），保持 handleDelete
   // 的稳定引用。
@@ -155,9 +186,26 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
   const inventoryReady = browse.inventoryStatus === 'ready' && domainFilterReady
   const visibleMemories = browse.items
   const visibleSearchResults = useMemo(() => {
-    if (selectedMemoryDomainId === 'all') return lastSearchResults
-    return lastSearchResults.filter((memory) => (memory.domains ?? []).some((domain) => domain.id === selectedMemoryDomainId))
-  }, [lastSearchResults, selectedMemoryDomainId])
+    return lastSearchResults.filter((memory) => {
+      const domainOk = selectedMemoryDomainId === 'all'
+        || (memory.domains ?? []).some((domain) => domain.id === selectedMemoryDomainId)
+      const typeOk = selectedMemoryType === 'all'
+        || normalizeMemoryTypeFilter(memory.memory_type) === selectedMemoryType
+      return domainOk && typeOk
+    })
+  }, [lastSearchResults, selectedMemoryDomainId, selectedMemoryType])
+  const hasActiveFilter = selectedMemoryDomainId !== 'all' || selectedMemoryType !== 'all'
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = []
+    if (selectedMemoryDomainId !== 'all') {
+      const dom = memoryDomains.find((d) => d.id === selectedMemoryDomainId)
+      parts.push(dom?.name ?? selectedMemoryDomainId)
+    }
+    if (selectedMemoryType !== 'all') {
+      parts.push(t(`memory.type.${selectedMemoryType}`, { defaultValue: selectedMemoryType }))
+    }
+    return parts.join(' · ')
+  }, [selectedMemoryDomainId, selectedMemoryType, memoryDomains, t])
   const visibleStats = browse.stats
 
   useEffect(() => {
@@ -317,6 +365,79 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
       setEditing(null)
     } catch (e) {
       flash('err', `${t('common.failed')}: ${String(e)}`)
+    }
+  }
+
+  const handleToggleSelect = useCallback((item: MemoryItem) => {
+    if (item.id.startsWith(PLAZA_MEMORY_ID_PREFIX)) return
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(item.id)) next.delete(item.id)
+      else next.add(item.id)
+      return next
+    })
+  }, [])
+
+  const handleSelectAllLoaded = useCallback(() => {
+    setSelectedIds(new Set(
+      visibleMemories
+        .filter((item) => !item.id.startsWith(PLAZA_MEMORY_ID_PREFIX))
+        .map((item) => item.id),
+    ))
+  }, [visibleMemories])
+
+  async function confirmBatchDelete() {
+    if (batchDeleting || selectedIds.size === 0) return
+    setBatchDeleting(true)
+    try {
+      const result = await deleteMemoriesBatch([...selectedIds])
+      setSelectedIds(new Set())
+      setBatchDeleteConfirmOpen(false)
+      setSelectionMode(false)
+      flash('ok', result.skipped_plaza > 0
+        ? t('memory.batchDeleteDoneWithSkipped', { deleted: result.deleted, skipped: result.skipped_plaza })
+        : t('memory.batchDeleteDone', { deleted: result.deleted }))
+    } catch (error) {
+      flash('err', `${t('common.failed')}: ${String(error)}`)
+    } finally {
+      setBatchDeleting(false)
+    }
+  }
+
+  async function openFilterDeleteModal() {
+    if (!hasActiveFilter) return
+    setFilterDeleteOpen(true)
+    setFilterDeleteIncludeUser(false)
+    setFilterDeletePreview(null)
+    setFilterDeleteLoading(true)
+    try {
+      const preview = await previewFilterDelete(selectedMemoryDomainId, selectedMemoryType)
+      setFilterDeletePreview(preview)
+    } catch (error) {
+      setFilterDeleteOpen(false)
+      flash('err', `${t('common.failed')}: ${String(error)}`)
+    } finally {
+      setFilterDeleteLoading(false)
+    }
+  }
+
+  async function confirmFilterDelete() {
+    if (filterDeleting || !filterDeletePreview) return
+    const targetCount = filterDeleteIncludeUser ? filterDeletePreview.total_matched : filterDeletePreview.auto_count
+    if (targetCount === 0) return
+    setFilterDeleting(true)
+    try {
+      const result = await deleteMemoriesByFilter(selectedMemoryDomainId, selectedMemoryType, filterDeleteIncludeUser)
+      setFilterDeleteOpen(false)
+      setFilterDeletePreview(null)
+      setSelectedIds(new Set())
+      flash('ok', result.skipped_plaza > 0
+        ? t('memory.filterDeleteDoneWithSkipped', { deleted: result.deleted, skipped: result.skipped_plaza })
+        : t('memory.filterDeleteDone', { deleted: result.deleted }))
+    } catch (error) {
+      flash('err', `${t('common.failed')}: ${String(error)}`)
+    } finally {
+      setFilterDeleting(false)
     }
   }
 
@@ -609,7 +730,7 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
       />
 
       {/* WebDAV/S3 同步全部 L1，作用域标签保持不变。 */}
-      <CloudVaultCard onSynced={() => { void loadMemoryLayers(true).catch(() => {}); void invalidateMemoryViews().catch(() => {}) }} />
+      <CloudVaultCard onSynced={() => { void loadMemoryLayers(true).catch(() => {}); void invalidateMemoryViews().catch(() => {}) }} onOpenSettings={onOpenCloudSettings} />
 
       {/* 可检索记忆（L1） */}
       <section className="order-20 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4 space-y-3">
@@ -626,6 +747,35 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
             <option value="all">{t('memory.domainAll')}</option>
             {memoryDomains.map((domain: MemoryDomainItem) => <option key={domain.id} value={domain.id}>{domain.name}</option>)}
           </select>
+          <select
+            aria-label={t('memory.typeFilterTitle')}
+            value={selectedMemoryType}
+            onChange={(event) => { void setSelectedMemoryType(event.target.value) }}
+            className="rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-700 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
+            title={t('memory.typeFilterTitle')}
+          >
+            <option value="all">{t('memory.typeAll')}</option>
+            {MEMORY_TYPE_OPTIONS.map((typeKey) => (
+              <option key={typeKey} value={typeKey}>{t(`memory.type.${typeKey}`)}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setSelectionMode((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium ${selectionMode ? 'border-violet-400 bg-violet-50 text-violet-700 dark:border-violet-500/60 dark:bg-violet-950/40 dark:text-violet-300' : 'border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700'}`}
+          >
+            <CheckSquare size={13} />
+            {selectionMode ? t('memory.batchSelectExit') : t('memory.batchSelectToggle')}
+          </button>
+          <button
+            type="button"
+            disabled={!hasActiveFilter}
+            onClick={() => { void openFilterDeleteModal() }}
+            className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-red-900/70 dark:text-red-300 dark:hover:bg-red-950/30"
+          >
+            <Trash2 size={13} />
+            {t('memory.filterDeleteButton')}
+          </button>
           <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
             <span>{t('memory.total')}: <b className="text-gray-700 dark:text-gray-200">{visibleStats?.total ?? '—'}</b></span>
             <span className="text-violet-600 dark:text-violet-400">{t('memory.fact')}: {visibleStats?.facts ?? '—'}</span>
@@ -749,14 +899,47 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
           <p className="text-sm text-gray-500 text-center py-4">{t('memory.noResults')}</p>
         )}
 
+        {selectionMode && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs dark:border-violet-800/70 dark:bg-violet-950/30">
+            <span className="font-medium text-violet-800 dark:text-violet-200">
+              {t('memory.batchSelectedCount', { count: selectedIds.size })}
+            </span>
+            <button
+              type="button"
+              onClick={handleSelectAllLoaded}
+              disabled={visibleMemories.length === 0}
+              className="rounded border border-violet-300 bg-white px-2 py-0.5 text-violet-700 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-700 dark:bg-gray-800 dark:text-violet-300"
+            >
+              {t('memory.batchSelectAllLoaded')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              disabled={selectedIds.size === 0}
+              className="rounded border border-gray-300 bg-white px-2 py-0.5 text-gray-700 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+            >
+              {t('memory.batchClearSelection')}
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => setBatchDeleteConfirmOpen(true)}
+              className="ml-auto inline-flex items-center gap-1 rounded bg-red-600 px-2.5 py-1 font-medium text-white hover:bg-red-500 disabled:opacity-50"
+            >
+              <Trash2 size={12} />
+              {t('memory.batchDeleteSelected', { count: selectedIds.size })}
+            </button>
+          </div>
+        )}
+
         {visibleMemories.length > 0 ? (
           <VirtualList items={visibleMemories} getKey={memoryKey} active={active}
             className="max-h-[420px] pr-1" estimateHeight={140} gap={6}
             onNearEnd={browse.hasMore && browse.inventoryStatus === 'ready' ? browse.loadMore : undefined}
-            resetKey={selectedMemoryDomainId} aria-label={t('memory.storageTitle')}
-            renderItem={(m) => <MemoryItemCard memory={m} ranking={browse.importance[m.id]} pinDisabled={refreshingImportance || browse.importanceStatus !== 'ready'} onPin={handlePinMemory} onEdit={openEdit} onDelete={handleDelete} />} />
+            resetKey={`${selectedMemoryDomainId}:${selectedMemoryType}`} aria-label={t('memory.storageTitle')}
+            renderItem={(m) => <MemoryItemCard memory={m} ranking={browse.importance[m.id]} pinDisabled={refreshingImportance || browse.importanceStatus !== 'ready'} onPin={handlePinMemory} onEdit={openEdit} onDelete={handleDelete} selectable={selectionMode} selected={selectedIds.has(m.id)} onToggleSelect={handleToggleSelect} />} />
         ) : inventoryReady && (
-          <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6">{selectedMemoryDomainId === 'all' ? t('memory.empty') : t('memory.domainEmpty')}</p>
+          <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-6">{hasActiveFilter ? t('memory.filteredEmpty') : t('memory.empty')}</p>
         )}
         {browse.hasMore && <button type="button" onClick={browse.loadMore} disabled={browse.inventoryStatus !== 'ready'} className="rounded border px-3 py-1 text-xs disabled:opacity-50">{t('common.loadMore')}</button>}
 
@@ -810,6 +993,73 @@ export const MemoryCenter = memo(function MemoryCenter({ onOpenUsage, onOpenGrap
             <p className="text-sm leading-6 text-gray-600 dark:text-gray-300">{t('memory.l1ResetConfirmDesc')}</p>
             <p className="text-xs leading-5 text-violet-700 dark:text-violet-300">{t('memory.l1ResetConfirmHint')}</p>
             <div className="flex justify-end gap-2"><button onClick={() => setResetL1ConfirmOpen(false)} disabled={resettingL1} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700">{t('common.cancel')}</button><button onClick={() => { void confirmResetL1() }} disabled={resettingL1} className="inline-flex items-center gap-1 rounded-md bg-violet-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-50">{resettingL1 ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}{resettingL1 ? t('memory.l1Resetting') : t('memory.l1ResetRun')}</button></div>
+          </div>
+        </Modal>
+      )}
+
+      {batchDeleteConfirmOpen && (
+        <Modal labelledBy="memory-batch-delete-title" busy={batchDeleting} dismissOnBackdrop onClose={() => setBatchDeleteConfirmOpen(false)}>
+          <div className="w-full max-w-md rounded-xl border border-gray-200 bg-white p-4 space-y-3 dark:border-gray-700 dark:bg-gray-800">
+            <div className="flex items-center gap-2">
+              <Trash2 size={18} className="text-red-500" />
+              <h3 id="memory-batch-delete-title" className="text-sm font-semibold text-gray-800 dark:text-gray-100">{t('memory.batchDeleteConfirmTitle')}</h3>
+            </div>
+            <p className="text-sm leading-6 text-gray-600 dark:text-gray-300">{t('memory.batchDeleteConfirmDesc', { count: selectedIds.size })}</p>
+            <p className="text-xs text-amber-600 dark:text-amber-400">{t('memory.filterDeleteSyncHint')}</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setBatchDeleteConfirmOpen(false)} disabled={batchDeleting} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700">{t('common.cancel')}</button>
+              <button type="button" onClick={() => { void confirmBatchDelete() }} disabled={batchDeleting} className="inline-flex items-center gap-1 rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50">
+                {batchDeleting && <Loader2 size={14} className="animate-spin" />}
+                {t('memory.batchDeleteSelected', { count: selectedIds.size })}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {filterDeleteOpen && (
+        <Modal labelledBy="memory-filter-delete-title" busy={filterDeleting} dismissOnBackdrop onClose={() => setFilterDeleteOpen(false)}>
+          <div className="w-full max-w-md rounded-xl border border-gray-200 bg-white p-4 space-y-3 dark:border-gray-700 dark:bg-gray-800">
+            <div className="flex items-center gap-2">
+              <Trash2 size={18} className="text-red-500" />
+              <h3 id="memory-filter-delete-title" className="text-sm font-semibold text-gray-800 dark:text-gray-100">{t('memory.filterDeleteTitle')}</h3>
+            </div>
+            <p className="text-xs font-medium text-violet-700 dark:text-violet-300">{t('memory.filterDeleteFilterSummary', { summary: activeFilterSummary })}</p>
+            {filterDeleteLoading ? (
+              <p className="inline-flex items-center gap-2 text-sm text-gray-500"><Loader2 size={14} className="animate-spin" />{t('memory.filterDeletePreviewLoading')}</p>
+            ) : filterDeletePreview && (
+              <div className="space-y-2 text-sm text-gray-700 dark:text-gray-200">
+                <p>{t('memory.filterDeleteAutoCount', { count: filterDeletePreview.auto_count })}</p>
+                <p>{t('memory.filterDeleteUserCount', { count: filterDeletePreview.user_defined_count })}</p>
+                {filterDeletePreview.plaza_excluded_count > 0 && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300">{t('memory.filterDeletePlazaNote', { count: filterDeletePreview.plaza_excluded_count })}</p>
+                )}
+                {filterDeletePreview.user_defined_count > 0 && (
+                  <label className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300 select-none">
+                    <input
+                      type="checkbox"
+                      checked={filterDeleteIncludeUser}
+                      onChange={(event) => setFilterDeleteIncludeUser(event.target.checked)}
+                      className="rounded border-gray-300 dark:border-gray-600"
+                    />
+                    {t('memory.filterDeleteIncludeUser')}
+                  </label>
+                )}
+                <p className="text-xs text-amber-600 dark:text-amber-400">{t('memory.filterDeleteSyncHint')}</p>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setFilterDeleteOpen(false)} disabled={filterDeleting} className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700">{t('common.cancel')}</button>
+              <button
+                type="button"
+                onClick={() => { void confirmFilterDelete() }}
+                disabled={filterDeleting || filterDeleteLoading || !filterDeletePreview || (filterDeleteIncludeUser ? filterDeletePreview.total_matched : filterDeletePreview.auto_count) === 0}
+                className="inline-flex items-center gap-1 rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {filterDeleting && <Loader2 size={14} className="animate-spin" />}
+                {t('memory.filterDeleteConfirmBtn', { count: filterDeletePreview ? (filterDeleteIncludeUser ? filterDeletePreview.total_matched : filterDeletePreview.auto_count) : 0 })}
+              </button>
+            </div>
           </div>
         </Modal>
       )}

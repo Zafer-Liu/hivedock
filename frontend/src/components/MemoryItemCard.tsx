@@ -14,6 +14,9 @@ export const MemoryItemCard = memo(function MemoryItemCard({
   onPin,
   onEdit,
   onDelete,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
 }: {
   memory: MemoryItem
   ranking?: MemoryImportance
@@ -21,13 +24,28 @@ export const MemoryItemCard = memo(function MemoryItemCard({
   onPin: (memoryId: string, pinned: boolean) => void
   onEdit: (item: MemoryItem) => void
   onDelete: (item: MemoryItem) => void
+  selectable?: boolean
+  selected?: boolean
+  onToggleSelect?: (item: MemoryItem) => void
 }) {
   const { t } = useTranslation()
+  const isPlaza = m.id.startsWith(PLAZA_MEMORY_ID_PREFIX)
   const level = ranking?.score == null ? null : ranking.score >= 70 ? 'high' : ranking.score >= 40 ? 'medium' : 'low'
   const pinLabel = ranking?.pinned ? t('memory.importanceUnpin') : t('memory.importancePin')
   return (
-    <div className="rounded-md bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 px-3 py-2 [content-visibility:auto] [contain-intrinsic-size:auto_64px]">
+    <div className={`rounded-md border px-3 py-2 [content-visibility:auto] [contain-intrinsic-size:auto_64px] ${selected ? 'border-violet-400 bg-violet-50/60 dark:border-violet-500/70 dark:bg-violet-950/25' : 'border-gray-200 bg-gray-50 dark:border-gray-600 dark:bg-gray-700/50'}`}>
       <div className="flex items-start gap-2">
+        {selectable && (
+          <input
+            type="checkbox"
+            checked={selected}
+            disabled={isPlaza}
+            onChange={() => onToggleSelect?.(m)}
+            title={isPlaza ? t('memory.batchDeletePlazaDisabled') : t('memory.batchSelectItem')}
+            aria-label={isPlaza ? t('memory.batchDeletePlazaDisabled') : t('memory.batchSelectItem')}
+            className="mt-1 h-4 w-4 shrink-0 rounded border-gray-300 text-violet-600 focus:ring-violet-500 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-500"
+          />
+        )}
         <MemoryMarkdown content={m.memory} className="flex-1 break-words" />
         <div className="flex shrink-0 gap-1">
           <button type="button" disabled={pinDisabled} onClick={() => { void onPin(m.id, !ranking?.pinned) }} className={`inline-flex h-7 w-7 items-center justify-center rounded hover:bg-amber-100 hover:text-amber-800 disabled:opacity-50 dark:hover:bg-amber-900/40 dark:hover:text-amber-200 ${ranking?.pinned ? 'text-amber-500' : 'text-gray-500 dark:text-gray-400'}`} title={pinLabel} aria-label={pinLabel}>

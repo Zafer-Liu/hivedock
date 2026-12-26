@@ -781,7 +781,7 @@ mod tests {
 }
 
 /// Increment whenever a durable table, column, trigger or data migration changes.
-pub(super) const SCHEMA_VERSION: i64 = 20;
+pub(super) const SCHEMA_VERSION: i64 = 21;
 
 pub(crate) const fn supported_schema_version() -> i64 {
     SCHEMA_VERSION
@@ -802,6 +802,7 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
     if current == SCHEMA_VERSION
         && super::dream_health::effects_present(&conn)?
         && super::annual_letter::table_present(&conn)?
+        && super::mcp_write::table_present(&conn)?
     {
         return Ok(conn);
     }
@@ -887,6 +888,9 @@ pub(super) fn initialize_database(mut conn: Connection) -> Result<Connection, St
         }
         if current < 20 || !super::annual_letter::table_present(&conn)? {
             super::annual_letter::initialize(&conn)?;
+        }
+        if current < 21 || !super::mcp_write::table_present(&conn)? {
+            super::mcp_write::initialize(&conn)?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(|error| error.to_string())?;
         conn.execute_batch("COMMIT").map_err(|error| error.to_string())

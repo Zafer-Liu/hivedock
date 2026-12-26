@@ -1134,14 +1134,18 @@ fn interactive_stage<T>(stage: &'static str, work: impl FnOnce() -> Result<T, St
 /// indexes are left to scheduled builds; no runtime is started on this path.
 pub(super) fn search_interactive(
     telemetry: &TelemetryStore, value: Value, query: &str, limit: u32,
-    domains: Option<&[String]>, budget: &crate::memory_retrieval::RecallBudget,
+    domains: Option<&[String]>, date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+    memory_types: Option<&[String]>, soft_user_domain_bypass: bool,
+    budget: &crate::memory_retrieval::RecallBudget,
 ) -> Result<super::SemanticRecall, String> {
-    search_interactive_at(telemetry, value, query, limit, domains, budget, None)
+    search_interactive_at(telemetry, value, query, limit, domains, date_range, memory_types, soft_user_domain_bypass, budget, None)
 }
 
 fn search_interactive_at(
     telemetry: &TelemetryStore, value: Value, query: &str, limit: u32,
-    domains: Option<&[String]>, budget: &crate::memory_retrieval::RecallBudget,
+    domains: Option<&[String]>, date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+    memory_types: Option<&[String]>, soft_user_domain_bypass: bool,
+    budget: &crate::memory_retrieval::RecallBudget,
     evaluation_cache: Option<&std::path::Path>,
 ) -> Result<super::SemanticRecall, String> {
     budget.remaining()?;
@@ -1150,7 +1154,9 @@ fn search_interactive_at(
     if query.trim().is_empty() {
         return Ok(interactive_recall("local_fallback_cold_index", 0, 0));
     }
-    let documents = match interactive_stage("snapshot", || interactive_documents(telemetry, domains, budget)) {
+    let documents = match interactive_stage("snapshot", || {
+        interactive_documents(telemetry, domains, date_range, memory_types, soft_user_domain_bypass, budget)
+    }) {
         Ok(documents) => documents,
         Err(_) => {
             budget.remaining()?;
@@ -1232,7 +1238,9 @@ fn search_interactive_at(
     }
     // One SQL snapshot rechecks both current text and current domain links.
     // New, removed, edited, or moved-out records cannot reuse an old vector.
-    let current = interactive_stage("revalidate", || interactive_documents(telemetry, domains, budget))?;
+    let current = interactive_stage("revalidate", || {
+        interactive_documents(telemetry, domains, date_range, memory_types, soft_user_domain_bypass, budget)
+    })?;
     let mut results = Vec::new();
     for mut document in current {
         budget.remaining()?;
@@ -1267,28 +1275,62 @@ fn interactive_sqlite_budget(conn: &Connection, budget: &RecallBudget) -> Result
 /// joining two independently timed snapshots. Never wait for the shared mutex
 /// or change its busy handler; file stores get a private read-only connection.
 fn interactive_documents(
-    telemetry: &TelemetryStore, domains: Option<&[String]>, budget: &RecallBudget,
+    telemetry: &TelemetryStore, domains: Option<&[String]>,
+    date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+    memory_types: Option<&[String]>, soft_user_domain_bypass: bool,
+    budget: &RecallBudget,
 ) -> Result<Vec<SemanticMemory>, String> {
     budget.remaining()?;
     if domains.is_some_and(|ids| ids.is_empty()) { return Ok(Vec::new()); }
-    let scope = domains.unwrap_or(&[]);
-    let condition = if domains.is_some() {
-        let placeholders = (1..=scope.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
-        format!("WHERE EXISTS (SELECT 1 FROM local_memory_domains md WHERE md.memory_id = m.id AND md.domain_id IN ({placeholders}))")
-    } else { String::new() };
-    let sql = format!("SELECT m.id, m.memory, m.memory_type FROM local_memory_items m {condition} ORDER BY m.updated_at DESC, m.id");
+    if memory_types.is_some_and(|ids| ids.is_empty()) { return Ok(Vec::new()); }
+    let mut parameters: Vec<String> = Vec::new();
+    let mut clauses: Vec<String> = Vec::new();
+    if let Some(scope) = domains {
+        let placeholders = (0..scope.len()).map(|index| format!("?{}", parameters.len() + index + 1)).collect::<Vec<_>>().join(",");
+        parameters.extend(scope.iter().cloned());
+        let exists = format!("EXISTS (SELECT 1 FROM local_memory_domains md WHERE md.memory_id = m.id AND md.domain_id IN ({placeholders}))");
+        if soft_user_domain_bypass {
+            clauses.push(format!("((m.user_defined = 1 AND m.id NOT LIKE 'plaza:%') OR {exists})"));
+        } else {
+            clauses.push(exists);
+        }
+    }
+    if let Some(items) = memory_types {
+        let expanded = crate::telemetry_store::expand_memory_type_sql_values(items);
+        let placeholders = (0..expanded.len()).map(|index| format!("?{}", parameters.len() + index + 1)).collect::<Vec<_>>().join(",");
+        parameters.extend(expanded.into_iter().map(str::to_string));
+        clauses.push(format!("lower(m.memory_type) IN ({placeholders})"));
+    }
+    if let Some(range) = date_range {
+        let (from_sql, to_sql) = range.sql_window();
+        if let Some(from_bound) = from_sql {
+            clauses.push(format!("COALESCE(NULLIF(m.event_time, ''), m.updated_at) >= ?{}", parameters.len() + 1));
+            parameters.push(from_bound);
+        }
+        if let Some(to_bound) = to_sql {
+            clauses.push(format!("COALESCE(NULLIF(m.event_time, ''), m.updated_at) < ?{}", parameters.len() + 1));
+            parameters.push(to_bound);
+        }
+    }
+    let condition = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+    let sql = format!("SELECT m.id, m.memory, m.memory_type, m.event_time, m.updated_at FROM local_memory_items m {condition} ORDER BY m.updated_at DESC, m.id");
     let read = |conn: &Connection, private: bool| -> Result<Vec<SemanticMemory>, String> {
         budget.remaining()?;
         if private { interactive_sqlite_budget(conn, budget)?; }
         let mut statement = conn.prepare(&sql).map_err(|_| "memory snapshot unavailable".to_string())?;
         if private { interactive_sqlite_budget(conn, budget)?; }
-        let mut rows = statement.query(rusqlite::params_from_iter(scope.iter()))
+        let mut rows = statement.query(rusqlite::params_from_iter(parameters.iter()))
             .map_err(|_| "memory snapshot unavailable".to_string())?;
         let mut documents = Vec::new();
         loop {
             budget.remaining()?;
             if private { interactive_sqlite_budget(conn, budget)?; }
             let Some(row) = rows.next().map_err(|_| "memory snapshot unavailable".to_string())? else { break };
+            let event_time: Option<String> = row.get(3).map_err(|_| "invalid memory snapshot".to_string())?;
+            let updated_at: String = row.get(4).map_err(|_| "invalid memory snapshot".to_string())?;
+            if let Some(range) = date_range {
+                if !range.matches(event_time.as_deref(), &updated_at) { continue; }
+            }
             documents.push(SemanticMemory {
                 id: row.get(0).map_err(|_| "invalid memory snapshot".to_string())?,
                 memory: row.get(1).map_err(|_| "invalid memory snapshot".to_string())?,

@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { invoke } from '@tauri-apps/api/core'
 import { save, open } from '@tauri-apps/plugin-dialog'
-import { Download, Upload, Loader2, CheckCircle2, AlertCircle, Info, DatabaseBackup, Cloud, Timer, PanelBottomClose, Search, Globe, Palette } from 'lucide-react'
+import { Download, Upload, Loader2, CheckCircle2, AlertCircle, AlertTriangle, MinusCircle, Info, DatabaseBackup, Cloud, Timer, PanelBottomClose, Search, Globe, Palette } from 'lucide-react'
 import { useState, useCallback, useEffect, type ReactNode } from 'react'
 import { ThemeSettings } from '../components/ThemeSettings'
 import { WindowBehaviorSettings } from '../features/desktop/WindowBehaviorSettings'
@@ -11,6 +11,8 @@ import { LlmSettings } from './LlmSettings'
 import { SemanticSearchSettings } from '../features/memory/SemanticSearchSettings'
 import { ErrorRecovery } from '../components/ErrorRecovery'
 import { BaiduVaultSetup } from '../components/BaiduVaultSetup'
+import { useCloudVaultStore } from '../store/cloudVaultStore'
+import type { CloudProbeStep, CloudVaultProbeResult, VaultKind } from '../types/cloudVault'
 
 export type SettingsSection = 'general' | 'llm' | 'memory' | 'cloud'
 
@@ -340,8 +342,6 @@ function Card({ children }: { children: ReactNode }) {
   )
 }
 
-type VaultKind = 'server' | 'webdav' | 's3' | 'baidu'
-
 interface VaultSettingsView {
   kind: VaultKind
   url: string
@@ -354,12 +354,14 @@ interface VaultSettingsView {
   path_style: boolean
   auto_interval_min: number
   sync_models: boolean
+  mcp_url: string
+  mcp_pat_set: boolean
 }
 
 type VaultStatus =
   | { kind: 'idle' }
   | { kind: 'working'; label: string }
-  | { kind: 'success'; label: string }
+  | { kind: 'success'; label: string; fromSave?: boolean }
   | { kind: 'error'; label: string }
 
 function CloudVaultSettings() {
@@ -377,7 +379,11 @@ function CloudVaultSettings() {
   const [endpoint, setEndpoint] = useState('')
   const [region, setRegion] = useState('')
   const [pathStyle, setPathStyle] = useState(false)
+  const [mcpUrl, setMcpUrl] = useState('')
+  const [mcpPat, setMcpPat] = useState('')
+  const [mcpPatSet, setMcpPatSet] = useState(false)
   const [status, setStatus] = useState<VaultStatus>({ kind: 'idle' })
+  const [diag, setDiag] = useState<CloudVaultProbeResult | null>(null)
   const [baiduReady, setBaiduReady] = useState(false)
   const [deploying, setDeploying] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -397,6 +403,8 @@ function CloudVaultSettings() {
       setPathStyle(Boolean(v.path_style))
       setAutoInterval(v.auto_interval_min)
       setSyncModels(Boolean(v.sync_models))
+      setMcpUrl(v.mcp_url ?? '')
+      setMcpPatSet(Boolean(v.mcp_pat_set))
       setLoaded(true)
     })
   }, [])
@@ -428,10 +436,11 @@ function CloudVaultSettings() {
 
   const handleTest = async () => {
     setStatus({ kind: 'working', label: t('settings.cloudVault.testing') })
+    setDiag(null)
     try {
       // When the field is blank, let the native process use the encrypted PAT
-      // already stored locally.  Never send a placeholder as a bearer token.
-      const result = await invoke<string>('cloud_vault_test_connection', {
+      // already stored locally. Never send a placeholder as a bearer token.
+      const result = await invoke<CloudVaultProbeResult>('cloud_vault_probe', {
         kind,
         url,
         user: user || null,
@@ -439,15 +448,44 @@ function CloudVaultSettings() {
         endpoint: isS3 ? endpoint : null,
         region: region || null,
         pathStyle,
+        mcpUrl: kind !== 'server' ? mcpUrl : null,
+        mcpPat: kind !== 'server' ? (mcpPat || null) : null,
+        includeDisabled: true,
       })
-      // 自建服务端回的是版本号；WebDAV / S3 回的是一句探测结果描述。
-      setStatus({
-        kind: 'success',
-        label:
-          kind === 'server'
-            ? t('settings.cloudVault.testOk', { version: result })
-            : t('settings.cloudVault.testOkTarget', { message: result }),
-      })
+      setDiag(result)
+      if (result.state === 'online' && result.mcp.state === 'auth_error') {
+        setStatus({
+          kind: 'error',
+          label: result.cloud_mcp_decrypt_ok === false
+            ? t('settings.cloudVault.diag.mcpMismatchDesc')
+            : (result.mcp.error ?? t('cloudVaultStatus.mcpLabel.auth_error')),
+        })
+      } else if (result.state === 'online' && result.mcp.state === 'offline') {
+        setStatus({
+          kind: 'error',
+          label: result.mcp.error ?? t('cloudVaultStatus.mcpLabel.offline'),
+        })
+      } else if (result.state === 'online') {
+        setStatus({
+          kind: 'success',
+          label:
+            result.kind === 'server'
+              ? t('settings.cloudVault.testOk', { version: result.server_version ?? 'unknown' })
+              : t('settings.cloudVault.testOkTarget', {
+                  message: result.steps.find((s) => s.id === 'connectivity')?.detail ?? '',
+                }),
+        })
+      } else if (result.state === 'degraded') {
+        setStatus({
+          kind: 'success',
+          label: t('cloudVaultStatus.label.degraded'),
+        })
+      } else {
+        setStatus({
+          kind: 'error',
+          label: result.error ?? t(`cloudVaultStatus.label.${result.state}`),
+        })
+      }
     } catch (e) {
       setStatus({ kind: 'error', label: String(e) })
     }
@@ -473,6 +511,8 @@ function CloudVaultSettings() {
         autoIntervalMin: autoInterval,
         enabled,
         syncModels,
+        mcpUrl: kind !== 'server' ? mcpUrl : null,
+        mcpPat: kind !== 'server' ? (mcpPat || null) : null,
       })
       if (pat) {
         setPat('')
@@ -482,8 +522,25 @@ function CloudVaultSettings() {
         setPassword('')
         setPasswordSet(true)
       }
+      if (kind !== 'server') {
+        if (!mcpUrl.trim()) {
+          setMcpPat('')
+          setMcpPatSet(false)
+        } else if (mcpPat) {
+          setMcpPat('')
+          setMcpPatSet(true)
+        }
+      }
       setRefill(false)
-      setStatus({ kind: 'success', label: t('settings.cloudVault.saved') })
+      setDiag((curr) => (curr && curr.state === 'online' && curr.mcp.state !== 'auth_error' && curr.mcp.state !== 'offline' ? curr : null))
+      if (kind === 'server') {
+        void invoke<VaultSettingsView>('cloud_vault_get_settings')
+          .then((saved) => { setUrl(saved.url) })
+          .catch(() => {})
+      }
+      setStatus({ kind: 'success', label: t('settings.cloudVault.saved'), fromSave: true })
+      // Reset stale probe/sync error state and re-probe against the newly saved configuration.
+      void useCloudVaultStore.getState().resetAfterSettingsSaved()
     } catch (e) {
       setStatus({ kind: 'error', label: String(e) })
     }
@@ -514,6 +571,7 @@ function CloudVaultSettings() {
                 setKind(value)
                 setBaiduReady(false)
                 setStatus({ kind: 'idle' })
+                setDiag(null)
                 // 换目标就换语义：server 的 http://192.168.x.x:8787 落到 S3::new 里只会报
                 // 一句莫名其妙的地址错误，WebDAV 用户名也不是 Access Key ID。留空让用户重填，
                 // 免得旧目标的脏值被静默提交给后端。
@@ -529,10 +587,10 @@ function CloudVaultSettings() {
                 setPatSet(false)
                 setRefill(hadValues)
               }}
-              className={`flex-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+              className={`flex-1 rounded-lg px-2 py-1 text-xs font-medium transition ${
                 kind === value
-                  ? 'bg-white text-cyan-700 shadow-sm dark:bg-gray-700 dark:text-cyan-200'
-                  : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'
+                  ? 'bg-[var(--app-surface)] text-[var(--app-accent)] shadow-sm'
+                  : 'text-[var(--app-secondary)] hover:text-[var(--app-text)]'
               }`}
             >
               {label}
@@ -556,9 +614,9 @@ function CloudVaultSettings() {
         <label className="text-xs font-medium text-gray-600 dark:text-gray-300">{urlLabel}</label>
         <input
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => { setUrl(e.target.value); setDiag(null) }}
           placeholder={urlPlaceholder}
-          className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-900 outline-none focus:border-cyan-400 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+          className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
         />
       </div>
       {kind !== 'server' && (
@@ -568,9 +626,9 @@ function CloudVaultSettings() {
           </label>
           <input
             value={user}
-            onChange={(e) => setUser(e.target.value)}
+            onChange={(e) => { setUser(e.target.value); setDiag(null) }}
             placeholder={isS3 ? 'AKIA...' : t('settings.cloudVault.userPlaceholderWebdav')}
-            className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-900 outline-none focus:border-cyan-400 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+            className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
           />
         </div>
       )}
@@ -590,10 +648,10 @@ function CloudVaultSettings() {
         </label>
         <input
           value={pat}
-          onChange={(e) => setPat(e.target.value)}
+          onChange={(e) => { setPat(e.target.value); setDiag(null) }}
           type="password"
           placeholder={patSet ? '••••••••' : t('settings.cloudVault.secretPlaceholder')}
-          className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-900 outline-none focus:border-cyan-400 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+          className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
         />
       </div>
       {isS3 && (
@@ -604,9 +662,9 @@ function CloudVaultSettings() {
             </label>
             <input
               value={endpoint}
-              onChange={(e) => setEndpoint(e.target.value)}
+              onChange={(e) => { setEndpoint(e.target.value); setDiag(null) }}
               placeholder={t('settings.cloudVault.endpointPlaceholder')}
-              className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-900 outline-none focus:border-cyan-400 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+              className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
             />
           </div>
           <div className="space-y-1.5">
@@ -615,16 +673,16 @@ function CloudVaultSettings() {
             </label>
             <input
               value={region}
-              onChange={(e) => setRegion(e.target.value)}
+              onChange={(e) => { setRegion(e.target.value); setDiag(null) }}
               placeholder="us-east-1 / auto"
-              className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-900 outline-none focus:border-cyan-400 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+              className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
             />
           </div>
           <label className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
             <input
               type="checkbox"
               checked={pathStyle}
-              onChange={(e) => setPathStyle(e.target.checked)}
+              onChange={(e) => { setPathStyle(e.target.checked); setDiag(null) }}
               className="h-3.5 w-3.5 rounded border-gray-300"
             />
             {t('settings.cloudVault.pathStyleS3')}
@@ -632,6 +690,46 @@ function CloudVaultSettings() {
         </>
       )}
       </>}
+      {kind !== 'server' && (
+        <div className="space-y-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] p-3">
+          <div>
+            <p className="text-xs font-medium text-[var(--app-text)]">
+              {t('settings.cloudVault.bridgeMcpTitle')}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[var(--app-secondary)]">
+              {t('settings.cloudVault.bridgeMcpHint')}
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-gray-600 dark:text-gray-300">
+              {t('settings.cloudVault.bridgeMcpUrl')}
+            </label>
+            <input
+              value={mcpUrl}
+              onChange={(e) => { setMcpUrl(e.target.value); setDiag(null) }}
+              placeholder="https://your-mcp.example.com"
+              className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-gray-600 dark:text-gray-300">
+              {t('settings.cloudVault.bridgeMcpPat')}
+              {mcpPatSet && !mcpPat && (
+                <span className="ml-2 font-normal text-green-600 dark:text-green-400">
+                  {t('settings.cloudVault.patSaved')}
+                </span>
+              )}
+            </label>
+            <input
+              value={mcpPat}
+              onChange={(e) => { setMcpPat(e.target.value); setDiag(null) }}
+              type="password"
+              placeholder={mcpPatSet ? '••••••••' : t('settings.cloudVault.secretPlaceholder')}
+              className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
+            />
+          </div>
+        </div>
+      )}
       <div className="space-y-1.5">
         <label className="text-xs font-medium text-gray-600 dark:text-gray-300">
           {t('settings.cloudVault.password')}
@@ -650,7 +748,7 @@ function CloudVaultSettings() {
           onChange={(e) => setPassword(e.target.value)}
           type="password"
           placeholder={passwordSet ? '••••••••' : t('settings.cloudVault.passwordPlaceholder')}
-          className="w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-900 outline-none focus:border-cyan-400 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+          className="w-full rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-sm text-[var(--app-text)] outline-none focus:border-[var(--app-accent)]"
         />
       </div>
       <div className="space-y-1.5">
@@ -695,26 +793,116 @@ function CloudVaultSettings() {
         <button
           onClick={handleTest}
           disabled={actionsDisabled}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-40 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-medium text-[var(--app-text)] hover:bg-[var(--app-hover)] disabled:opacity-40"
         >
-          {status.kind === 'working' ? <Loader2 size={14} className="animate-spin" /> : <Cloud size={14} />}
+          {status.kind === 'working' ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" /> : <Cloud size={14} />}
           {t('settings.cloudVault.test')}
         </button>
         <button
           onClick={handleSave}
           disabled={busy || (isBaidu && enabled && !baiduReady)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-500 disabled:opacity-40"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
         >
           {t('settings.cloudVault.save')}
         </button>
       </div>
-      {status.kind === 'success' && (
-        <div className="flex items-start gap-2 text-xs text-green-600 dark:text-green-400">
+      {diag && diag.steps.length > 0 && (
+        <div className="rounded-xl border border-[var(--app-stroke)] bg-[var(--app-layer)] p-3 text-xs">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="font-semibold text-[var(--app-text)]">{t('settings.cloudVault.diag.title')}</span>
+            <span className="text-[11px] text-[var(--app-secondary)]">
+              {t('settings.cloudVault.diag.checkedAt', { time: new Date(diag.checked_at).toLocaleTimeString() })}
+            </span>
+          </div>
+          <ol className="space-y-2">
+            {diag.steps.map((step: CloudProbeStep) => {
+              const title = step.id === 'connectivity'
+                ? t('settings.cloudVault.diag.stepConnectivity')
+                : step.id === 'auth'
+                  ? t('settings.cloudVault.diag.stepAuth')
+                  : t('settings.cloudVault.diag.stepMcp')
+              const statusLabel = step.status === 'ok'
+                ? t('settings.cloudVault.diag.statusOk')
+                : step.status === 'warn'
+                  ? t('settings.cloudVault.diag.statusWarn')
+                  : step.status === 'error'
+                    ? t('settings.cloudVault.diag.statusError')
+                    : t('settings.cloudVault.diag.statusSkipped')
+              const icon = step.status === 'ok'
+                ? <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                : step.status === 'warn'
+                  ? <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  : step.status === 'error'
+                    ? <AlertCircle size={14} className="mt-0.5 shrink-0 text-red-600 dark:text-red-400" />
+                    : <MinusCircle size={14} className="mt-0.5 shrink-0 text-[var(--app-secondary)]" />
+              const badgeClass = step.status === 'ok'
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : step.status === 'warn'
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : step.status === 'error'
+                    ? 'text-red-700 dark:text-red-300'
+                    : 'text-[var(--app-secondary)]'
+              let desc: string | null = null
+              if (step.id === 'connectivity') {
+                desc = step.status === 'error'
+                  ? t('settings.cloudVault.diag.connErrorDesc', { detail: step.detail ?? '' })
+                  : step.detail
+              } else if (step.id === 'auth') {
+                desc = step.status === 'ok'
+                  ? t('settings.cloudVault.diag.authOkDesc')
+                  : step.status === 'skipped'
+                    ? t('settings.cloudVault.diag.authSkippedDesc')
+                    : t('settings.cloudVault.diag.authErrorDesc', { detail: step.detail ?? '' })
+              } else if (step.id === 'mcp') {
+                desc = step.status === 'ok'
+                  ? t('settings.cloudVault.diag.mcpOkSummary', {
+                      server: diag.mcp.server_name ?? 'hivedock-memory-cloud',
+                      protocol: diag.mcp.protocol_version ?? '2025-03-26',
+                      count: diag.mcp.tools.length,
+                      ms: diag.mcp.latency_ms ?? 0,
+                    })
+                  : step.status === 'warn'
+                    ? (diag.mcp.state === 'unsupported'
+                        ? t('settings.cloudVault.diag.mcpUnsupportedDesc', { detail: step.detail ?? 'HTTP 404' })
+                        : t('settings.cloudVault.diag.mcpZeroKnowledgeDesc'))
+                    : step.status === 'skipped'
+                      ? t('settings.cloudVault.diag.mcpSkippedDesc')
+                      : (diag.mcp.state === 'auth_error' && diag.cloud_mcp_decrypt_ok === false
+                          ? t('settings.cloudVault.diag.mcpMismatchDesc')
+                          : (step.detail ?? diag.mcp.error ?? t(diag.mcp.state === 'auth_error' ? 'cloudVaultStatus.mcpLabel.auth_error' : 'cloudVaultStatus.mcpLabel.offline')))
+              }
+              return (
+                <li key={step.id} className="flex items-start gap-2 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-surface)] px-2.5 py-2">
+                  {icon}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[var(--app-text)]">{title}</span>
+                      <span className={`shrink-0 font-medium ${badgeClass}`}>{statusLabel}</span>
+                    </div>
+                    {desc && <p className="mt-0.5 break-all text-[11px] text-[var(--app-secondary)]">{desc}</p>}
+                  </div>
+                </li>
+              )
+            })}
+          </ol>
+          {diag.state === 'online' && !passwordSet && !password.trim() && (
+            <div role="status" className="mt-2 flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+              <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+              <span>{t('settings.cloudVault.diag.passwordMissingWarn')}</span>
+            </div>
+          )}
+          {(diag.state === 'offline' || diag.state === 'auth_error' || diag.mcp.state === 'offline' || diag.mcp.state === 'auth_error') && (
+            <ErrorRecovery disabled={actionsDisabled} onRetry={() => { void handleTest() }} />
+          )}
+        </div>
+      )}
+      {status.kind === 'success' && (status.fromSave || !diag) && (
+        <div className="flex items-start gap-2 text-xs text-emerald-600 dark:text-emerald-400">
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           <span>{status.label}</span>
         </div>
       )}
-      {status.kind === 'error' && (
+      {status.kind === 'error' && (!diag || diag.steps.length === 0) && (
         <div role="alert" className="flex items-start gap-2 text-xs text-red-600 dark:text-red-400">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
           <div className="min-w-0 flex-1">

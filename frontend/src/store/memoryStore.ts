@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { invoke } from '@tauri-apps/api/core'
-import type { HookAgentType, HookStatus, IngestStatus, L1ResetResult, MemoryConversationDetail, MemoryDomainItem, MemoryImportance, MemoryImportanceSummary, MemoryImportResult, MemoryItem, MemoryLayerDocument, MemoryLayerRunResult, OrganizeConversationsResult, PendingMemorySession } from '../types/memory'
+import type { BatchDeleteResult, FilterDeletePreview, HookAgentType, HookStatus, IngestStatus, L1ResetResult, MemoryConversationDetail, MemoryDomainItem, MemoryImportance, MemoryImportanceSummary, MemoryImportResult, MemoryItem, MemoryLayerDocument, MemoryLayerRunResult, OrganizeConversationsResult, PendingMemorySession } from '../types/memory'
 import type { MemoryRetrievalDiagnostics, MemoryRetrievalResponse, MemoryRetrievalRouting } from '../types/memory'
 import type { EvidenceAccess } from '../types/memoryEvidence'
 import type { AgentSourceInfo } from '../types/agentSources'
@@ -90,6 +90,8 @@ function retrievalMemories(response: MemoryRetrievalResponse, memoryDomains: Mem
     memory_type: hit.type,
     durability: hit.durability,
     user_defined: hit.user_defined,
+    pinned: hit.pinned,
+    priority_tier: hit.priority_tier,
     last_update_at: hit.updated_at,
     event_time: hit.event_time,
     source_agent: hit.source_agent ?? undefined,
@@ -148,6 +150,7 @@ interface MemoryStore {
   memories: MemoryItem[]
   memoryDomains: MemoryDomainItem[]
   selectedMemoryDomainId: string
+  selectedMemoryType: string
   lastSearchResults: MemoryItem[]
   lastSearchQuery: string
   lastSearchRetrieval: (MemoryRetrievalDiagnostics & { routing?: MemoryRetrievalRouting }) | null
@@ -185,9 +188,13 @@ interface MemoryStore {
   listMemories: (force?: boolean) => Promise<void>
   loadMemoryDomains: (force?: boolean) => Promise<MemoryDomainItem[]>
   setSelectedMemoryDomain: (domainId: string) => Promise<void>
+  setSelectedMemoryType: (memoryType: string) => Promise<void>
   resetL1ForReextraction: () => Promise<L1ResetResult>
   updateMemory: (id: string, content: string) => Promise<void>
   deleteMemory: (id: string) => Promise<void>
+  deleteMemoriesBatch: (ids: string[]) => Promise<BatchDeleteResult>
+  previewFilterDelete: (domainId: string, memoryType: string) => Promise<FilterDeletePreview>
+  deleteMemoriesByFilter: (domainId: string, memoryType: string, includeUserDefined: boolean) => Promise<BatchDeleteResult>
   refreshImportance: () => Promise<MemoryImportanceSummary>
   setMemoryPinned: (memoryId: string, pinned: boolean) => Promise<MemoryImportanceSummary>
 }
@@ -247,7 +254,8 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
     if (!isCurrent()) return []
     const revision = ++searchRevision
     const domainId = get().selectedMemoryDomainId
-    const current = () => revision === searchRevision && isCurrent() && get().selectedMemoryDomainId === domainId
+    const memoryType = get().selectedMemoryType
+    const current = () => revision === searchRevision && isCurrent() && get().selectedMemoryDomainId === domainId && get().selectedMemoryType === memoryType
     lastSearchLimit = topK
     activeSearch = revision
     set({ loading: true, lastSearchQuery: query, lastSearchResults: [], lastSearchRetrieval: null, lastSearchEvidenceAccess: null })
@@ -262,6 +270,7 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
           limit: topK,
           domain_mode: domainId === 'all' ? 'off' : 'manual',
           ...(domainId === 'all' ? {} : { domains: [domainId] }),
+          ...(memoryType === 'all' ? {} : { memory_types: [memoryType] }),
         },
       })
       if (!current()) return []
@@ -421,6 +430,7 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
   memories: [],
   memoryDomains: [],
   selectedMemoryDomainId: 'all',
+  selectedMemoryType: 'all',
 
   lastSearchResults: [],
 
@@ -700,6 +710,12 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
     await runSearch(get().lastSearchQuery, lastSearchLimit).catch(() => [])
   },
 
+  async setSelectedMemoryType(memoryType) {
+    invalidateSearch()
+    set({ selectedMemoryType: memoryType, lastSearchResults: [], lastSearchRetrieval: null })
+    await runSearch(get().lastSearchQuery, lastSearchLimit).catch(() => [])
+  },
+
   async resetL1ForReextraction() {
     const result = await invoke<L1ResetResult>('local_memory_reset_for_reextraction')
     invalidateSearch()
@@ -719,6 +735,29 @@ export const useMemoryStore = create<MemoryStore>((set, get) => {
   async deleteMemory(id) {
     await invoke('local_memory_delete', { id })
     await get().invalidateMemoryViews()
+  },
+
+  async deleteMemoriesBatch(ids) {
+    const result = await invoke<BatchDeleteResult>('local_memory_delete_batch', { ids })
+    await get().invalidateMemoryViews()
+    return result
+  },
+
+  async previewFilterDelete(domainId, memoryType) {
+    return invoke<FilterDeletePreview>('local_memory_filter_delete_preview', {
+      domainId: domainId === 'all' ? null : domainId,
+      memoryType: memoryType === 'all' ? null : memoryType,
+    })
+  },
+
+  async deleteMemoriesByFilter(domainId, memoryType, includeUserDefined) {
+    const result = await invoke<BatchDeleteResult>('local_memory_delete_by_filter', {
+      domainId: domainId === 'all' ? null : domainId,
+      memoryType: memoryType === 'all' ? null : memoryType,
+      includeUserDefined,
+    })
+    await get().invalidateMemoryViews()
+    return result
   },
 
   refreshImportance: () => queueRanking(recalculateImportance),

@@ -606,3 +606,76 @@ fn v9_on_disk_wal_upgrade_preserves_multi_page_inventory_and_uses_browse_index()
     assert_eq!(reopened.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), schema::SCHEMA_VERSION);
     eprintln!("[isolated-v9-to-v10] upgrade_ms={upgrade_ms} reopen_ms={reopen_ms} plan={plan:?}");
 }
+
+#[test]
+fn browse_filters_by_memory_type_and_batch_or_filter_delete_respects_guards() {
+    let store = TelemetryStore::in_memory();
+    {
+        let conn = store.conn.lock().unwrap();
+        for (id, text, mtype, user_defined, domain) in [
+            ("auto-fact", "自动事实", "fact", 0, "work"),
+            ("auto-summary", "自动摘要", "summary", 0, "work"),
+            ("auto-pref-legacy", "旧偏好", "preference", 0, "work"),
+            ("user-pref", "手动偏好", "preference_candidate", 1, "work"),
+            ("plaza:card:0", "广场记忆", "fact", 1, "work"),
+            ("study-summary", "学习摘要", "summary", 0, "study"),
+        ] {
+            conn.execute(
+                "INSERT INTO local_memory_items(id, source_event_key, ordinal, memory, memory_type, durability, source, session_id, user_defined, event_time, created_at, updated_at)
+                 VALUES(?1, ?1, 0, ?2, ?3, 'long_term', 'test', 's', ?4, '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')",
+                rusqlite::params![id, text, mtype, user_defined],
+            ).unwrap();
+            link_memory(&conn, id, domain, "manual", 1.0);
+        }
+    }
+
+    // Browse page & stats filtered by preference_candidate include legacy 'preference'.
+    let pref_page = store.with_read_connection(|r| {
+        local_memory_browse_page_on_filtered(r, "work", Some("preference_candidate"), None, Some(1))
+    }).unwrap();
+    assert_eq!(pref_page.items.len(), 1);
+    let cursor = pref_page.next_cursor.as_ref().unwrap();
+    let changed_err = store.with_read_connection(|r| {
+        local_memory_browse_page_on_filtered(r, "work", Some("summary"), Some(cursor), Some(1))
+    }).err().unwrap();
+    assert!(changed_err.starts_with(MEMORY_INVENTORY_CHANGED_PREFIX));
+    let pref_stats = store.with_read_connection(|r| {
+        memory_stats_on_filtered(r, Some("work"), Some("preference_candidate"))
+    }).unwrap();
+    assert_eq!(pref_stats.total, 2);
+
+    // Unfiltered delete/preview must be rejected.
+    assert!(store.preview_delete_local_l1_by_filter(None, None).is_err());
+    assert!(store.delete_local_l1_memories_by_filter(Some("all"), Some("all"), false).is_err());
+
+    // Preview excludes plaza from total_matched and counts auto vs user separately.
+    let preview = store.preview_delete_local_l1_by_filter(Some("work"), None).unwrap();
+    assert_eq!(preview.auto_count, 3);
+    assert_eq!(preview.user_defined_count, 1);
+    assert_eq!(preview.plaza_excluded_count, 1);
+    assert_eq!(preview.total_matched, 4);
+
+    // Delete by filter (summary + work) keeps study-summary untouched.
+    let del_sum = store.delete_local_l1_memories_by_filter(Some("work"), Some("summary"), false).unwrap();
+    assert_eq!(del_sum.deleted, 1);
+    assert!(store.find_l1_memory_by_id("auto-summary").unwrap().is_none());
+    assert!(store.find_l1_memory_by_id("study-summary").unwrap().is_some());
+
+    // Delete by filter protecting user_defined leaves user-pref and plaza intact.
+    let del_work_auto = store.delete_local_l1_memories_by_filter(Some("work"), None, false).unwrap();
+    assert_eq!(del_work_auto.deleted, 2);
+    assert_eq!(del_work_auto.skipped_plaza, 1);
+    assert!(store.find_l1_memory_by_id("user-pref").unwrap().is_some());
+    assert!(store.find_l1_memory_by_id("plaza:card:0").unwrap().is_some());
+    assert!(store.tombstoned_l1_ids().unwrap().contains("auto-fact"));
+
+    // Batch delete skips plaza and deletes remaining user/auto rows.
+    let batch = store.delete_local_l1_memories_batch(&[
+        "user-pref".into(),
+        "plaza:card:0".into(),
+        "missing-id".into(),
+    ]).unwrap();
+    assert_eq!((batch.deleted, batch.skipped_plaza, batch.not_found), (1, 1, 1));
+    assert!(store.find_l1_memory_by_id("user-pref").unwrap().is_none());
+    assert!(store.find_l1_memory_by_id("plaza:card:0").unwrap().is_some());
+}

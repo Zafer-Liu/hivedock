@@ -2,6 +2,78 @@
 
 use super::*;
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct BatchDeleteResult {
+    pub deleted: u32,
+    pub skipped_plaza: u32,
+    pub not_found: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FilterDeletePreview {
+    pub total_matched: u32,
+    pub auto_count: u32,
+    pub user_defined_count: u32,
+    pub plaza_excluded_count: u32,
+}
+
+fn normalize_filter_delete_args<'a>(
+    domain_id: Option<&'a str>,
+    memory_type: Option<&'a str>,
+) -> Result<(Option<&'a str>, Option<&'static str>), String> {
+    let domain = domain_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let canonical_type = match memory_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+    {
+        None => None,
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "fact" | "conversation" => Some("fact"),
+            "decision" => Some("decision"),
+            "constraint" => Some("constraint"),
+            "preference" | "preference_candidate" | "profile" => Some("preference_candidate"),
+            "open_item" => Some("open_item"),
+            "summary" => Some("summary"),
+            other => return Err(format!("无效的记忆类型筛选：{other}")),
+        },
+    };
+    if domain.is_none() && canonical_type.is_none() {
+        return Err("按筛选删除至少需要指定一个分类（domain）或记忆类型（memory_type）".into());
+    }
+    Ok((domain, canonical_type))
+}
+
+fn build_filter_delete_where(
+    domain: Option<&str>,
+    canonical_type: Option<&str>,
+) -> (String, Vec<String>) {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params: Vec<String> = Vec::new();
+    if let Some(id) = domain {
+        params.push(id.to_string());
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM local_memory_domains md
+                     JOIN memory_domains d ON d.id = md.domain_id
+                     WHERE md.memory_id = m.id AND d.id = ?{})",
+            params.len()
+        ));
+    }
+    if let Some(t) = canonical_type {
+        let expanded = expand_memory_type_sql_values(&[t.to_string()]);
+        let placeholders = (0..expanded.len())
+            .map(|i| format!("?{}", params.len() + i + 1))
+            .collect::<Vec<_>>()
+            .join(",");
+        params.extend(expanded.into_iter().map(str::to_string));
+        clauses.push(format!("lower(m.memory_type) IN ({placeholders})"));
+    }
+    (clauses.join(" AND "), params)
+}
+
 impl TelemetryStore {
     pub fn store_typed_l1_memories(
         &self,
@@ -337,12 +409,29 @@ impl TelemetryStore {
         Ok(completed)
     }
 
+    pub fn memory_ids_with_manual_domains(&self) -> Result<HashSet<String>, String> {
+        self.with_read_connection(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT memory_id FROM local_memory_domains WHERE source = 'manual'")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<HashSet<_>, _>>().map_err(|e| e.to_string())
+        })
+    }
+
     pub fn count_l1_memories_for_domain_classification(&self, retag: bool) -> Result<u32, String> {
         let completed = if retag { HashSet::new() } else {
             self.completed_memory_domain_classification_ids()?
         };
+        let manual_ids = self.memory_ids_with_manual_domains()?;
         Ok(self.local_l1_memory_snapshot()?.iter()
-            .filter(|item| !item.user_defined && !completed.contains(&item.id))
+            .filter(|item| {
+                !is_plaza_memory_id(&item.id)
+                    && !manual_ids.contains(&item.id)
+                    && !completed.contains(&item.id)
+            })
             .count() as u32)
     }
 
@@ -387,13 +476,21 @@ impl TelemetryStore {
             };
             let current = transaction.query_row(
                 "SELECT memory, memory_type, durability FROM local_memory_items
-                  WHERE id = ?1 AND user_defined = 0",
+                  WHERE id = ?1 AND id NOT LIKE 'plaza:%'",
                 [&item.id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
             ).optional().map_err(|e| e.to_string())?;
             let Some((memory, memory_type, durability)) = current else {
                 return Ok(false);
             };
+            let has_manual: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_memory_domains WHERE memory_id = ?1 AND source = 'manual')",
+                [&item.id],
+                |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+            if has_manual {
+                return Ok(false);
+            }
             if content_hash != memory_domain_content_hash(&memory, &memory_type, &durability) {
                 return Ok(false);
             }
@@ -962,7 +1059,34 @@ impl TelemetryStore {
         limit: u32,
         domains: Option<&[String]>,
     ) -> Result<Vec<LocalMemory>, String> {
+        self.search_local_l1_memories_filtered(query, limit, domains, None)
+    }
+
+    pub(crate) fn search_local_l1_memories_filtered(
+        &self,
+        query: &str,
+        limit: u32,
+        domains: Option<&[String]>,
+        date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+    ) -> Result<Vec<LocalMemory>, String> {
+        self.search_local_l1_memories_filtered_with_options(
+            query, limit, domains, date_range, None, false,
+        )
+    }
+
+    pub(crate) fn search_local_l1_memories_filtered_with_options(
+        &self,
+        query: &str,
+        limit: u32,
+        domains: Option<&[String]>,
+        date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+        memory_types: Option<&[String]>,
+        soft_user_domain_bypass: bool,
+    ) -> Result<Vec<LocalMemory>, String> {
         if domains.is_some_and(|items| items.is_empty()) {
+            return Ok(Vec::new());
+        }
+        if memory_types.is_some_and(|items| items.is_empty()) {
             return Ok(Vec::new());
         }
         let terms = keyword_terms(query);
@@ -979,8 +1103,19 @@ impl TelemetryStore {
         filter_terms.sort();
         filter_terms.dedup();
         let mut memories = self
-            .keyword_prefilter_l1_memories(&filter_terms, domains)?
+            .keyword_prefilter_l1_memories(
+                &filter_terms,
+                domains,
+                date_range,
+                memory_types,
+                soft_user_domain_bypass,
+            )?
             .into_iter()
+            .filter(|memory| {
+                date_range.is_none_or(|range| {
+                    range.matches(memory.event_time.as_deref(), &memory.last_update_at)
+                })
+            })
             .filter_map(|mut memory| {
                 let score = keyword_score_prepared(&memory.memory, &normalized_query, &terms, &aliases);
                 (score > 0.0).then(|| {
@@ -1039,12 +1174,15 @@ impl TelemetryStore {
         &self,
         terms: &[String],
         domains: Option<&[String]>,
+        date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+        memory_types: Option<&[String]>,
+        soft_user_domain_bypass: bool,
     ) -> Result<Vec<LocalMemory>, String> {
         if terms.is_empty() {
             return Ok(Vec::new());
         }
         let mut conditions = String::new();
-        let mut patterns: Vec<String> = Vec::new();
+        let mut parameters: Vec<String> = Vec::new();
         for term in terms {
             if !conditions.is_empty() {
                 conditions.push_str(" OR ");
@@ -1054,34 +1192,68 @@ impl TelemetryStore {
             // keyword_terms' latin filter).
             conditions.push_str(&format!(
                 "memory LIKE ?{index} ESCAPE '\\'",
-                index = patterns.len() + 1
+                index = parameters.len() + 1
             ));
-            patterns.push(format!("%{}%", like_escape(term)));
+            parameters.push(format!("%{}%", like_escape(term)));
         }
         let domain_filter = domains.map(|items| {
             let placeholders = (0..items.len())
-                .map(|index| format!("?{}", patterns.len() + index + 1))
+                .map(|index| format!("?{}", parameters.len() + index + 1))
                 .collect::<Vec<_>>()
                 .join(",");
-            format!(
-                " AND EXISTS (SELECT 1 FROM local_memory_domains md
-                              WHERE md.memory_id = local_memory_items.id
-                                AND md.domain_id IN ({placeholders}))"
-            )
+            parameters.extend(items.iter().cloned());
+            let exists = format!(
+                "EXISTS (SELECT 1 FROM local_memory_domains md
+                          WHERE md.memory_id = local_memory_items.id
+                            AND md.domain_id IN ({placeholders}))"
+            );
+            if soft_user_domain_bypass {
+                format!(" AND ((user_defined = 1 AND id NOT LIKE 'plaza:%') OR {exists})")
+            } else {
+                format!(" AND {exists}")
+            }
         }).unwrap_or_default();
+        let type_filter_sql = memory_types.map(|items| {
+            let expanded = expand_memory_type_sql_values(items);
+            let placeholders = (0..expanded.len())
+                .map(|index| format!("?{}", parameters.len() + index + 1))
+                .collect::<Vec<_>>()
+                .join(",");
+            parameters.extend(expanded.into_iter().map(str::to_string));
+            format!(" AND lower(memory_type) IN ({placeholders})")
+        }).unwrap_or_default();
+        // Wrap date filter OUTSIDE `(user_defined = 1 OR (...))` so manual
+        // memories outside the requested window never leak into date queries.
+        let mut date_filter_sql = String::new();
+        if let Some(range) = date_range {
+            let (from_sql, to_sql) = range.sql_window();
+            if let Some(from_bound) = from_sql {
+                date_filter_sql.push_str(&format!(
+                    " AND COALESCE(NULLIF(event_time, ''), updated_at) >= ?{}",
+                    parameters.len() + 1
+                ));
+                parameters.push(from_bound);
+            }
+            if let Some(to_bound) = to_sql {
+                date_filter_sql.push_str(&format!(
+                    " AND COALESCE(NULLIF(event_time, ''), updated_at) < ?{}",
+                    parameters.len() + 1
+                ));
+                parameters.push(to_bound);
+            }
+        }
         let sql = format!(
             "SELECT id, memory, memory_type, durability, user_defined, updated_at, event_time
                FROM local_memory_items
-              WHERE (user_defined = 1 OR ({conditions})){domain_filter}
+              WHERE (user_defined = 1 OR ({conditions})){domain_filter}{type_filter_sql}{date_filter_sql}
               ORDER BY user_defined DESC, updated_at DESC, id ASC
               LIMIT {cap}",
             conditions = conditions,
             domain_filter = domain_filter,
+            type_filter_sql = type_filter_sql,
+            date_filter_sql = date_filter_sql,
             cap = Self::KEYWORD_PREFILTER_ROW_CAP
         );
-        let parameters = patterns.iter().cloned()
-            .chain(domains.into_iter().flatten().cloned())
-            .collect::<Vec<_>>();
         self.with_read_connection(|conn| {
             let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = statement.query_map(
@@ -1099,6 +1271,118 @@ impl TelemetryStore {
             ).map_err(|e| e.to_string())?;
             rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
         })
+    }
+
+    /// Chronological newest-first listing for date-only recall (empty `query`
+    /// with at least one `date_from`/`date_to` bound).
+    pub(crate) fn list_l1_memories_by_date(
+        &self,
+        date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+        domains: Option<&[String]>,
+        memory_types: Option<&[String]>,
+        soft_user_domain_bypass: bool,
+        limit: u32,
+    ) -> Result<Vec<LocalMemory>, String> {
+        if domains.is_some_and(|items| items.is_empty()) {
+            return Ok(Vec::new());
+        }
+        if memory_types.is_some_and(|items| items.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let mut clauses = Vec::new();
+        let mut parameters: Vec<String> = Vec::new();
+        if let Some(items) = domains {
+            let placeholders = (0..items.len())
+                .map(|index| format!("?{}", parameters.len() + index + 1))
+                .collect::<Vec<_>>()
+                .join(",");
+            parameters.extend(items.iter().cloned());
+            let exists = format!(
+                "EXISTS (SELECT 1 FROM local_memory_domains md
+                         WHERE md.memory_id = local_memory_items.id
+                           AND md.domain_id IN ({placeholders}))"
+            );
+            if soft_user_domain_bypass {
+                clauses.push(format!("((user_defined = 1 AND id NOT LIKE 'plaza:%') OR {exists})"));
+            } else {
+                clauses.push(exists);
+            }
+        }
+        if let Some(items) = memory_types {
+            let expanded = expand_memory_type_sql_values(items);
+            let placeholders = (0..expanded.len())
+                .map(|index| format!("?{}", parameters.len() + index + 1))
+                .collect::<Vec<_>>()
+                .join(",");
+            parameters.extend(expanded.into_iter().map(str::to_string));
+            clauses.push(format!("lower(memory_type) IN ({placeholders})"));
+        }
+        if let Some(date_range) = date_range {
+            let (from_sql, to_sql) = date_range.sql_window();
+            if let Some(from_bound) = from_sql {
+                clauses.push(format!(
+                    "COALESCE(NULLIF(event_time, ''), updated_at) >= ?{}",
+                    parameters.len() + 1
+                ));
+                parameters.push(from_bound);
+            }
+            if let Some(to_bound) = to_sql {
+                clauses.push(format!(
+                    "COALESCE(NULLIF(event_time, ''), updated_at) < ?{}",
+                    parameters.len() + 1
+                ));
+                parameters.push(to_bound);
+            }
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT id, memory, memory_type, durability, user_defined, updated_at, event_time
+               FROM local_memory_items
+              {where_sql}
+              ORDER BY COALESCE(NULLIF(event_time, ''), updated_at) DESC, updated_at DESC, id ASC
+              LIMIT {cap}",
+            cap = Self::KEYWORD_PREFILTER_ROW_CAP
+        );
+        let mut memories = self.with_read_connection(|conn| {
+            let mut statement = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = statement.query_map(
+                rusqlite::params_from_iter(parameters.iter()),
+                |row| Ok(LocalMemory {
+                    id: row.get(0)?,
+                    memory: row.get(1)?,
+                    memory_type: row.get(2)?,
+                    durability: row.get(3)?,
+                    user_defined: row.get::<_, i64>(4)? != 0,
+                    last_update_at: row.get(5)?,
+                    event_time: row.get(6)?,
+                    score: None,
+                }),
+            ).map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        })?;
+        memories.retain(|memory| {
+            date_range.is_none_or(|r| r.matches(memory.event_time.as_deref(), &memory.last_update_at))
+        });
+        memories.sort_by(|left, right| {
+            let left_key = crate::memory_retrieval::date_filter::effective_sort_key(
+                left.event_time.as_deref(),
+                &left.last_update_at,
+            );
+            let right_key = crate::memory_retrieval::date_filter::effective_sort_key(
+                right.event_time.as_deref(),
+                &right.last_update_at,
+            );
+            right_key
+                .cmp(&left_key)
+                .then_with(|| right.last_update_at.cmp(&left.last_update_at))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        memories.truncate(limit.clamp(1, 100) as usize);
+        Ok(memories)
     }
 
     pub fn update_local_l1_memory(&self, id: &str, content: &str) -> Result<(), String> {
@@ -1149,6 +1433,140 @@ impl TelemetryStore {
         tx.commit().map_err(|error| error.to_string())
     }
 
+    pub fn delete_local_l1_memories_batch(&self, ids: &[String]) -> Result<BatchDeleteResult, String> {
+        if ids.is_empty() {
+            return Err("请至少选择一条要删除的记忆".into());
+        }
+        if ids.len() > 1_000 {
+            return Err("单次批量删除最多支持 1000 条记忆".into());
+        }
+        let mut seen = HashSet::new();
+        let unique: Vec<&str> = ids.iter().map(String::as_str).map(str::trim)
+            .filter(|id| !id.is_empty() && seen.insert(*id))
+            .collect();
+        if unique.is_empty() {
+            return Err("请至少选择一条有效的记忆 ID".into());
+        }
+        let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut result = BatchDeleteResult { deleted: 0, skipped_plaza: 0, not_found: 0 };
+        let mut all_keys: HashSet<String> = HashSet::new();
+        for id in unique {
+            if is_plaza_memory_id(id) {
+                result.skipped_plaza += 1;
+                continue;
+            }
+            let user_defined: Option<i64> = tx.query_row(
+                "SELECT user_defined FROM local_memory_items WHERE id = ?1", [id], |row| row.get(0),
+            ).optional().map_err(|error| error.to_string())?;
+            match user_defined {
+                Some(1) => {
+                    tx.execute("DELETE FROM local_memory_items WHERE id = ?1", [id])
+                        .map_err(|error| error.to_string())?;
+                    result.deleted += 1;
+                }
+                Some(0) => {
+                    all_keys.extend(conversation_purge::keys_for_memory(&tx, id)?);
+                    l1_sync::mark_deleted(&tx, id, &now)?;
+                    result.deleted += 1;
+                }
+                _ => {
+                    result.not_found += 1;
+                }
+            }
+        }
+        if !all_keys.is_empty() {
+            conversation_purge::purge_unreferenced(&tx, &all_keys)?;
+        }
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(result)
+    }
+
+    pub fn preview_delete_local_l1_by_filter(
+        &self,
+        domain_id: Option<&str>,
+        memory_type: Option<&str>,
+    ) -> Result<FilterDeletePreview, String> {
+        let (domain, canonical_type) = normalize_filter_delete_args(domain_id, memory_type)?;
+        let (where_sql, params) = build_filter_delete_where(domain, canonical_type);
+        self.with_read_connection(|conn| {
+            let sql = format!(
+                "SELECT
+                    COUNT(*) FILTER (WHERE m.user_defined = 0 AND m.id NOT LIKE 'plaza:%'),
+                    COUNT(*) FILTER (WHERE m.user_defined = 1 AND m.id NOT LIKE 'plaza:%'),
+                    COUNT(*) FILTER (WHERE m.id LIKE 'plaza:%')
+                 FROM local_memory_items m
+                 WHERE {where_sql}"
+            );
+            conn.query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
+                let auto_count = row.get::<_, i64>(0)? as u32;
+                let user_defined_count = row.get::<_, i64>(1)? as u32;
+                let plaza_excluded_count = row.get::<_, i64>(2)? as u32;
+                Ok(FilterDeletePreview {
+                    total_matched: auto_count + user_defined_count,
+                    auto_count,
+                    user_defined_count,
+                    plaza_excluded_count,
+                })
+            }).map_err(|error| error.to_string())
+        })
+    }
+
+    pub fn delete_local_l1_memories_by_filter(
+        &self,
+        domain_id: Option<&str>,
+        memory_type: Option<&str>,
+        include_user_defined: bool,
+    ) -> Result<BatchDeleteResult, String> {
+        let (domain, canonical_type) = normalize_filter_delete_args(domain_id, memory_type)?;
+        let (where_sql, params) = build_filter_delete_where(domain, canonical_type);
+        let mut conn = self.conn.lock().map_err(|_| "telemetry store lock poisoned".to_string())?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let plaza_sql = format!(
+            "SELECT COUNT(*) FROM local_memory_items m WHERE ({where_sql}) AND m.id LIKE 'plaza:%'"
+        );
+        let skipped_plaza = tx.query_row(
+            &plaza_sql,
+            rusqlite::params_from_iter(params.iter()),
+            |row| row.get::<_, i64>(0),
+        ).map_err(|error| error.to_string())? as u32;
+
+        let extra_user = if include_user_defined { "" } else { " AND m.user_defined = 0" };
+        let select_sql = format!(
+            "SELECT m.id, m.user_defined FROM local_memory_items m
+             WHERE ({where_sql}) AND m.id NOT LIKE 'plaza:%'{extra_user}"
+        );
+        let targets: Vec<(String, i64)> = {
+            let mut stmt = tx.prepare(&select_sql).map_err(|error| error.to_string())?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(params.iter()),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            ).map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?
+        };
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut deleted = 0u32;
+        let mut all_keys: HashSet<String> = HashSet::new();
+        for (id, user_defined) in targets {
+            if user_defined == 1 {
+                tx.execute("DELETE FROM local_memory_items WHERE id = ?1", [&id])
+                    .map_err(|error| error.to_string())?;
+            } else {
+                all_keys.extend(conversation_purge::keys_for_memory(&tx, &id)?);
+                l1_sync::mark_deleted(&tx, &id, &now)?;
+            }
+            deleted += 1;
+        }
+        if !all_keys.is_empty() {
+            conversation_purge::purge_unreferenced(&tx, &all_keys)?;
+        }
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(BatchDeleteResult { deleted, skipped_plaza, not_found: 0 })
+    }
+
     /// 已墓碑（用户决策删除）的 L1 记忆 id 集合：提取写入与镜像应用都
     /// 用它挡住复活。
     pub fn tombstoned_l1_ids(&self) -> Result<std::collections::HashSet<String>, String> {
@@ -1193,16 +1611,33 @@ impl TelemetryStore {
         let id = format!("local-user-{scope}:{}", hex(&digest)[..24].to_string());
         let source_event_key = format!("user-defined:{id}");
         let session_id = format!("user-defined:{scope}");
-        self.conn
-            .lock()
-            .map_err(|_| "telemetry store lock poisoned".to_string())?
-            .execute(
+        let auto_pin = matches!(memory_type, "constraint" | "preference_candidate");
+        {
+            let mut conn = self
+                .conn
+                .lock()
+                .map_err(|_| "telemetry store lock poisoned".to_string())?;
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute(
                 "INSERT INTO local_memory_items
                     (id, source_event_key, ordinal, memory, memory_type, durability, source, session_id, user_defined, event_time, created_at, updated_at)
                  VALUES (?1, ?2, 0, ?3, ?4, 'long_term', 'user', ?5, 1, ?6, ?6, ?6)",
                 params![id, source_event_key, content, memory_type, session_id, now],
             )
             .map_err(|e| e.to_string())?;
+            if auto_pin {
+                tx.execute(
+                    "INSERT INTO memory_importance
+                     (memory_id, score, supporting_sessions, supporting_agents, duplicate_count,
+                      recall_count, pinned, updated_at, pinned_updated_at)
+                     VALUES (?1, 0, 0, 0, 0, 0, 1, ?2, ?2)
+                     ON CONFLICT(memory_id) DO UPDATE SET pinned = 1, updated_at = ?2, pinned_updated_at = ?2",
+                    params![id, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
         Ok(LocalMemory {
             id,
             memory: content.to_string(),

@@ -8,6 +8,15 @@ Type=simple
 ExecStart=/usr/local/bin/agent-manager-vault
 Environment=VAULT_DB=/data/vault.sqlite3
 Environment=PORT=8787
+# Optional: enable Remote MCP & /memory/* (prefer EnvironmentFile with 0600 perms)
+# Optional Phase 2 keys inside /etc/vault.env:
+#   VAULT_EMBEDDING_URL=https://api.openai.com/v1
+#   VAULT_EMBEDDING_MODEL=text-embedding-3-small
+#   VAULT_EMBEDDING_API_KEY=...
+#   VAULT_OAUTH_ENABLED=true
+#   VAULT_PUBLIC_URL=https://memory.example.com
+#   VAULT_OAUTH_PASSCODE=...
+# EnvironmentFile=-/etc/vault.env
 Restart=always
 RestartSec=5
 User=vault

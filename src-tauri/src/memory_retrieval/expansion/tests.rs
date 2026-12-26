@@ -74,7 +74,7 @@ fn expansion_preserves_project_number_and_negative_anchors() {
     insert(&store, "project-prefix", "project-a1 not 缓存 64", "work");
     insert(&store, "negative-prefix", "project-a nothing 缓存 64", "work");
     let mut results = Vec::new();
-    backfill(&store, "project-a not cache 64", Some(&["work".into()]), &mut results, 24,
+    backfill(&store, "project-a not cache 64", Some(&["work".into()]), None, None, false, &mut results, 24,
         &RecallBudget::new(Duration::from_secs(2)));
     assert_eq!(results.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["match"]);
 }
@@ -87,7 +87,7 @@ fn wildcard_anchors_are_literals_and_ascii_aliases_are_whole_words() {
     insert(&store, "substring", "cachebuster x_1", "work");
     insert(&store, "anchor-substring", "cache x_10", "work");
     let mut results = Vec::new();
-    backfill(&store, "缓存 x_1", Some(&["work".into()]), &mut results, 24,
+    backfill(&store, "缓存 x_1", Some(&["work".into()]), None, None, false, &mut results, 24,
         &RecallBudget::new(Duration::from_secs(2)));
     assert_eq!(results.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["literal"]);
 }
@@ -97,11 +97,11 @@ fn expired_budget_and_empty_scope_preserve_existing_candidates() {
     let store = TelemetryStore::in_memory();
     insert(&store, "alternate", "cache", "work");
     let mut results = Vec::new();
-    let diagnostics = backfill(&store, "缓存", None, &mut results, 24, &RecallBudget::new(Duration::ZERO));
+    let diagnostics = backfill(&store, "缓存", None, None, None, false, &mut results, 24, &RecallBudget::new(Duration::ZERO));
     assert_eq!(diagnostics.status, "budget_exhausted");
     assert_eq!(diagnostics.searched, 0);
     assert!(results.is_empty());
-    backfill(&store, "缓存", Some(&[]), &mut results, 24, &RecallBudget::new(Duration::from_secs(2)));
+    backfill(&store, "缓存", Some(&[]), None, None, false, &mut results, 24, &RecallBudget::new(Duration::from_secs(2)));
     assert!(results.is_empty());
 }
 

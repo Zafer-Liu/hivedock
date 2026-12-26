@@ -15,6 +15,8 @@ export interface MemoryItem {
   durability?: 'session' | 'short_term' | 'long_term'
   /** 用户手动添加的自定义记忆：只有用户能删改，自动整理会跳过。 */
   user_defined?: boolean
+  pinned?: boolean
+  priority_tier?: string
   last_update_at?: string
   event_time?: string | null
   score?: number | null
@@ -68,6 +70,8 @@ export interface MemoryRetrievalHit {
   type?: string
   durability?: MemoryItem['durability']
   user_defined?: boolean
+  pinned?: boolean
+  priority_tier?: string
   updated_at?: string
   event_time?: string | null
   source_agent?: string | null
@@ -109,6 +113,19 @@ export interface LocalMemoryStats {
   session_only: number
   short_term: number
   long_term: number
+}
+
+export interface BatchDeleteResult {
+  deleted: number
+  skipped_plaza: number
+  not_found: number
+}
+
+export interface FilterDeletePreview {
+  total_matched: number
+  auto_count: number
+  user_defined_count: number
+  plaza_excluded_count: number
 }
 
 export interface L1ResetResult {

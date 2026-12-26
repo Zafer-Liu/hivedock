@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 const JEV_CONFIG_SETTING_KEY: &str = "memory_domain_jev";
 const DEFAULT_ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
 const NONE_DOMAIN: &str = "__none__";
+const MAX_TIMEOUT_MS: u64 = 300_000;
+const OLLAMA_COLD_LOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const OLLAMA_CLASSIFY_KEEP_ALIVE: &str = "15m";
+const OLLAMA_WARM_WINDOW: Duration = Duration::from_secs(240);
 
 fn default_provider() -> String { "jev".into() }
 fn default_endpoint() -> String { DEFAULT_ENDPOINT.into() }
@@ -134,7 +138,7 @@ fn normalize_config(mut config: MemoryDomainConfig) -> Result<MemoryDomainConfig
     if config.model.is_empty() {
         return Err("决策模型 ID 不能为空".into());
     }
-    config.timeout_ms = config.timeout_ms.clamp(250, 120_000);
+    config.timeout_ms = config.timeout_ms.clamp(250, MAX_TIMEOUT_MS);
     for threshold in [
         &mut config.tag_threshold,
         &mut config.route_threshold,
@@ -245,6 +249,11 @@ fn ollama_mode_cache() -> &'static Mutex<HashMap<(String, String), OllamaDecisio
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn ollama_warm_cache() -> &'static Mutex<HashMap<(String, String), Instant>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), Instant>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn ollama_base_url(endpoint: &str) -> &str {
     let trimmed = endpoint.trim().trim_end_matches('/');
     trimmed
@@ -281,11 +290,16 @@ fn remaining_timeout(deadline: Option<Instant>, label: &str) -> Result<Option<Du
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct DecisionRequestOptions {
+    timeout_override: Option<Duration>,
+    allow_exceed_configured: bool,
+    keep_alive: Option<&'static str>,
+}
+
 struct DecisionClient {
     config: MemoryDomainConfig,
-    /// 与决策模型配置同库读取：MCP stdio 运行时是独立进程，没有共享存储，
-    /// 这样它也遵循应用的网络代理设置。
-    proxy: crate::network_proxy::ProxyConfig,
+    http: reqwest::Client,
 }
 
 impl DecisionClient {
@@ -299,7 +313,23 @@ impl DecisionClient {
         if config.provider == "ollama" && config.model.trim().is_empty() {
             return Err("请选择 Ollama 决策模型".into());
         }
-        Ok(Self { config, proxy: crate::network_proxy::load(store) })
+        // 与决策模型配置同库读取：MCP stdio 运行时是独立进程，没有共享存储，
+        // 这样它也遵循应用的网络代理设置。
+        let proxy = crate::network_proxy::load(store);
+        let mut builder = crate::network_proxy::apply_model(
+            reqwest::Client::builder(),
+            &config.proxy,
+            &proxy,
+        );
+        // Local model traffic must stay local in every proxy mode; cloud
+        // decisions follow the proxy mode chosen in Settings.
+        let loopback = reqwest::Url::parse(&config.endpoint).ok().is_some_and(|url| {
+            url.host_str().is_some_and(|host| host.eq_ignore_ascii_case("localhost")
+                || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+        });
+        if loopback { builder = builder.no_proxy(); }
+        let http = builder.build().map_err(|error| error.to_string())?;
+        Ok(Self { config, http })
     }
 
     fn provider_label(&self) -> &'static str {
@@ -324,23 +354,58 @@ impl DecisionClient {
         }
     }
 
-    fn http_client(&self, timeout_override: Option<Duration>) -> Result<reqwest::Client, String> {
+    fn effective_timeout(&self, timeout_override: Option<Duration>, allow_exceed_configured: bool) -> Duration {
         let configured = Duration::from_millis(self.config.timeout_ms);
-        let timeout = timeout_override.unwrap_or(configured).min(configured);
-        let mut builder = crate::network_proxy::apply_model(
-            reqwest::Client::builder(),
-            &self.config.proxy,
-            &self.proxy,
-        )
-        .timeout(timeout);
-        // Local model traffic must stay local in every proxy mode; cloud
-        // decisions follow the proxy mode chosen in Settings.
-        let loopback = reqwest::Url::parse(&self.config.endpoint).ok().is_some_and(|url| {
-            url.host_str().is_some_and(|host| host.eq_ignore_ascii_case("localhost")
-                || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
-        });
-        if loopback { builder = builder.no_proxy(); }
-        builder.build().map_err(|error| error.to_string())
+        if allow_exceed_configured {
+            timeout_override.unwrap_or(configured)
+        } else {
+            timeout_override.unwrap_or(configured).min(configured)
+        }
+    }
+
+    fn is_ollama_warm(&self) -> bool {
+        ollama_warm_cache()
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&self.ollama_cache_key()).copied())
+            .is_some_and(|at| at.elapsed() < OLLAMA_WARM_WINDOW)
+    }
+
+    fn mark_ollama_warm(&self) {
+        if let Ok(mut cache) = ollama_warm_cache().lock() {
+            cache.insert(self.ollama_cache_key(), Instant::now());
+        }
+    }
+
+    fn invalidate_ollama_warm(&self) {
+        if let Ok(mut cache) = ollama_warm_cache().lock() {
+            cache.remove(&self.ollama_cache_key());
+        }
+    }
+
+    fn ollama_cold_load_timeout(&self) -> Duration {
+        Duration::from_millis(self.config.timeout_ms).max(OLLAMA_COLD_LOAD_TIMEOUT)
+    }
+
+    fn ollama_request_options(&self, force_cold_budget: bool) -> DecisionRequestOptions {
+        if self.config.provider != "ollama" {
+            return DecisionRequestOptions::default();
+        }
+        let cold = force_cold_budget || !self.is_ollama_warm();
+        DecisionRequestOptions {
+            timeout_override: cold.then(|| self.ollama_cold_load_timeout()),
+            allow_exceed_configured: cold,
+            keep_alive: Some(OLLAMA_CLASSIFY_KEEP_ALIVE),
+        }
+    }
+
+    fn format_timeout_error(&self, timeout: Duration) -> String {
+        let label = self.provider_label();
+        if timeout >= Duration::from_secs(1) {
+            format!("{label} 请求超时（{}s）", timeout.as_secs())
+        } else {
+            format!("{label} 请求超时")
+        }
     }
 
     /// Inspect Ollama `/api/show` capabilities to distinguish native System One
@@ -361,16 +426,17 @@ impl DecisionClient {
                 }
             }
         }
-        let probe_timeout = timeout_override
-            .map(|limit| limit.min(Duration::from_secs(3)))
-            .or(Some(Duration::from_secs(3)));
-        let Ok(client) = self.http_client(probe_timeout) else {
-            return OllamaDecisionMode::Chat;
-        };
+        let probe_timeout = self.effective_timeout(
+            timeout_override
+                .map(|limit| limit.min(Duration::from_secs(3)))
+                .or(Some(Duration::from_secs(3))),
+            false,
+        );
         let url = format!("{}/api/show", self.ollama_base_url());
         // A preserved TypeSafe credential is never sent to Ollama.
-        let Ok(response) = client
+        let Ok(response) = self.http
             .post(url)
+            .timeout(probe_timeout)
             .json(&json!({ "model": self.config.model }))
             .send()
             .await
@@ -399,31 +465,50 @@ impl DecisionClient {
         &self,
         state: String,
         questions: Map<String, Value>,
-        timeout_override: Option<Duration>,
+        options: DecisionRequestOptions,
     ) -> Result<Value, String> {
         let config = &self.config;
         let is_ollama = config.provider == "ollama";
         let label = self.provider_label();
-        let client = self.http_client(timeout_override)?;
+        let timeout = self.effective_timeout(options.timeout_override, options.allow_exceed_configured);
         let url = if is_ollama {
             format!("{}/v1/systemone", self.ollama_base_url())
         } else {
             config.endpoint.clone()
         };
+        let mut payload = json!({
+            "state": state,
+            "model": config.model,
+            "questions": Value::Object(questions),
+        });
+        if is_ollama {
+            if let Some(keep_alive) = options.keep_alive {
+                payload["keep_alive"] = json!(keep_alive);
+            }
+        }
         // Native async I/O is cancelled when the routing deadline drops this
         // future; dropping a spawn_blocking handle cannot stop its HTTP job.
-        let mut request = client.post(url)
-            .json(&json!({ "state": state, "model": config.model, "questions": Value::Object(questions) }));
+        let mut request = self.http.post(url).timeout(timeout).json(&payload);
         // A preserved TypeSafe credential is never an Ollama credential.
         if !is_ollama {
             request = request.bearer_auth(&config.api_key);
         }
         let response = request.send().await.map_err(|error| {
-            if error.is_timeout() { format!("{label} 请求超时") } else { error.to_string() }
+            if error.is_timeout() {
+                if is_ollama { self.invalidate_ollama_warm(); }
+                self.format_timeout_error(timeout)
+            } else {
+                error.to_string()
+            }
         })?;
         let status = response.status();
         let text = response.text().await.map_err(|error| {
-            if error.is_timeout() { format!("{label} 请求超时") } else { error.to_string() }
+            if error.is_timeout() {
+                if is_ollama { self.invalidate_ollama_warm(); }
+                self.format_timeout_error(timeout)
+            } else {
+                error.to_string()
+            }
         })?;
         if !status.is_success() {
             let excerpt = text.chars().take(500).collect::<String>();
@@ -435,6 +520,9 @@ impl DecisionClient {
         if let Some(error) = value.get("error").and_then(Value::as_str) {
             return Err(format!("{label}: {error}"));
         }
+        if is_ollama {
+            self.mark_ollama_warm();
+        }
         Ok(value)
     }
 
@@ -445,29 +533,45 @@ impl DecisionClient {
         &self,
         state: String,
         instructions: String,
-        timeout_override: Option<Duration>,
+        options: DecisionRequestOptions,
     ) -> Result<Value, String> {
         let config = &self.config;
-        let client = self.http_client(timeout_override)?;
-        let request = client.post(format!("{}/api/chat", self.ollama_base_url()))
-            .json(&json!({
-                "model": config.model,
-                "messages": [
-                    { "role": "system", "content": instructions },
-                    { "role": "user", "content": state },
-                ],
-                "stream": false,
-                "format": "json",
-                "options": { "temperature": 0 },
-            }));
+        let timeout = self.effective_timeout(options.timeout_override, options.allow_exceed_configured);
+        let mut payload = json!({
+            "model": config.model,
+            "messages": [
+                { "role": "system", "content": instructions },
+                { "role": "user", "content": state },
+            ],
+            "stream": false,
+            "format": "json",
+            "options": { "temperature": 0 },
+        });
+        if let Some(keep_alive) = options.keep_alive {
+            payload["keep_alive"] = json!(keep_alive);
+        }
+        let request = self.http
+            .post(format!("{}/api/chat", self.ollama_base_url()))
+            .timeout(timeout)
+            .json(&payload);
         // A preserved TypeSafe credential is never an Ollama credential.
         // Ollama authentication, if needed later, must use a separate secret.
         let response = request.send().await.map_err(|error| {
-            if error.is_timeout() { "Ollama 请求超时".into() } else { error.to_string() }
+            if error.is_timeout() {
+                self.invalidate_ollama_warm();
+                self.format_timeout_error(timeout)
+            } else {
+                error.to_string()
+            }
         })?;
         let status = response.status();
         let text = response.text().await.map_err(|error| {
-            if error.is_timeout() { "Ollama 请求超时".into() } else { error.to_string() }
+            if error.is_timeout() {
+                self.invalidate_ollama_warm();
+                self.format_timeout_error(timeout)
+            } else {
+                error.to_string()
+            }
         })?;
         if !status.is_success() {
             let excerpt = text.chars().take(500).collect::<String>();
@@ -481,7 +585,9 @@ impl DecisionClient {
             .ok_or_else(|| "Ollama 响应缺少 message.content".to_string())?;
         let normalized = content.trim().trim_start_matches("```json").trim_start_matches("```")
             .trim_end_matches("```").trim();
-        serde_json::from_str(normalized).map_err(|error| format!("Ollama 决策内容不是有效 JSON: {error}"))
+        let parsed = serde_json::from_str(normalized).map_err(|error| format!("Ollama 决策内容不是有效 JSON: {error}"))?;
+        self.mark_ollama_warm();
+        Ok(parsed)
     }
 
 }
@@ -493,7 +599,10 @@ pub struct MemoryDomainTestResult {
     pub probability: f64,
 }
 
-async fn system_one_test_async(client: &DecisionClient) -> Result<MemoryDomainTestResult, String> {
+async fn system_one_test_async(
+    client: &DecisionClient,
+    options: DecisionRequestOptions,
+) -> Result<MemoryDomainTestResult, String> {
     let mut questions = Map::new();
     questions.insert("test".into(), json!({
         "type": "noul",
@@ -502,7 +611,7 @@ async fn system_one_test_async(client: &DecisionClient) -> Result<MemoryDomainTe
     let value = client.system_one_async(
         "The user is preparing for a job interview.".into(),
         questions,
-        None,
+        options,
     ).await?;
     let default_model = if client.config.provider == "ollama" {
         client.config.model.as_str()
@@ -516,11 +625,14 @@ async fn system_one_test_async(client: &DecisionClient) -> Result<MemoryDomainTe
     })
 }
 
-async fn ollama_chat_test_async(client: &DecisionClient) -> Result<MemoryDomainTestResult, String> {
+async fn ollama_chat_test_async(
+    client: &DecisionClient,
+    options: DecisionRequestOptions,
+) -> Result<MemoryDomainTestResult, String> {
     let value = client.ollama_chat_async(
         "The user is preparing for a job interview.".into(),
         "Return only JSON with one numeric field probability (0..1) indicating whether this query belongs to job_search.".into(),
-        None,
+        options,
     ).await?;
     Ok(MemoryDomainTestResult {
         model: client.config.model.clone(),
@@ -530,29 +642,30 @@ async fn ollama_chat_test_async(client: &DecisionClient) -> Result<MemoryDomainT
 }
 
 async fn test_decision_client_async(client: &DecisionClient) -> Result<MemoryDomainTestResult, String> {
+    let options = client.ollama_request_options(false);
     if client.config.provider == "ollama" {
         match client.resolve_ollama_mode_async(None, true).await {
-            OllamaDecisionMode::SystemOne => match system_one_test_async(client).await {
+            OllamaDecisionMode::SystemOne => match system_one_test_async(client, options).await {
                 Ok(result) => return Ok(result),
                 Err(error) if !client.is_explicit_ollama_system_one_endpoint()
                     && is_ollama_unsupported_system_one_error(&error) =>
                 {
                     client.set_cached_ollama_mode(OllamaDecisionMode::Chat);
-                    return ollama_chat_test_async(client).await;
+                    return ollama_chat_test_async(client, options).await;
                 }
                 Err(error) => return Err(error),
             },
-            OllamaDecisionMode::Chat => match ollama_chat_test_async(client).await {
+            OllamaDecisionMode::Chat => match ollama_chat_test_async(client, options).await {
                 Ok(result) => return Ok(result),
                 Err(error) if is_ollama_unsupported_chat_error(&error) => {
                     client.set_cached_ollama_mode(OllamaDecisionMode::SystemOne);
-                    return system_one_test_async(client).await;
+                    return system_one_test_async(client, options).await;
                 }
                 Err(error) => return Err(error),
             },
         }
     }
-    system_one_test_async(client).await
+    system_one_test_async(client, options).await
 }
 
 #[tauri::command]
@@ -594,6 +707,7 @@ async fn ollama_classify_one_async(
     item: &LocalMemorySnapshot,
     domains: &[MemoryDomain],
     threshold: f64,
+    options: DecisionRequestOptions,
 ) -> Result<Vec<MemoryDomainAssignment>, String> {
     let state = serde_json::to_string(&json!({
         "memory": {
@@ -610,7 +724,7 @@ async fn ollama_classify_one_async(
     let response = client.ollama_chat_async(
         state,
         "Classify this memory into zero to three of the supplied domains. Use only supplied domain ids; never invent domains or rewrite the memory. general is only for genuinely cross-domain durable preferences or constraints. Return only JSON: {\"domains\":[{\"id\":\"domain id\",\"weight\":0.0}]}. Weight is a 0..1 domain-association score. Use an empty domains array when no label is reliable.".into(),
-        None,
+        options,
     ).await?;
     let rows = response.get("domains").and_then(Value::as_array)
         .ok_or_else(|| "Ollama 打标响应缺少 domains 数组".to_string())?;
@@ -627,6 +741,7 @@ async fn system_one_classify_one_async(
     item: &LocalMemorySnapshot,
     domains: &[MemoryDomain],
     threshold: f64,
+    options: DecisionRequestOptions,
 ) -> Result<Vec<MemoryDomainAssignment>, String> {
     let state = serde_json::to_string(&json!({
         "id": item.id,
@@ -650,7 +765,7 @@ async fn system_one_classify_one_async(
             }
         }));
     }
-    let response = client.system_one_async(state, questions, None).await?;
+    let response = client.system_one_async(state, questions, options).await?;
     let answers = response.get("answers").and_then(Value::as_object)
         .ok_or_else(|| format!("{} 响应缺少 answers", client.provider_label()))?;
     let mut scores = Vec::with_capacity(domains.len());
@@ -671,26 +786,27 @@ async fn ollama_classify_dispatch_async(
     item: &LocalMemorySnapshot,
     domains: &[MemoryDomain],
     threshold: f64,
+    options: DecisionRequestOptions,
 ) -> Result<Vec<MemoryDomainAssignment>, String> {
     match client.resolve_ollama_mode_async(None, false).await {
         OllamaDecisionMode::SystemOne => {
-            match system_one_classify_one_async(client, item, domains, threshold).await {
+            match system_one_classify_one_async(client, item, domains, threshold, options).await {
                 Ok(assignments) => Ok(assignments),
                 Err(error) if !client.is_explicit_ollama_system_one_endpoint()
                     && is_ollama_unsupported_system_one_error(&error) =>
                 {
                     client.set_cached_ollama_mode(OllamaDecisionMode::Chat);
-                    ollama_classify_one_async(client, item, domains, threshold).await
+                    ollama_classify_one_async(client, item, domains, threshold, options).await
                 }
                 Err(error) => Err(error),
             }
         }
         OllamaDecisionMode::Chat => {
-            match ollama_classify_one_async(client, item, domains, threshold).await {
+            match ollama_classify_one_async(client, item, domains, threshold, options).await {
                 Ok(assignments) => Ok(assignments),
                 Err(error) if is_ollama_unsupported_chat_error(&error) => {
                     client.set_cached_ollama_mode(OllamaDecisionMode::SystemOne);
-                    system_one_classify_one_async(client, item, domains, threshold).await
+                    system_one_classify_one_async(client, item, domains, threshold, options).await
                 }
                 Err(error) => Err(error),
             }
@@ -698,36 +814,26 @@ async fn ollama_classify_dispatch_async(
     }
 }
 
-/// Classify memories one request per L1. System One evaluates all domain
-/// questions for one memory in parallel, but batching multiple memories
-/// multiplies both state and question tokens and can exceed request budgets.
-async fn classify_memory_batch_async(
-    store: &TelemetryStore,
-    items: &[LocalMemorySnapshot],
-) -> Result<Vec<Vec<MemoryDomainAssignment>>, String> {
-    let config = load_config(store)?;
-    let client = DecisionClient::new(config.clone(), store)?;
-    // 「广场获取」是来源标签，只由安装广场卡片时写入，不能被决策模型打到普通记忆上。
-    let domains = store.memory_domains()?.into_iter()
-        .filter(|domain| domain.enabled && domain.id != "unclassified"
-            && domain.id != crate::telemetry_store::PLAZA_DOMAIN_ID)
-        .collect::<Vec<_>>();
-    if domains.is_empty() {
-        return Err("没有可用于决策模型打标的领域".into());
-    }
-    let mut assignments = Vec::with_capacity(items.len());
-    for item in items {
-        if config.provider == "ollama" {
-            assignments.push(ollama_classify_dispatch_async(
-                &client, item, &domains, config.tag_threshold,
-            ).await?);
-        } else {
-            assignments.push(system_one_classify_one_async(
-                &client, item, &domains, config.tag_threshold,
-            ).await?);
+async fn ollama_classify_with_cold_retry_async(
+    client: &DecisionClient,
+    item: &LocalMemorySnapshot,
+    domains: &[MemoryDomain],
+    threshold: f64,
+) -> Result<Vec<MemoryDomainAssignment>, String> {
+    let initial_options = client.ollama_request_options(false);
+    match ollama_classify_dispatch_async(client, item, domains, threshold, initial_options).await {
+        Ok(assignments) => Ok(assignments),
+        Err(error)
+            if !initial_options.allow_exceed_configured
+                && error.contains("请求超时")
+                && Duration::from_millis(client.config.timeout_ms) < client.ollama_cold_load_timeout() =>
+        {
+            client.invalidate_ollama_warm();
+            let retry_options = client.ollama_request_options(true);
+            ollama_classify_dispatch_async(client, item, domains, threshold, retry_options).await
         }
+        Err(error) => Err(error),
     }
-    Ok(assignments)
 }
 
 #[derive(Clone, Serialize)]
@@ -766,7 +872,7 @@ async fn ollama_route_query_async(
     let response = client.ollama_chat_async(
         state,
         "Select up to two memory domains to search for the query. Use only supplied domain ids. Return an empty domains array when the query is cross-domain or no domain is clear. Return only JSON: {\"domains\":[{\"id\":\"domain id\",\"probability\":0.0}],\"confidence\":0.0}. Scores must be between 0 and 1.".into(),
-        timeout_override,
+        DecisionRequestOptions { timeout_override, allow_exceed_configured: false, keep_alive: None },
     ).await?;
     let probabilities = response.get("domains").and_then(Value::as_array)
         .ok_or_else(|| "Ollama 路由响应缺少 domains 数组".to_string())?
@@ -830,7 +936,7 @@ async fn system_one_route_query_async(
     let response = client.system_one_async(
         query.to_string(),
         questions,
-        timeout_override,
+        DecisionRequestOptions { timeout_override, allow_exceed_configured: false, keep_alive: None },
     ).await?;
     let is_ollama = config.provider == "ollama";
     let Some(answer) = response.pointer("/answers/domain_route").cloned() else {
@@ -1061,8 +1167,9 @@ pub struct MemoryDomainClassificationStatus {
 
 fn classification_status_with_store(store: &TelemetryStore) -> Result<MemoryDomainClassificationStatus, String> {
     let completed = store.completed_memory_domain_classification_ids()?;
+    let manual_ids = store.memory_ids_with_manual_domains()?;
     let items = store.local_l1_memory_snapshot()?.into_iter()
-        .filter(|item| !item.user_defined)
+        .filter(|item| !crate::telemetry_store::is_plaza_memory_id(&item.id) && !manual_ids.contains(&item.id))
         .collect::<Vec<_>>();
     let pending_ids = items.iter()
         .filter(|item| !completed.contains(&item.id))
@@ -1099,14 +1206,42 @@ async fn save_classification_async(
 }
 
 async fn tag_one_batch_with_store(store: &TelemetryStore, items: &[LocalMemorySnapshot]) -> Result<usize, String> {
-    let completed = store.completed_memory_domain_classification_ids()?;
+    let completed = {
+        let store = store.clone();
+        tauri::async_runtime::spawn_blocking(move || store.completed_memory_domain_classification_ids())
+            .await.map_err(|error| format!("读取分类进度失败：{error}"))??
+    };
+    let pending = items.iter()
+        .filter(|item| !completed.contains(&item.id))
+        .collect::<Vec<_>>();
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let (config, client, domains) = {
+        let store = store.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+            let config = load_config(&store)?;
+            let client = DecisionClient::new(config.clone(), &store)?;
+            // 「广场获取」是来源标签，只由安装广场卡片时写入，不能被决策模型打到普通记忆上。
+            let domains = store.memory_domains()?.into_iter()
+                .filter(|domain| domain.enabled && domain.id != "unclassified"
+                    && domain.id != crate::telemetry_store::PLAZA_DOMAIN_ID)
+                .collect::<Vec<_>>();
+            if domains.is_empty() {
+                return Err("没有可用于决策模型打标的领域".into());
+            }
+            Ok((config, client, domains))
+        }).await.map_err(|error| format!("初始化分类任务失败：{error}"))??
+    };
     let mut processed = 0;
-    for item in items {
-        if completed.contains(&item.id) {
-            continue;
-        }
-        let mut batch = classify_memory_batch_async(store, std::slice::from_ref(item)).await?;
-        let assignments = batch.pop().ok_or("分类结果缺少当前记忆")?;
+    for item in pending {
+        let assignments = if config.provider == "ollama" {
+            ollama_classify_with_cold_retry_async(&client, item, &domains, config.tag_threshold).await?
+        } else {
+            system_one_classify_one_async(
+                &client, item, &domains, config.tag_threshold, DecisionRequestOptions::default(),
+            ).await?
+        };
         if save_classification_async(store, item, &assignments).await? {
             processed += 1;
         }
@@ -1140,18 +1275,93 @@ async fn classify_batch_with_store(
             return Err("memory_ids 存在重复项".into());
         }
     }
-    let durable = store.local_l1_memory_snapshot()?.into_iter()
-        .filter(|item| !item.user_defined)
-        .collect::<Vec<_>>();
-    let by_id = durable.iter()
-        .map(|item| (item.id.as_str(), item))
-        .collect::<HashMap<_, _>>();
-    let items = memory_ids.iter()
-        .filter_map(|id| by_id.get(id.as_str()))
-        .map(|item| (*item).clone())
-        .collect::<Vec<_>>();
+    let items = {
+        let store = store.clone();
+        let ids = memory_ids.to_vec();
+        tauri::async_runtime::spawn_blocking(move || -> Result<Vec<LocalMemorySnapshot>, String> {
+            let manual_ids = store.memory_ids_with_manual_domains()?;
+            let durable = store.local_l1_memory_snapshot()?.into_iter()
+                .filter(|item| !crate::telemetry_store::is_plaza_memory_id(&item.id) && !manual_ids.contains(&item.id))
+                .collect::<Vec<_>>();
+            let by_id = durable.iter()
+                .map(|item| (item.id.as_str(), item))
+                .collect::<HashMap<_, _>>();
+            Ok(ids.iter()
+                .filter_map(|id| by_id.get(id.as_str()))
+                .map(|item| (*item).clone())
+                .collect::<Vec<_>>())
+        }).await.map_err(|error| format!("读取待分类记忆失败：{error}"))??
+    };
     let processed = tag_one_batch_with_store(store, &items).await? as u32;
     Ok(MemoryDomainClassifyBatchResult { total: items.len() as u32, processed })
+}
+
+/// Best-effort single-item classification using the configured decision model
+/// (JEV or Ollama). Never fails a write path when disabled, unreachable, or slow.
+pub(crate) async fn classify_single_memory_best_effort(
+    store: &TelemetryStore,
+    item: &LocalMemorySnapshot,
+    timeout_ms: u64,
+) -> Option<Vec<MemoryDomainAssignment>> {
+    if crate::telemetry_store::is_plaza_memory_id(&item.id) {
+        return None;
+    }
+    let (config, client, domains) = {
+        let store = store.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let config = load_config(&store).ok()?;
+            if !config.enabled {
+                return None;
+            }
+            let client = DecisionClient::new(config.clone(), &store).ok()?;
+            let domains = store.memory_domains().ok()?.into_iter()
+                .filter(|domain| domain.enabled && domain.id != "unclassified"
+                    && domain.id != crate::telemetry_store::PLAZA_DOMAIN_ID)
+                .collect::<Vec<_>>();
+            if domains.is_empty() {
+                return None;
+            }
+            Some((config, client, domains))
+        }).await.ok()??
+    };
+    let call = async {
+        if config.provider == "ollama" {
+            ollama_classify_with_cold_retry_async(&client, item, &domains, config.tag_threshold).await
+        } else {
+            system_one_classify_one_async(
+                &client, item, &domains, config.tag_threshold,
+                DecisionRequestOptions {
+                    timeout_override: Some(Duration::from_millis(timeout_ms)),
+                    allow_exceed_configured: false,
+                    keep_alive: None,
+                },
+            ).await
+        }
+    };
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), call).await {
+        Ok(Ok(assignments)) => Some(assignments),
+        _ => None,
+    }
+}
+
+/// Launch non-blocking auto-classification for a freshly written user/MCP memory
+/// that has no manual domain labels. Inside a Tokio runtime it spawns a background
+/// task; outside (e.g. standalone stdio MCP) it attempts one short bounded call.
+pub(crate) fn spawn_best_effort_domain_classify(store: TelemetryStore, item: LocalMemorySnapshot) {
+    if crate::telemetry_store::is_plaza_memory_id(&item.id) {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            if let Some(assignments) = classify_single_memory_best_effort(&store, &item, 6_000).await {
+                let _ = save_classification_async(&store, &item, &assignments).await;
+            }
+        });
+    } else if let Some(assignments) = tauri::async_runtime::block_on(
+        classify_single_memory_best_effort(&store, &item, 1_500),
+    ) {
+        let _ = store.save_memory_domain_classification(&item, &assignments);
+    }
 }
 
 #[tauri::command]
@@ -1363,7 +1573,7 @@ mod tests {
         let client = DecisionClient::new(decision_config("jev", endpoint), &TelemetryStore::in_memory()).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let task = runtime.spawn(async move {
-            client.system_one_async("test routing".into(), Map::new(), None).await
+            client.system_one_async("test routing".into(), Map::new(), DecisionRequestOptions::default()).await
         });
         received.recv_timeout(Duration::from_secs(3)).unwrap();
         task.abort();
@@ -1393,7 +1603,9 @@ mod tests {
         }))));
         let client = DecisionClient::new(decision_config("ollama", endpoint), &TelemetryStore::in_memory()).unwrap();
         let response = tauri::async_runtime::block_on(client.ollama_chat_async(
-            "query".into(), "Return JSON".into(), Some(Duration::from_secs(2)),
+            "query".into(),
+            "Return JSON".into(),
+            DecisionRequestOptions { timeout_override: Some(Duration::from_secs(2)), ..Default::default() },
         )).unwrap();
         assert_eq!(response["domains"][0]["id"], "work");
         let request = received.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -1642,6 +1854,9 @@ mod tests {
         store.conn.lock().unwrap().execute(
             "UPDATE local_memory_items SET user_defined = 1 WHERE id = 'third'", [],
         ).unwrap();
+        store.conn.lock().unwrap().execute(
+            "INSERT INTO local_memory_domains VALUES('third', 'work', 1.0, 'manual', '2026-12-20', '2026-12-20')", [],
+        ).unwrap();
         let (endpoint, received, worker) = scripted_http_server(vec![
             (200, json!({ "capabilities": ["completion"] })),
             (200, json!({ "message": { "content": "{\"domains\":[]}" } })),
@@ -1682,6 +1897,9 @@ mod tests {
         store.delete_local_l1_memory("first").unwrap();
         store.conn.lock().unwrap().execute(
             "UPDATE local_memory_items SET user_defined = 1 WHERE id = 'second'", [],
+        ).unwrap();
+        store.conn.lock().unwrap().execute(
+            "INSERT INTO local_memory_domains VALUES('second', 'work', 1.0, 'manual', '2026-12-20', '2026-12-20')", [],
         ).unwrap();
         for item in [deleted, manual] {
             assert!(!store.save_memory_domain_classification(&item, &[MemoryDomainAssignment {
@@ -1739,5 +1957,217 @@ mod tests {
             true,
         ).unwrap();
         assert_eq!(custom.kind, "custom");
+    }
+
+    fn delayed_http_server(replies: Vec<(Option<Duration>, u16, Value)>) -> (
+        String, std::sync::mpsc::Receiver<String>, std::thread::JoinHandle<bool>,
+    ) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let (sender, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for (delay, status_code, body) in replies {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            if std::time::Instant::now() >= deadline { return false; }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => return false,
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut bytes = Vec::new();
+                let mut buffer = [0; 4096];
+                let header_end = loop {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => return false,
+                        Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+                    }
+                    if bytes.len() > 64 * 1024 { return false; }
+                    if let Some(index) = bytes.windows(4).position(|chunk| chunk == b"\r\n\r\n") { break index + 4; }
+                };
+                let length = String::from_utf8_lossy(&bytes[..header_end]).lines().find_map(|line| {
+                    line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|value| value.trim().parse::<usize>().ok())
+                }).unwrap_or(0);
+                if length > 64 * 1024 { return false; }
+                while bytes.len() < header_end + length {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => return false,
+                        Ok(count) => bytes.extend_from_slice(&buffer[..count]),
+                    }
+                }
+                let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+                if let Some(delay) = delay {
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    let reason = match status_code {
+                        200 => "OK",
+                        400 => "Bad Request",
+                        404 => "Not Found",
+                        _ => "Error",
+                    };
+                    let body = body.to_string();
+                    let response = format!(
+                        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if stream.write_all(response.as_bytes()).is_err() {
+                        return false;
+                    }
+                } else {
+                    match stream.read(&mut buffer) {
+                        Ok(0) => {}
+                        Err(error) if matches!(error.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {}
+                        _ => return false,
+                    }
+                }
+            }
+            true
+        });
+        (endpoint, received, worker)
+    }
+
+    #[test]
+    fn normalize_config_allows_timeout_up_to_five_minutes() {
+        let mut config = decision_config("ollama", "http://localhost:11434".into());
+        config.timeout_ms = 300_000;
+        assert_eq!(normalize_config(config.clone()).unwrap().timeout_ms, 300_000);
+        config.timeout_ms = 500_000;
+        assert_eq!(normalize_config(config).unwrap().timeout_ms, 300_000);
+    }
+
+    #[test]
+    fn ollama_cold_classification_exceeds_short_configured_timeout_and_sends_keep_alive() {
+        let (endpoint, received, worker) = delayed_http_server(vec![
+            (Some(Duration::ZERO), 200, json!({ "capabilities": ["decision"] })),
+            (Some(Duration::from_millis(450)), 200, json!({
+                "model": "clef-flash:latest",
+                "answers": { "d0": { "type": "noul", "noul": 0.91 } }
+            })),
+        ]);
+        let store = classification_test_store();
+        let mut config = decision_config("ollama", endpoint);
+        config.model = "clef-flash:latest".into();
+        config.timeout_ms = 250;
+        store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config).unwrap();
+
+        let batch = tauri::async_runtime::block_on(classify_batch_with_store(
+            &store, &["first".into()],
+        )).unwrap();
+        assert_eq!((batch.total, batch.processed), (1, 1));
+        assert!(received.recv_timeout(Duration::from_secs(1)).unwrap().starts_with("POST /api/show "));
+        let req = received.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(req.starts_with("POST /v1/systemone "));
+        assert!(req.contains("\"keep_alive\":\"15m\""), "expected keep_alive in ollama request: {req}");
+        assert!(worker.join().unwrap());
+
+        let (jev_endpoint, jev_received, jev_worker) = scripted_http_server(vec![
+            (200, json!({ "model": "jev-latest", "answers": { "d0": { "type": "noul", "noul": 0.88 } } })),
+        ]);
+        let jev_store = classification_test_store();
+        jev_store.app_setting_set(JEV_CONFIG_SETTING_KEY, &decision_config("jev", jev_endpoint)).unwrap();
+        let jev_batch = tauri::async_runtime::block_on(classify_batch_with_store(
+            &jev_store, &["first".into()],
+        )).unwrap();
+        assert_eq!((jev_batch.total, jev_batch.processed), (1, 1));
+        let jev_req = jev_received.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(!jev_req.contains("keep_alive"), "must not send keep_alive to JEV: {jev_req}");
+        assert!(jev_worker.join().unwrap());
+    }
+
+    #[test]
+    fn ollama_warm_timeout_retries_once_with_cold_load_budget() {
+        let (endpoint, received, worker) = delayed_http_server(vec![
+            (Some(Duration::ZERO), 200, json!({ "capabilities": ["decision"] })),
+            (None, 200, json!({})),
+            (Some(Duration::from_millis(450)), 200, json!({
+                "model": "clef-flash:latest",
+                "answers": { "d0": { "type": "noul", "noul": 0.93 } }
+            })),
+        ]);
+        let store = classification_test_store();
+        let mut config = decision_config("ollama", endpoint);
+        config.model = "clef-flash:latest".into();
+        config.timeout_ms = 250;
+        store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config).unwrap();
+
+        let warmer = DecisionClient::new(config, &store).unwrap();
+        warmer.mark_ollama_warm();
+
+        let batch = tauri::async_runtime::block_on(classify_batch_with_store(
+            &store, &["first".into()],
+        )).unwrap();
+        assert_eq!((batch.total, batch.processed), (1, 1));
+        assert!(received.recv_timeout(Duration::from_secs(1)).unwrap().starts_with("POST /api/show "));
+        assert!(received.recv_timeout(Duration::from_secs(1)).unwrap().starts_with("POST /v1/systemone "));
+        let retry_req = received.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(retry_req.starts_with("POST /v1/systemone "));
+        assert!(retry_req.contains("\"keep_alive\":\"15m\""));
+        assert!(worker.join().unwrap());
+    }
+
+    #[test]
+    fn ollama_routing_still_respects_short_timeout_even_when_cold() {
+        let (endpoint, _, worker) = delayed_http_server(vec![
+            (Some(Duration::ZERO), 200, json!({ "capabilities": ["decision"] })),
+            (None, 200, json!({})),
+        ]);
+        let store = TelemetryStore::in_memory();
+        let mut config = decision_config("ollama", endpoint);
+        config.model = "clef-flash:latest".into();
+        config.timeout_ms = 250;
+        store.app_setting_set(JEV_CONFIG_SETTING_KEY, &config).unwrap();
+
+        let started = std::time::Instant::now();
+        let route = tauri::async_runtime::block_on(route_query_async(
+            &store, "test query", None, "auto", Some(100),
+        )).unwrap();
+        assert!(route.active_domains.is_empty());
+        assert!(route.fallback.is_some());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(worker.join().unwrap());
+    }
+
+    #[test]
+    fn classification_includes_user_memories_without_manual_domains_and_protects_manual_and_plaza() {
+        let store = TelemetryStore::in_memory();
+        {
+            let conn = store.conn.lock().unwrap();
+            for (id, text, user_defined) in [
+                ("local-user-l1:untagged", "用户未打标记忆", 1),
+                ("local-user-l1:manual", "用户手选标签记忆", 1),
+                ("plaza:card:0", "广场记忆", 1),
+            ] {
+                conn.execute(
+                    "INSERT INTO local_memory_items(id, source_event_key, ordinal, memory, memory_type, durability, source, session_id, user_defined, event_time, created_at, updated_at)
+                     VALUES(?1, ?1, 0, ?2, 'fact', 'long_term', 'user', 's', ?3, '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')",
+                    rusqlite::params![id, text, user_defined],
+                ).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO local_memory_domains VALUES('local-user-l1:manual', 'work', 1.0, 'manual', '2026-12-20', '2026-12-20')",
+                [],
+            ).unwrap();
+        }
+        let status = classification_status_with_store(&store).unwrap();
+        assert_eq!(status.pending_ids, vec!["local-user-l1:untagged".to_string()]);
+
+        let untagged = store.find_l1_memory_by_id("local-user-l1:untagged").unwrap().unwrap().0;
+        let manual = store.find_l1_memory_by_id("local-user-l1:manual").unwrap().unwrap().0;
+        assert!(store.save_memory_domain_classification(&untagged, &[MemoryDomainAssignment {
+            domain_id: "study".into(), weight: 0.9,
+        }]).unwrap());
+        assert!(!store.save_memory_domain_classification(&manual, &[MemoryDomainAssignment {
+            domain_id: "study".into(), weight: 0.9,
+        }]).unwrap());
+        assert_eq!(store.find_l1_memory_by_id("local-user-l1:untagged").unwrap().unwrap().1, vec!["study"]);
+        assert_eq!(store.find_l1_memory_by_id("local-user-l1:manual").unwrap().unwrap().1, vec!["work"]);
     }
 }

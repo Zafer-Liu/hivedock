@@ -15,6 +15,8 @@ use crate::vault_remote::{RemoteConfig, RemoteKind};
 
 const SETTING_URL: &str = "cloud_vault.url";
 const SETTING_PAT: &str = "cloud_vault.pat";
+const SETTING_MCP_URL: &str = "cloud_vault.mcp_url";
+const SETTING_MCP_PAT: &str = "cloud_vault.mcp_pat";
 /// 同步目标：`server` / `webdav` / `s3` / `baidu`。缺省按 `server` 处理。
 const SETTING_KIND: &str = "cloud_vault.kind";
 /// WebDAV 用户名 / S3 Access Key ID。
@@ -83,17 +85,85 @@ pub struct CloudVaultSettingsView {
     pub enabled: bool,
     pub auto_interval_min: i64,
     pub sync_models: bool,
+    pub mcp_url: String,
+    pub mcp_pat_set: bool,
 }
 
 #[derive(Serialize)]
 pub struct CloudVaultStatus {
     pub configured: bool,
     pub enabled: bool,
+    pub kind: String,
+    pub host: Option<String>,
+    pub base_url: Option<String>,
+    pub mcp_base_url: Option<String>,
     pub dirty: u32,
     pub conflicts: u32,
     pub last_sync_at: Option<String>,
     pub last_report: Option<String>,
     pub auto_interval_min: i64,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudProbeStepStatus {
+    Ok,
+    Warn,
+    Error,
+    Skipped,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CloudProbeStep {
+    pub id: String,
+    pub status: CloudProbeStepStatus,
+    pub detail: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CloudMcpProbe {
+    /// "unconfigured" | "disabled" | "unsupported" | "zero_knowledge" | "online" | "auth_error" | "offline"
+    pub state: String,
+    pub endpoint: Option<String>,
+    pub server_name: Option<String>,
+    pub server_version: Option<String>,
+    pub protocol_version: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub tools: Vec<String>,
+    pub error: Option<String>,
+    pub semantic_search_enabled: Option<bool>,
+    pub oauth_enabled: Option<bool>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CloudVaultProbeResult {
+    pub state: String,
+    pub kind: String,
+    pub host: Option<String>,
+    pub base_url: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub server_version: Option<String>,
+    pub cloud_mcp_enabled: Option<bool>,
+    pub cloud_mcp_decrypt_ok: Option<bool>,
+    pub checked_at: String,
+    pub error: Option<String>,
+    pub steps: Vec<CloudProbeStep>,
+    pub mcp: CloudMcpProbe,
+}
+
+#[derive(Default)]
+pub(crate) struct CloudProbeOverrides {
+    pub kind: Option<String>,
+    pub url: Option<String>,
+    pub user: Option<String>,
+    pub pat: Option<String>,
+    pub endpoint: Option<String>,
+    pub region: Option<String>,
+    pub path_style: Option<bool>,
+    pub mcp_url: Option<String>,
+    pub mcp_pat: Option<String>,
+    pub include_disabled: bool,
+    pub lightweight: bool,
 }
 
 #[derive(Serialize)]
@@ -162,12 +232,23 @@ struct L1Payload {
     event_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 fn local_l1_payload(
     store: &TelemetryStore,
     item: &crate::telemetry_store::LocalMemorySnapshot,
 ) -> Result<L1Payload, String> {
+    let pinned = store
+        .find_l1_memory_by_id(&item.id)
+        .ok()
+        .flatten()
+        .map(|(_, _, p)| p)
+        .filter(|&p| p);
+    let source = (item.source != "user" && !item.source.is_empty()).then(|| item.source.clone());
     Ok(L1Payload {
         content: item.memory.clone(),
         memory_type: item.memory_type.clone(),
@@ -175,6 +256,8 @@ fn local_l1_payload(
         domains: Some(store.cloud_l1_domains(&item.id)?),
         event_time: item.event_time.clone(),
         created_at: Some(item.created_at.clone()),
+        pinned,
+        source,
     })
 }
 
@@ -240,6 +323,8 @@ struct VaultConfig {
     enabled: bool,
     password: String,
     sync_models: bool,
+    mcp_url: String,
+    mcp_pat: String,
 }
 
 fn vault_config(store: &TelemetryStore) -> Result<VaultConfig, String> {
@@ -248,10 +333,10 @@ fn vault_config(store: &TelemetryStore) -> Result<VaultConfig, String> {
     let values = {
         let conn = store.conn.lock().map_err(|_| "云端同步设置已锁定")?;
         let mut stmt = conn.prepare_cached("SELECT setting_key, value_json FROM app_settings
-            WHERE setting_key IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)").map_err(|e| e.to_string())?;
+            WHERE setting_key IN (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)").map_err(|e| e.to_string())?;
         let rows = stmt.query_map(rusqlite::params![SETTING_KIND, SETTING_CRED_KIND, SETTING_URL,
             SETTING_USER, SETTING_PAT, SETTING_ENDPOINT, SETTING_REGION, SETTING_PATH_STYLE,
-            SETTING_ENABLED, SETTING_PASSWORD, SETTING_SYNC_MODELS], |row| {
+            SETTING_ENABLED, SETTING_PASSWORD, SETTING_SYNC_MODELS, SETTING_MCP_URL, SETTING_MCP_PAT], |row| {
                 let raw: String = row.get(1)?;
                 Ok((row.get::<_, String>(0)?, serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_default()))
             }).map_err(|e| e.to_string())?;
@@ -280,6 +365,8 @@ fn vault_config(store: &TelemetryStore) -> Result<VaultConfig, String> {
         enabled: flag(SETTING_ENABLED),
         password: crate::llm::decrypt_api_key(text(SETTING_PASSWORD)),
         sync_models: flag(SETTING_SYNC_MODELS),
+        mcp_url: text(SETTING_MCP_URL).into(),
+        mcp_pat: crate::llm::decrypt_api_key(text(SETTING_MCP_PAT)),
     })
 }
 
@@ -377,8 +464,58 @@ pub async fn cloud_vault_get_settings(
                 .app_setting_get_readonly::<i64>(SETTING_AUTO_INTERVAL_MIN)
                 .unwrap_or(0),
             sync_models: config.sync_models,
+            mcp_url: config.mcp_url,
+            mcp_pat_set: !config.mcp_pat.is_empty(),
         })
     }).await.map_err(|error| error.to_string())?
+}
+
+fn normalized_mcp_base(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    normalize_server_url(trimmed).ok().map(|(_, base)| base)
+}
+
+fn mcp_settings_updates(
+    stored_url: &str,
+    mcp_url: Option<String>,
+    mcp_pat: Option<String>,
+) -> Result<Vec<(&'static str, serde_json::Value)>, String> {
+    let mut fields = Vec::new();
+    let effective_url = match mcp_url {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                fields.push((SETTING_MCP_URL, serde_json::json!("")));
+                fields.push((SETTING_MCP_PAT, serde_json::json!("")));
+                return Ok(fields);
+            }
+            let normalized = normalize_server_url(trimmed)?.1;
+            fields.push((SETTING_MCP_URL, serde_json::json!(normalized)));
+            Some(normalized)
+        }
+        None => normalized_mcp_base(stored_url),
+    };
+    let same_mcp_host = match (&effective_url, normalized_mcp_base(stored_url)) {
+        (Some(a), Some(b)) => a == &b,
+        _ => false,
+    };
+    if let Some(pat) = mcp_pat {
+        let trimmed = pat.trim();
+        if !trimmed.is_empty() {
+            fields.push((
+                SETTING_MCP_PAT,
+                serde_json::json!(crate::llm::encrypt_api_key(trimmed)?),
+            ));
+        } else if !same_mcp_host {
+            fields.push((SETTING_MCP_PAT, serde_json::json!("")));
+        }
+    } else if !same_mcp_host && effective_url.is_some() {
+        fields.push((SETTING_MCP_PAT, serde_json::json!("")));
+    }
+    Ok(fields)
 }
 
 #[tauri::command]
@@ -395,9 +532,12 @@ pub fn cloud_vault_save_settings(
     auto_interval_min: i64,
     enabled: bool,
     sync_models: Option<bool>,
+    mcp_url: Option<String>,
+    mcp_pat: Option<String>,
 ) -> Result<(), String> {
     let kind = resolve_kind(kind, &url, RemoteKind::Server);
-    let stored = vault_config(&telemetry)?.remote;
+    let stored_cfg = vault_config(&telemetry)?;
+    let stored = stored_cfg.remote;
     let mut fields = vec![
         (SETTING_KIND, serde_json::json!(kind.as_str())),
         (SETTING_ENABLED, serde_json::json!(enabled)),
@@ -413,7 +553,12 @@ pub fn cloud_vault_save_settings(
             return Err("地址或账号已更换，请重新填写该目标的访问凭据后保存".into());
         }
         let fallback = || (!allow_reuse).then(String::new);
-        fields.push((SETTING_URL, serde_json::json!(url.trim().trim_end_matches('/'))));
+        let stored_url = if kind == RemoteKind::Server && !url.trim().is_empty() {
+            normalize_server_url(&url)?.1
+        } else {
+            url.trim().trim_end_matches('/').to_string()
+        };
+        fields.push((SETTING_URL, serde_json::json!(stored_url)));
         if let Some(value) = user.or_else(fallback) {
             fields.push((SETTING_USER, serde_json::json!(crate::llm::encrypt_api_key(&value)?)));
         }
@@ -437,6 +582,7 @@ pub fn cloud_vault_save_settings(
     if let Some(value) = sync_models {
         fields.push((SETTING_SYNC_MODELS, serde_json::json!(value)));
     }
+    fields.extend(mcp_settings_updates(&stored_cfg.mcp_url, mcp_url, mcp_pat)?);
     // Publish the selected target and its credentials together to the scheduler.
     let mut conn = telemetry.conn.lock().map_err(|_| "云端同步设置已锁定")?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -465,8 +611,16 @@ fn resolve_kind(kind: Option<String>, url: &str, fallback: RemoteKind) -> Remote
 
 // A blank password may only be reused for the same service, address and account.
 fn same_destination(stored: &RemoteConfig, kind: RemoteKind, url: &str, user: Option<&str>, endpoint: Option<&str>) -> bool {
+    let url_matches = if kind == RemoteKind::Server {
+        match (normalize_server_url(url), normalize_server_url(&stored.url)) {
+            (Ok((_, a)), Ok((_, b))) => a == b,
+            _ => url.trim().trim_end_matches('/') == stored.url.trim().trim_end_matches('/'),
+        }
+    } else {
+        url.trim().trim_end_matches('/') == stored.url.trim().trim_end_matches('/')
+    };
     kind == stored.kind && kind != RemoteKind::Baidu
-        && url.trim().trim_end_matches('/') == stored.url.trim().trim_end_matches('/')
+        && url_matches
         && user.is_none_or(|v| v.trim() == stored.user.trim())
         && (kind != RemoteKind::S3 || endpoint.is_none_or(|v|
             v.trim().trim_end_matches('/') == stored.endpoint.trim().trim_end_matches('/')))
@@ -487,6 +641,1189 @@ fn merge_field(given: Option<String>, stored: String) -> String {
     }
 }
 
+fn format_host_port(url: &reqwest::Url) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
+fn normalize_server_url(raw: &str) -> Result<(String, String), String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "服务端地址格式无效：请以 http:// 或 https:// 开头".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("服务端地址格式无效：请以 http:// 或 https:// 开头".to_string());
+    }
+    let host_port = format_host_port(&parsed)
+        .ok_or_else(|| "服务端地址缺少主机名".to_string())?;
+    let mut clean_path = parsed.path().trim_end_matches('/');
+    loop {
+        let lower = clean_path.to_ascii_lowercase();
+        if lower.ends_with("/mcp") {
+            clean_path = clean_path[..clean_path.len() - 4].trim_end_matches('/');
+        } else if lower.ends_with("/health") {
+            clean_path = clean_path[..clean_path.len() - 7].trim_end_matches('/');
+        } else {
+            break;
+        }
+    }
+    let base = if clean_path.is_empty() {
+        format!("{}://{host_port}", parsed.scheme())
+    } else {
+        format!("{}://{host_port}{clean_path}", parsed.scheme())
+    };
+    Ok((host_port, base))
+}
+
+/// Extract a credential-free host label and (for `server` mode only) a
+/// sanitized base URL suitable for display and mobile endpoint copy boxes.
+fn sanitize_url_host(
+    kind: RemoteKind,
+    raw_url: &str,
+    endpoint: &str,
+) -> (Option<String>, Option<String>) {
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    match kind {
+        RemoteKind::Baidu => (Some("Baidu Netdisk (OpenList)".to_string()), None),
+        RemoteKind::S3 => {
+            if trimmed.is_empty() {
+                return (None, None);
+            }
+            let bucket = reqwest::Url::parse(trimmed)
+                .ok()
+                .filter(|u| u.scheme().eq_ignore_ascii_case("s3"))
+                .and_then(|u| u.host_str().map(str::to_string))
+                .or_else(|| {
+                    trimmed
+                        .strip_prefix("s3://")
+                        .and_then(|rest| rest.split('/').next())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+            let ep_host = reqwest::Url::parse(endpoint.trim())
+                .ok()
+                .and_then(|u| format_host_port(&u));
+            let label = match (bucket, ep_host) {
+                (Some(b), Some(h)) => Some(format!("{b} @ {h}")),
+                (Some(b), None) => Some(b),
+                (None, Some(h)) => Some(h),
+                (None, None) => None,
+            };
+            (label, None)
+        }
+        RemoteKind::WebDav => {
+            let host = reqwest::Url::parse(trimmed)
+                .ok()
+                .and_then(|u| format_host_port(&u));
+            (host, None)
+        }
+        RemoteKind::Server => match normalize_server_url(trimmed) {
+            Ok((host_port, base)) => (Some(host_port), Some(base)),
+            Err(_) => (None, None),
+        },
+    }
+}
+
+fn is_remote_auth_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("invalidaccesskeyid")
+        || lower.contains("signaturedoesnotmatch")
+        || err.contains("凭据")
+        || err.contains("认证")
+        || err.contains("密码")
+}
+
+fn mcp_shell(state: &str, endpoint: Option<String>, error: Option<String>) -> CloudMcpProbe {
+    CloudMcpProbe {
+        state: state.to_string(),
+        endpoint,
+        server_name: None,
+        server_version: None,
+        protocol_version: None,
+        latency_ms: None,
+        tools: Vec::new(),
+        error,
+        semantic_search_enabled: None,
+        oauth_enabled: None,
+    }
+}
+
+fn mcp_endpoint_of(kind: RemoteKind, base_url: Option<&str>) -> Option<String> {
+    if kind == RemoteKind::Server {
+        base_url.map(|b| format!("{b}/mcp"))
+    } else {
+        None
+    }
+}
+
+/// Probe HiveDock Vault health endpoint: try `/vault/health` first (so shared
+/// reverse-proxies like Orange Pi Caddy can keep `/health` for BGE-M3), then
+/// fall back to `/health` on 404/405 or non-vault payloads.
+async fn probe_vault_server_health(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<(serde_json::Value, u64), String> {
+    let mut last_err: Option<String> = None;
+    for path in ["/vault/health", "/health"] {
+        let attempt_start = std::time::Instant::now();
+        let resp = match client.get(format!("{url}{path}")).send().await {
+            Ok(resp) => resp,
+            Err(e) => return Err(format!("连接失败: {}", e.without_url())),
+        };
+        let latency_ms = attempt_start.elapsed().as_millis() as u64;
+        let code = resp.status().as_u16();
+        if !resp.status().is_success() {
+            if path == "/vault/health" {
+                last_err = Some(format!("HTTP {code}"));
+                continue;
+            }
+            return Err(format!("HTTP {code}"));
+        }
+        let body: serde_json::Value = match resp.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                if path == "/vault/health" {
+                    last_err = Some(format!("响应格式异常: {}", e.without_url()));
+                    continue;
+                }
+                return Err(format!("响应格式异常: {}", e.without_url()));
+            }
+        };
+        if body.get("service").and_then(|v| v.as_str()) == Some("agent-manager-vault")
+            && body.get("status").and_then(|v| v.as_str()) == Some("ok")
+        {
+            return Ok((body, latency_ms));
+        }
+        last_err = Some("目标地址不是 HiveDock Vault 服务（/health 签名不匹配）".to_string());
+    }
+    Err(last_err.unwrap_or_else(|| "目标地址不是 HiveDock Vault 服务（/health 签名不匹配）".to_string()))
+}
+
+fn probe_shell(
+    state: &str,
+    kind: RemoteKind,
+    host: Option<String>,
+    base_url: Option<String>,
+    error: Option<String>,
+    steps: Vec<CloudProbeStep>,
+    mcp: CloudMcpProbe,
+) -> CloudVaultProbeResult {
+    CloudVaultProbeResult {
+        state: state.to_string(),
+        kind: kind.as_str().to_string(),
+        host,
+        base_url,
+        latency_ms: None,
+        server_version: None,
+        cloud_mcp_enabled: None,
+        cloud_mcp_decrypt_ok: None,
+        checked_at: chrono::Utc::now().to_rfc3339(),
+        error,
+        steps,
+        mcp,
+    }
+}
+
+fn mcp_init_payload() -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "hivedock-desktop-probe",
+                "version": env!("CARGO_PKG_VERSION"),
+            }
+        }
+    })
+}
+
+fn mcp_list_payload() -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+    })
+}
+
+fn mcp_http_error_tuple(
+    status_code: u16,
+    endpoint: Option<String>,
+    elapsed: u64,
+) -> (CloudMcpProbe, Option<bool>, Option<bool>, CloudProbeStep) {
+    let msg = format!("HTTP {status_code}");
+    let (state, decrypt_ok, step_status) = match status_code {
+        401 => ("auth_error", None, CloudProbeStepStatus::Error),
+        403 => ("auth_error", Some(false), CloudProbeStepStatus::Error),
+        404 | 405 => ("unsupported", None, CloudProbeStepStatus::Warn),
+        _ => ("offline", None, CloudProbeStepStatus::Error),
+    };
+    let mut mcp = mcp_shell(state, endpoint, Some(msg.clone()));
+    mcp.latency_ms = Some(elapsed);
+    (
+        mcp,
+        None,
+        decrypt_ok,
+        probe_step("mcp", step_status, Some(msg)),
+    )
+}
+
+fn mcp_rpc_error_tuple(
+    err_obj: &serde_json::Value,
+    default_msg: &str,
+    endpoint: Option<String>,
+    elapsed: u64,
+) -> (CloudMcpProbe, Option<bool>, Option<bool>, CloudProbeStep) {
+    let code = err_obj.get("code").and_then(|v| v.as_i64());
+    match code {
+        Some(-32001) => {
+            let mut mcp = mcp_shell("zero_knowledge", endpoint, None);
+            mcp.latency_ms = Some(elapsed);
+            (
+                mcp,
+                Some(false),
+                None,
+                probe_step("mcp", CloudProbeStepStatus::Warn, None),
+            )
+        }
+        Some(-32002) => {
+            let msg = "JSON-RPC -32002".to_string();
+            let mut mcp = mcp_shell("auth_error", endpoint, Some(msg.clone()));
+            mcp.latency_ms = Some(elapsed);
+            (
+                mcp,
+                Some(true),
+                Some(false),
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            )
+        }
+        _ => {
+            let msg = err_obj
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| default_msg.to_string());
+            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+            mcp.latency_ms = Some(elapsed);
+            (
+                mcp,
+                None,
+                None,
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            )
+        }
+    }
+}
+
+fn parse_init_result(
+    init_body: &serde_json::Value,
+) -> Result<(Option<String>, Option<String>, Option<String>), String> {
+    let Some(result) = init_body.get("result").filter(|v| v.is_object()) else {
+        return Err("MCP initialize 响应格式无效".to_string());
+    };
+    let protocol_version = result
+        .get("protocolVersion")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "MCP initialize 响应格式无效".to_string())?;
+    let server_name = result["serverInfo"]["name"].as_str().map(str::to_string);
+    let server_version = result["serverInfo"]["version"].as_str().map(str::to_string);
+    Ok((Some(protocol_version), server_name, server_version))
+}
+
+fn parse_tools_list_result(body: &serde_json::Value) -> Result<Vec<String>, String> {
+    if let Some(err_obj) = body.get("error") {
+        return Err(err_obj
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| "tools/list error".to_string()));
+    }
+    let Some(arr) = body
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(|v| v.as_array())
+    else {
+        return Err("MCP tools/list 响应格式无效".to_string());
+    };
+    let mut tools = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Some(name) = item["name"].as_str() {
+            tools.push(name.to_string());
+        }
+    }
+    Ok(tools)
+}
+
+fn finish_mcp_with_init_and_list(
+    init_body: &serde_json::Value,
+    list_res: Result<Vec<String>, String>,
+    endpoint: Option<String>,
+    elapsed: u64,
+) -> (CloudMcpProbe, Option<bool>, Option<bool>, CloudProbeStep) {
+    if let Some(err_obj) = init_body.get("error") {
+        return mcp_rpc_error_tuple(err_obj, "MCP initialize error", endpoint, elapsed);
+    }
+    let (protocol_version, server_name, server_version) = match parse_init_result(init_body) {
+        Ok(meta) => meta,
+        Err(msg) => {
+            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+            mcp.latency_ms = Some(elapsed);
+            return (
+                mcp,
+                None,
+                None,
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            );
+        }
+    };
+    match list_res {
+        Ok(tools) => {
+            let mcp = CloudMcpProbe {
+                state: "online".to_string(),
+                endpoint,
+                server_name,
+                server_version,
+                protocol_version,
+                latency_ms: Some(elapsed),
+                tools,
+                error: None,
+                semantic_search_enabled: None,
+                oauth_enabled: None,
+            };
+            (
+                mcp,
+                Some(true),
+                Some(true),
+                probe_step("mcp", CloudProbeStepStatus::Ok, None),
+            )
+        }
+        Err(msg) => {
+            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+            mcp.server_name = server_name;
+            mcp.server_version = server_version;
+            mcp.protocol_version = protocol_version;
+            mcp.latency_ms = Some(elapsed);
+            (
+                mcp,
+                Some(true),
+                Some(true),
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            )
+        }
+    }
+}
+
+async fn send_mcp_tools_list(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    pat: &str,
+    session_id: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut list_req = client
+        .post(mcp_url)
+        .bearer_auth(pat)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&mcp_list_payload());
+    if let Some(sid) = session_id {
+        list_req = list_req.header("Mcp-Session-Id", sid);
+    }
+    match list_req.send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
+            Ok(body) => parse_tools_list_result(&body),
+            Err(e) => Err(format!("tools/list 响应异常: {}", e.without_url())),
+        },
+        Ok(resp) => Err(format!("tools/list HTTP {}", resp.status().as_u16())),
+        Err(e) => Err(format!("tools/list 失败: {}", e.without_url())),
+    }
+}
+
+async fn probe_mcp_sequential(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    pat: &str,
+    endpoint: Option<String>,
+    mcp_start: std::time::Instant,
+) -> (CloudMcpProbe, Option<bool>, Option<bool>, CloudProbeStep) {
+    let init_resp = match client
+        .post(mcp_url)
+        .bearer_auth(pat)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&mcp_init_payload())
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            let msg = format!("MCP 连接失败: {}", e.without_url());
+            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+            mcp.latency_ms = Some(mcp_start.elapsed().as_millis() as u64);
+            return (
+                mcp,
+                None,
+                None,
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            );
+        }
+    };
+    let init_code = init_resp.status().as_u16();
+    if !init_resp.status().is_success() {
+        return mcp_http_error_tuple(init_code, endpoint, mcp_start.elapsed().as_millis() as u64);
+    }
+    let session_id = init_resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
+    let init_body: serde_json::Value = match init_resp.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = format!("MCP 响应异常: {}", e.without_url());
+            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+            mcp.latency_ms = Some(mcp_start.elapsed().as_millis() as u64);
+            return (
+                mcp,
+                None,
+                None,
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            );
+        }
+    };
+    if init_body.get("error").is_some() || parse_init_result(&init_body).is_err() {
+        return finish_mcp_with_init_and_list(
+            &init_body,
+            Ok(Vec::new()),
+            endpoint,
+            mcp_start.elapsed().as_millis() as u64,
+        );
+    }
+    let list_res = send_mcp_tools_list(client, mcp_url, pat, session_id.as_deref()).await;
+    finish_mcp_with_init_and_list(
+        &init_body,
+        list_res,
+        endpoint,
+        mcp_start.elapsed().as_millis() as u64,
+    )
+}
+
+async fn probe_mcp_endpoint(
+    client: &reqwest::Client,
+    url: &str,
+    pat: &str,
+    endpoint: Option<String>,
+    lightweight: bool,
+) -> (CloudMcpProbe, Option<bool>, Option<bool>, CloudProbeStep) {
+    let mcp_url = format!("{url}/mcp");
+    let mcp_start = std::time::Instant::now();
+
+    if lightweight {
+        let ping_payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "ping"
+        });
+        match client
+            .post(&mcp_url)
+            .bearer_auth(pat)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(&ping_payload)
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                if code == 400 {
+                    // Legacy server rejecting ping -> fall through to full handshake.
+                } else if !resp.status().is_success() {
+                    return mcp_http_error_tuple(
+                        code,
+                        endpoint,
+                        mcp_start.elapsed().as_millis() as u64,
+                    );
+                } else {
+                    let ping_body: serde_json::Value = match resp.json().await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let msg = format!("MCP 响应异常: {}", e.without_url());
+                            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+                            mcp.latency_ms = Some(mcp_start.elapsed().as_millis() as u64);
+                            return (
+                                mcp,
+                                None,
+                                None,
+                                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+                            );
+                        }
+                    };
+                    if let Some(err_obj) = ping_body.get("error") {
+                        if err_obj.get("code").and_then(|v| v.as_i64()) != Some(-32601) {
+                            return mcp_rpc_error_tuple(
+                                err_obj,
+                                "MCP ping error",
+                                endpoint,
+                                mcp_start.elapsed().as_millis() as u64,
+                            );
+                        }
+                        // Method not found (-32601) -> fall through to full handshake.
+                    } else if ping_body.get("result").is_some_and(serde_json::Value::is_object) {
+                        let elapsed = mcp_start.elapsed().as_millis() as u64;
+                        let mut mcp = mcp_shell("online", endpoint, None);
+                        mcp.latency_ms = Some(elapsed);
+                        return (
+                            mcp,
+                            Some(true),
+                            Some(true),
+                            probe_step("mcp", CloudProbeStepStatus::Ok, None),
+                        );
+                    } else {
+                        let msg = "MCP ping 响应格式无效".to_string();
+                        let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+                        mcp.latency_ms = Some(mcp_start.elapsed().as_millis() as u64);
+                        return (
+                            mcp,
+                            None,
+                            None,
+                            probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                let msg = format!("MCP 连接失败: {}", e.without_url());
+                let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+                mcp.latency_ms = Some(mcp_start.elapsed().as_millis() as u64);
+                return (
+                    mcp,
+                    None,
+                    None,
+                    probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+                );
+            }
+        }
+    }
+
+    // Full handshake: try single HTTP round-trip JSON-RPC batch [initialize, tools/list] first.
+    let batch_payload = serde_json::Value::Array(vec![mcp_init_payload(), mcp_list_payload()]);
+    let batch_resp = match client
+        .post(&mcp_url)
+        .bearer_auth(pat)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&batch_payload)
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            let msg = format!("MCP 连接失败: {}", e.without_url());
+            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+            mcp.latency_ms = Some(mcp_start.elapsed().as_millis() as u64);
+            return (
+                mcp,
+                None,
+                None,
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            );
+        }
+    };
+
+    let batch_code = batch_resp.status().as_u16();
+    if matches!(batch_code, 400 | 422) {
+        return probe_mcp_sequential(client, &mcp_url, pat, endpoint, mcp_start).await;
+    }
+    if !batch_resp.status().is_success() {
+        return mcp_http_error_tuple(batch_code, endpoint, mcp_start.elapsed().as_millis() as u64);
+    }
+
+    let session_id = batch_resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
+
+    let parsed: serde_json::Value = match batch_resp.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = format!("MCP 响应异常: {}", e.without_url());
+            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+            mcp.latency_ms = Some(mcp_start.elapsed().as_millis() as u64);
+            return (
+                mcp,
+                None,
+                None,
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            );
+        }
+    };
+
+    if let Some(items) = parsed.as_array() {
+        let init_body = items.iter().find(|v| v.get("id").and_then(|id| id.as_i64()) == Some(1));
+        let list_body = items.iter().find(|v| v.get("id").and_then(|id| id.as_i64()) == Some(2));
+        let elapsed = mcp_start.elapsed().as_millis() as u64;
+        let Some(init_body) = init_body else {
+            let msg = "MCP initialize 响应格式无效".to_string();
+            let mut mcp = mcp_shell("offline", endpoint, Some(msg.clone()));
+            mcp.latency_ms = Some(elapsed);
+            return (
+                mcp,
+                None,
+                None,
+                probe_step("mcp", CloudProbeStepStatus::Error, Some(msg)),
+            );
+        };
+        let list_res = match list_body {
+            Some(lb) => parse_tools_list_result(lb),
+            None => Err("MCP tools/list 响应格式无效".to_string()),
+        };
+        return finish_mcp_with_init_and_list(init_body, list_res, endpoint, elapsed);
+    }
+
+    // Non-batch server returned a single JSON object.
+    // Streamable HTTP 2025-06-18 servers that reject JSON-RPC arrays often return -32600 (Invalid Request).
+    if parsed
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(|c| c.as_i64())
+        == Some(-32600)
+    {
+        return probe_mcp_sequential(client, &mcp_url, pat, endpoint, mcp_start).await;
+    }
+    if parsed.get("error").is_some() || parse_init_result(&parsed).is_err() {
+        return finish_mcp_with_init_and_list(
+            &parsed,
+            Ok(Vec::new()),
+            endpoint,
+            mcp_start.elapsed().as_millis() as u64,
+        );
+    }
+    let list_res = send_mcp_tools_list(client, &mcp_url, pat, session_id.as_deref()).await;
+    finish_mcp_with_init_and_list(
+        &parsed,
+        list_res,
+        endpoint,
+        mcp_start.elapsed().as_millis() as u64,
+    )
+}
+
+fn probe_step(id: &str, status: CloudProbeStepStatus, detail: Option<String>) -> CloudProbeStep {
+    CloudProbeStep {
+        id: id.to_string(),
+        status,
+        detail,
+    }
+}
+
+pub(crate) async fn probe_cloud_vault(
+    store: TelemetryStore,
+    overrides: CloudProbeOverrides,
+) -> Result<CloudVaultProbeResult, String> {
+    let has_override = overrides.kind.is_some()
+        || overrides.url.is_some()
+        || overrides.user.is_some()
+        || overrides.pat.is_some()
+        || overrides.endpoint.is_some()
+        || overrides.region.is_some()
+        || overrides.path_style.is_some()
+        || overrides.mcp_url.is_some()
+        || overrides.mcp_pat.is_some();
+
+    let cfg_store = store.clone();
+    let (stored_cfg, baidu_ready) = tauri::async_runtime::spawn_blocking(move || {
+        let cfg = vault_config(&cfg_store)?;
+        let baidu_ready = if !has_override && cfg.remote.kind == RemoteKind::Baidu {
+            crate::baidu_gateway::setup()?.ready
+        } else {
+            false
+        };
+        Ok::<_, String>((cfg, baidu_ready))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let stored_mcp_url = stored_cfg.mcp_url.clone();
+    let stored_mcp_pat = stored_cfg.mcp_pat.clone();
+    let ext_mcp_url_raw = match overrides.mcp_url {
+        Some(ref u) => u.trim().to_string(),
+        None => stored_mcp_url.trim().to_string(),
+    };
+    let ext_mcp_pat = if !ext_mcp_url_raw.is_empty() {
+        let same_host = matches!(
+            (normalized_mcp_base(&ext_mcp_url_raw), normalized_mcp_base(&stored_mcp_url)),
+            (Some(a), Some(b)) if a == b
+        );
+        match overrides.mcp_pat {
+            Some(ref p) if !p.trim().is_empty() => p.trim().to_string(),
+            _ if same_host => stored_mcp_pat.clone(),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+
+    let config = if !has_override {
+        let target_ready = if stored_cfg.remote.kind == RemoteKind::Baidu {
+            baidu_ready
+        } else {
+            !stored_cfg.remote.url.trim().is_empty()
+                && !stored_cfg.remote.credential.is_empty()
+        };
+        let configured = target_ready && !stored_cfg.password.is_empty();
+        let (host, base_url) = sanitize_url_host(
+            stored_cfg.remote.kind,
+            &stored_cfg.remote.url,
+            &stored_cfg.remote.endpoint,
+        );
+        let mcp_endpoint = mcp_endpoint_of(stored_cfg.remote.kind, base_url.as_deref())
+            .or_else(|| normalized_mcp_base(&ext_mcp_url_raw).map(|b| format!("{b}/mcp")));
+        if !configured {
+            let mcp_state = if stored_cfg.remote.kind == RemoteKind::Server || !ext_mcp_url_raw.is_empty() {
+                "unconfigured"
+            } else {
+                "unsupported"
+            };
+            return Ok(probe_shell(
+                "unconfigured",
+                stored_cfg.remote.kind,
+                host,
+                base_url,
+                None,
+                Vec::new(),
+                mcp_shell(mcp_state, mcp_endpoint, None),
+            ));
+        }
+        if !stored_cfg.enabled && !overrides.include_disabled {
+            let mcp_state = if stored_cfg.remote.kind == RemoteKind::Server || !ext_mcp_url_raw.is_empty() {
+                "disabled"
+            } else {
+                "unsupported"
+            };
+            return Ok(probe_shell(
+                "disabled",
+                stored_cfg.remote.kind,
+                host,
+                base_url,
+                None,
+                Vec::new(),
+                mcp_shell(mcp_state, mcp_endpoint, None),
+            ));
+        }
+        stored_cfg.remote
+    } else {
+        let stored_remote = stored_cfg.remote;
+        let url_input = overrides.url.unwrap_or_default();
+        let kind = resolve_kind(overrides.kind, &url_input, stored_remote.kind);
+        if kind == RemoteKind::Baidu {
+            RemoteConfig {
+                kind,
+                ..Default::default()
+            }
+        } else {
+            let resolved_url = if url_input.trim().is_empty() && stored_remote.kind == kind {
+                stored_remote.url.clone()
+            } else {
+                url_input
+            };
+            let reusable = if same_destination(
+                &stored_remote,
+                kind,
+                &resolved_url,
+                overrides.user.as_deref(),
+                overrides.endpoint.as_deref(),
+            ) {
+                stored_remote
+            } else {
+                RemoteConfig::default()
+            };
+            RemoteConfig {
+                kind,
+                url: resolved_url,
+                user: merge_field(overrides.user, reusable.user),
+                credential: merge_field(overrides.pat, reusable.credential),
+                endpoint: merge_field(overrides.endpoint, reusable.endpoint),
+                region: merge_field(overrides.region, reusable.region),
+                path_style: overrides.path_style.unwrap_or(reusable.path_style),
+            }
+        }
+    };
+
+    let (host, base_url) = sanitize_url_host(config.kind, &config.url, &config.endpoint);
+    let mcp_endpoint = mcp_endpoint_of(config.kind, base_url.as_deref());
+    if config.kind != RemoteKind::Baidu {
+        let missing_mcp_state = if config.kind == RemoteKind::Server {
+            "unconfigured"
+        } else {
+            "unsupported"
+        };
+        if config.url.trim().is_empty() {
+            return Ok(probe_shell(
+                "unconfigured",
+                config.kind,
+                host,
+                base_url,
+                Some("请先填写服务端地址".to_string()),
+                Vec::new(),
+                mcp_shell(missing_mcp_state, mcp_endpoint, None),
+            ));
+        }
+        if config.credential.is_empty() {
+            return Ok(probe_shell(
+                "unconfigured",
+                config.kind,
+                host,
+                base_url,
+                Some("请填写访问凭据后再测试连接".to_string()),
+                Vec::new(),
+                mcp_shell(missing_mcp_state, mcp_endpoint, None),
+            ));
+        }
+    }
+
+    if config.kind != RemoteKind::Server {
+        let kind = config.kind;
+        let start = std::time::Instant::now();
+        let probe_res = tauri::async_runtime::spawn_blocking(move || {
+            crate::vault_remote::open(&config)?.probe()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let latency_ms = start.elapsed().as_millis() as u64;
+        return match probe_res {
+            Ok(msg) => {
+                let mut steps = vec![
+                    probe_step("connectivity", CloudProbeStepStatus::Ok, Some(msg)),
+                    probe_step("auth", CloudProbeStepStatus::Ok, None),
+                ];
+                let mut mcp_out = mcp_shell("unsupported", None, None);
+                let mut cloud_mcp_enabled = None;
+                let mut cloud_mcp_decrypt_ok = None;
+
+                if !ext_mcp_url_raw.is_empty() {
+                    match normalize_server_url(&ext_mcp_url_raw) {
+                        Err(err_msg) => {
+                            steps.push(probe_step("mcp", CloudProbeStepStatus::Error, Some(err_msg.clone())));
+                            mcp_out = mcp_shell("offline", None, Some(err_msg));
+                        }
+                        Ok((_, ext_base)) => {
+                            let ext_endpoint = Some(format!("{ext_base}/mcp"));
+                            if ext_mcp_pat.is_empty() {
+                                let warn_msg = "请填写外部云端 MCP 访问令牌（PAT）".to_string();
+                                steps.push(probe_step("mcp", CloudProbeStepStatus::Warn, Some(warn_msg.clone())));
+                                mcp_out = mcp_shell("unconfigured", ext_endpoint, Some(warn_msg));
+                            } else {
+                                let client = crate::network_proxy::builder()
+                                    .timeout(std::time::Duration::from_secs(8))
+                                    .build()
+                                    .map_err(|e| e.to_string())?;
+                                match probe_vault_server_health(&client, &ext_base).await {
+                                    Err(err_msg) => {
+                                        steps.push(probe_step("mcp", CloudProbeStepStatus::Error, Some(err_msg.clone())));
+                                        mcp_out = mcp_shell("offline", ext_endpoint, Some(err_msg));
+                                    }
+                                    Ok((health_body, _)) => {
+                                        let h_mcp = health_body.get("cloud_mcp_enabled").and_then(|v| v.as_bool());
+                                        let h_sem = health_body.get("semantic_search_enabled").and_then(|v| v.as_bool());
+                                        let h_oauth = health_body.get("oauth_enabled").and_then(|v| v.as_bool());
+                                        let (mut mp, mp_en, mp_dec, mp_step) = probe_mcp_endpoint(
+                                            &client,
+                                            &ext_base,
+                                            &ext_mcp_pat,
+                                            ext_endpoint,
+                                            overrides.lightweight,
+                                        )
+                                        .await;
+                                        mp.semantic_search_enabled = h_sem;
+                                        mp.oauth_enabled = h_oauth;
+                                        cloud_mcp_enabled = mp_en.or(h_mcp);
+                                        cloud_mcp_decrypt_ok = mp_dec;
+                                        steps.push(mp_step);
+                                        mcp_out = mp;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let mut result = probe_shell(
+                    "online",
+                    kind,
+                    host,
+                    base_url,
+                    None,
+                    steps,
+                    mcp_out,
+                );
+                result.latency_ms = Some(latency_ms);
+                result.cloud_mcp_enabled = cloud_mcp_enabled;
+                result.cloud_mcp_decrypt_ok = cloud_mcp_decrypt_ok;
+                Ok(result)
+            }
+            Err(err) => {
+                let (state, steps) = if is_remote_auth_error(&err) {
+                    (
+                        "auth_error",
+                        vec![
+                            probe_step("connectivity", CloudProbeStepStatus::Ok, None),
+                            probe_step("auth", CloudProbeStepStatus::Error, Some(err.clone())),
+                        ],
+                    )
+                } else {
+                    (
+                        "offline",
+                        vec![
+                            probe_step(
+                                "connectivity",
+                                CloudProbeStepStatus::Error,
+                                Some(err.clone()),
+                            ),
+                            probe_step("auth", CloudProbeStepStatus::Skipped, None),
+                        ],
+                    )
+                };
+                let mut result = probe_shell(
+                    state,
+                    kind,
+                    host,
+                    base_url,
+                    Some(err),
+                    steps,
+                    mcp_shell("unsupported", None, None),
+                );
+                result.latency_ms = Some(latency_ms);
+                Ok(result)
+            }
+        };
+    }
+
+    let (host, url) = match normalize_server_url(&config.url) {
+        Ok((h, base)) => (Some(h), base),
+        Err(err_msg) => {
+            return Ok(probe_shell(
+                "offline",
+                RemoteKind::Server,
+                None,
+                None,
+                Some(err_msg.clone()),
+                vec![
+                    probe_step("connectivity", CloudProbeStepStatus::Error, Some(err_msg.clone())),
+                    probe_step("auth", CloudProbeStepStatus::Skipped, None),
+                    probe_step("mcp", CloudProbeStepStatus::Skipped, None),
+                ],
+                mcp_shell("offline", None, Some(err_msg)),
+            ));
+        }
+    };
+    let base_url = Some(url.clone());
+    let mcp_endpoint = Some(format!("{url}/mcp"));
+    let pat = config.credential;
+    let client = crate::network_proxy::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    // Step 1: GET /vault/health (with /health fallback)
+    let (body, latency_ms) = match probe_vault_server_health(&client, &url).await {
+        Ok(ok) => ok,
+        Err(err_msg) => {
+            return Ok(probe_shell(
+                "offline",
+                RemoteKind::Server,
+                host,
+                base_url,
+                Some(err_msg.clone()),
+                vec![
+                    probe_step("connectivity", CloudProbeStepStatus::Error, Some(err_msg.clone())),
+                    probe_step("auth", CloudProbeStepStatus::Skipped, None),
+                    probe_step("mcp", CloudProbeStepStatus::Skipped, None),
+                ],
+                mcp_shell("offline", mcp_endpoint, Some(err_msg)),
+            ));
+        }
+    };
+    let server_version = body["version"].as_str().map(str::to_string);
+    let health_mcp_enabled = body.get("cloud_mcp_enabled").and_then(|v| v.as_bool());
+    let health_semantic_enabled = body
+        .get("semantic_search_enabled")
+        .and_then(|v| v.as_bool());
+    let health_oauth_enabled = body.get("oauth_enabled").and_then(|v| v.as_bool());
+    let conn_detail = Some(match server_version.as_deref() {
+        Some(v) => format!("v{v} · {latency_ms} ms"),
+        None => format!("{latency_ms} ms"),
+    });
+
+    // Step 2: GET /objects?since_rev=MAX (PAT check without downloading payloads)
+    let auth_resp = match client
+        .get(format!("{url}/objects"))
+        .query(&[("since_rev", i64::MAX.to_string())])
+        .bearer_auth(&pat)
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            let err_msg = format!("PAT 验证失败: {}", e.without_url());
+            let mut result = probe_shell(
+                "offline",
+                RemoteKind::Server,
+                host,
+                base_url,
+                Some(err_msg.clone()),
+                vec![
+                    probe_step("connectivity", CloudProbeStepStatus::Ok, conn_detail),
+                    probe_step("auth", CloudProbeStepStatus::Error, Some(err_msg.clone())),
+                    probe_step("mcp", CloudProbeStepStatus::Skipped, None),
+                ],
+                mcp_shell("offline", mcp_endpoint, Some(err_msg)),
+            );
+            result.latency_ms = Some(latency_ms);
+            result.server_version = server_version;
+            result.cloud_mcp_enabled = health_mcp_enabled;
+            return Ok(result);
+        }
+    };
+    let auth_code = auth_resp.status().as_u16();
+    if !auth_resp.status().is_success() {
+        let is_auth = matches!(auth_code, 401 | 403);
+        let state = if is_auth { "auth_error" } else { "offline" };
+        let err_msg = format!("HTTP {auth_code}");
+        let mut result = probe_shell(
+            state,
+            RemoteKind::Server,
+            host,
+            base_url,
+            Some(err_msg.clone()),
+            vec![
+                probe_step("connectivity", CloudProbeStepStatus::Ok, conn_detail),
+                probe_step("auth", CloudProbeStepStatus::Error, Some(err_msg.clone())),
+                probe_step("mcp", CloudProbeStepStatus::Skipped, None),
+            ],
+            mcp_shell(state, mcp_endpoint, Some(err_msg)),
+        );
+        result.latency_ms = Some(latency_ms);
+        result.server_version = server_version;
+        result.cloud_mcp_enabled = health_mcp_enabled;
+        return Ok(result);
+    }
+
+    let obj_body: serde_json::Value = match auth_resp.json().await {
+        Ok(v) => v,
+        Err(_) => {
+            let err_msg = "同步接口响应格式异常（可能被反向代理或认证页拦截）".to_string();
+            let mut result = probe_shell(
+                "offline",
+                RemoteKind::Server,
+                host,
+                base_url,
+                Some(err_msg.clone()),
+                vec![
+                    probe_step("connectivity", CloudProbeStepStatus::Ok, conn_detail),
+                    probe_step("auth", CloudProbeStepStatus::Error, Some(err_msg.clone())),
+                    probe_step("mcp", CloudProbeStepStatus::Skipped, None),
+                ],
+                mcp_shell("offline", mcp_endpoint, Some(err_msg)),
+            );
+            result.latency_ms = Some(latency_ms);
+            result.server_version = server_version;
+            result.cloud_mcp_enabled = health_mcp_enabled;
+            return Ok(result);
+        }
+    };
+    let valid_objects = obj_body.get("objects").is_some_and(serde_json::Value::is_array)
+        && obj_body.get("revision").and_then(serde_json::Value::as_i64).is_some();
+    if !valid_objects {
+        let err_msg = "同步接口响应格式异常（可能被反向代理或认证页拦截）".to_string();
+        let mut result = probe_shell(
+            "offline",
+            RemoteKind::Server,
+            host,
+            base_url,
+            Some(err_msg.clone()),
+            vec![
+                probe_step("connectivity", CloudProbeStepStatus::Ok, conn_detail),
+                probe_step("auth", CloudProbeStepStatus::Error, Some(err_msg.clone())),
+                probe_step("mcp", CloudProbeStepStatus::Skipped, None),
+            ],
+            mcp_shell("offline", mcp_endpoint, Some(err_msg)),
+        );
+        result.latency_ms = Some(latency_ms);
+        result.server_version = server_version;
+        result.cloud_mcp_enabled = health_mcp_enabled;
+        return Ok(result);
+    }
+
+    // Step 3: Real Streamable HTTP JSON-RPC 2.0 handshake against POST /mcp
+    // (Vault sync itself is already confirmed online after Steps 1 & 2.)
+    let (mut mcp_probe, mcp_enabled, cloud_mcp_decrypt_ok, mcp_step) =
+        probe_mcp_endpoint(&client, &url, &pat, mcp_endpoint, overrides.lightweight).await;
+    mcp_probe.semantic_search_enabled = health_semantic_enabled;
+    mcp_probe.oauth_enabled = health_oauth_enabled;
+
+    let mut result = probe_shell(
+        "online",
+        RemoteKind::Server,
+        host,
+        base_url,
+        None,
+        vec![
+            probe_step("connectivity", CloudProbeStepStatus::Ok, conn_detail),
+            probe_step("auth", CloudProbeStepStatus::Ok, None),
+            mcp_step,
+        ],
+        mcp_probe,
+    );
+    result.latency_ms = Some(latency_ms);
+    result.server_version = server_version;
+    result.cloud_mcp_enabled = mcp_enabled.or(health_mcp_enabled);
+    result.cloud_mcp_decrypt_ok = cloud_mcp_decrypt_ok;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn cloud_vault_probe(
+    telemetry: State<'_, TelemetryStore>,
+    kind: Option<String>,
+    url: Option<String>,
+    user: Option<String>,
+    pat: Option<String>,
+    endpoint: Option<String>,
+    region: Option<String>,
+    path_style: Option<bool>,
+    mcp_url: Option<String>,
+    mcp_pat: Option<String>,
+    include_disabled: Option<bool>,
+    lightweight: Option<bool>,
+) -> Result<CloudVaultProbeResult, String> {
+    let store = telemetry.inner().clone();
+    probe_cloud_vault(
+        store,
+        CloudProbeOverrides {
+            kind,
+            url,
+            user,
+            pat,
+            endpoint,
+            region,
+            path_style,
+            mcp_url,
+            mcp_pat,
+            include_disabled: include_disabled.unwrap_or(false),
+            lightweight: lightweight.unwrap_or(false),
+        },
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn cloud_vault_test_connection(
     telemetry: State<'_, TelemetryStore>,
@@ -498,79 +1835,77 @@ pub async fn cloud_vault_test_connection(
     region: Option<String>,
     path_style: Option<bool>,
 ) -> Result<String, String> {
-    let stored = vault_config(&telemetry)?.remote;
-    let kind = resolve_kind(kind, &url, stored.kind);
-    if kind == RemoteKind::Baidu {
-        return tauri::async_runtime::spawn_blocking(move || {
-            crate::vault_remote::open(&RemoteConfig { kind, ..Default::default() })?.probe()
-        }).await.map_err(|e| e.to_string())?;
-    }
-    let url = if url.trim().is_empty() && stored.kind == kind { stored.url.clone() } else { url };
-    let stored = if same_destination(&stored, kind, &url, user.as_deref(), endpoint.as_deref()) {
-        stored
+    let store = telemetry.inner().clone();
+    let res = probe_cloud_vault(
+        store,
+        CloudProbeOverrides {
+            kind,
+            url: Some(url),
+            user,
+            pat,
+            endpoint,
+            region,
+            path_style,
+            mcp_url: None,
+            mcp_pat: None,
+            include_disabled: true,
+            lightweight: false,
+        },
+    )
+    .await?;
+    if res.state == "online" {
+        if res.kind == "server" {
+            Ok(res.server_version.unwrap_or_else(|| "unknown".to_string()))
+        } else {
+            Ok(res
+                .steps
+                .into_iter()
+                .find(|s| s.id == "connectivity")
+                .and_then(|s| s.detail)
+                .unwrap_or_default())
+        }
     } else {
-        RemoteConfig::default()
+        Err(res.error.unwrap_or(res.state))
+    }
+}
+
+async fn nudge_external_mcp_upstream_sync(store: &TelemetryStore) {
+    let cfg = match vault_config(store) {
+        Ok(c) => c,
+        Err(_) => return,
     };
-    let config = RemoteConfig {
-        kind,
-        url,
-        user: merge_field(user, stored.user.clone()),
-        credential: merge_field(pat, stored.credential.clone()),
-        endpoint: merge_field(endpoint, stored.endpoint.clone()),
-        region: merge_field(region, stored.region.clone()),
-        path_style: path_style.unwrap_or(stored.path_style),
+    if cfg.remote.kind == RemoteKind::Server {
+        return;
+    }
+    let Some(base_url) = normalized_mcp_base(&cfg.mcp_url) else {
+        return;
     };
-    let url = config.url.trim().trim_end_matches('/').to_string();
-    if url.is_empty() {
-        return Err("请先填写服务端地址".into());
+    if cfg.mcp_pat.trim().is_empty() {
+        return;
     }
-    if config.credential.is_empty() {
-        return Err("请填写访问凭据后再测试连接".into());
-    }
-    if config.kind != RemoteKind::Server {
-        // 阻塞式 HTTP：挪出 async 运行时，避免卡住 UI 线程调度。
-        return tauri::async_runtime::spawn_blocking(move || {
-            crate::vault_remote::open(&config)?.probe()
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-    let pat = config.credential.clone();
-    let client = crate::network_proxy::builder()
-        .timeout(std::time::Duration::from_secs(10))
+    let Ok(client) = crate::network_proxy::builder()
+        .timeout(std::time::Duration::from_secs(5))
         .build()
-        .map_err(|e| e.to_string())?;
-    let health = client
-        .get(format!("{url}/health"))
+    else {
+        return;
+    };
+    let _ = client
+        .post(format!("{base_url}/vault/upstream/sync"))
+        .bearer_auth(cfg.mcp_pat.trim())
         .send()
-        .await
-        .map_err(|e| format!("连接失败: {e}"))?;
-    if !health.status().is_success() {
-        return Err(format!("服务端健康检查返回 HTTP {}", health.status()));
-    }
-    let body: serde_json::Value = health.json().await.map_err(|e| e.to_string())?;
-    // /health is public and therefore cannot prove that synchronization is
-    // authorized.  Query above any realistic revision to validate the PAT
-    // without downloading the encrypted vault payloads.
-    let auth = client
-        .get(format!("{url}/objects"))
-        .query(&[("since_rev", i64::MAX.to_string())])
-        .bearer_auth(&pat)
-        .send()
-        .await
-        .map_err(|e| format!("PAT 验证失败: {e}"))?;
-    if !auth.status().is_success() {
-        return Err(format!("PAT 验证返回 HTTP {}", auth.status()));
-    }
-    Ok(body["version"].as_str().unwrap_or("unknown").to_string())
+        .await;
 }
 
 #[tauri::command]
 pub async fn cloud_vault_sync(app: tauri::AppHandle) -> Result<CloudSyncReport, String> {
     let store = crate::telemetry_store::shared_store().ok_or("telemetry store 未初始化")?;
+    let nudge_store = store.clone();
     let result = tauri::async_runtime::spawn_blocking(move || run_sync(&store))
         .await
         .map_err(|e| e.to_string())?;
+    if matches!(&result, Ok(report) if report.pushed > 0) {
+        nudge_external_mcp_upstream_sync(&nudge_store).await;
+    }
     // A later push may fail after usage was imported; invalidate either way.
     let _ = app.emit("telemetry-updated", ());
     result
@@ -667,6 +2002,8 @@ pub fn cloud_vault_resolve_conflict(
                         domains: local.domains,
                         event_time: local.event_time,
                         created_at: local.created_at,
+                        pinned: local.pinned,
+                        source: local.source,
                     })
                     .map_err(|error| error.to_string())?,
                 )
@@ -751,9 +2088,23 @@ pub async fn cloud_vault_status(
             .filter(|(_, _, _, state, _)| state == "dirty")
             .count() as u32;
         let conflicts = store.cloud_sync_conflicts()?.len() as u32;
+        let (host, base_url) = sanitize_url_host(
+            config.remote.kind,
+            &config.remote.url,
+            &config.remote.endpoint,
+        );
+        let mcp_base_url = if config.remote.kind == RemoteKind::Server {
+            base_url.clone()
+        } else {
+            normalized_mcp_base(&config.mcp_url)
+        };
         Ok(CloudVaultStatus {
             configured,
             enabled,
+            kind: config.remote.kind.as_str().to_string(),
+            host,
+            base_url,
+            mcp_base_url,
             dirty,
             conflicts,
             last_sync_at: store.app_setting_get_readonly(SETTING_LAST_SYNC),
@@ -817,11 +2168,12 @@ pub fn run_vault_export(output_path: &str) -> Result<String, String> {
     if config.remote.kind != RemoteKind::Server {
         return Err("当前同步目标不是自建服务端（Railway）。请先切回 server 模式再导出".into());
     }
-    let url = config.remote.url.trim().trim_end_matches('/').to_string();
+    let raw_url = config.remote.url.trim();
     let pat = config.remote.credential.clone();
-    if url.is_empty() || pat.is_empty() {
+    if raw_url.is_empty() || pat.is_empty() {
         return Err("Railway 服务端地址或 PAT 未配置".into());
     }
+    let url = normalize_server_url(raw_url)?.1;
 
     // 全量拉取远端对象（since_rev=0），不做本地落地，只收集 RemoteObject。
     // 导出工具没有共享存储，从本地数据库读取应用的网络代理设置。

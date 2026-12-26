@@ -64,7 +64,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 - **🧬 Shared Memory (L0 → L3), Dreaming & Live Hive Topology**: capture conversations across 11+ agents, distill retrievable facts, working memory, and a human-gated long-term Profile, consolidate memories in the background with opt-in **Memory Dreaming** (per-day budgets, retry backoff, and full-automatic or review modes), visualize live capture & injection events with an event-driven bee hive topology and Memory Hive graph, and inject context back into every connected client via hooks and the built-in `hivedock-memory` MCP server.
 - **📚 Shared Skill Library & Hive Plaza**: scan, diff, publish, and equip `SKILL.md` skills across agents with content-hash drift detection, one-click rollback, a curated marketplace, and **Hive Plaza** for discovering, acquiring, and publishing community & official Skill cards with topic-based installation and client-scoped sync.
 - **🔌 Unified MCP Center**: define MCP servers once, fan out native configs to 10+ clients, discover tools, and observe calls and errors locally without prompts ever leaving your machine.
-- **🧰 Developer Utilities**: real token usage analytics, port killer, live network & proxy speed tester, visual Windows environment variable editor, backups, and AES-256-GCM encrypted cloud memory sync. Chinese/English with HiveDock (`hive-light` / `hive-dark`) and Fluent (`light` / `dark`) themes.
+- **🧰 Developer Utilities**: real token usage analytics, port killer, live network & proxy speed tester, visual Windows environment variable editor, backups, and AES-256-GCM encrypted cloud memory sync with self-hostable **Cloud Remote MCP** ([Deploy Guide](./vault/DEPLOY_GUIDE.md)). Chinese/English with HiveDock (`hive-light` / `hive-dark`) and Fluent (`light` / `dark`) themes.
 - **📖 Standalone Website & Help Docs**: interactive architecture demos and all 15 bilingual Memory & MCP help guides live at **[easysi.si](https://easysi.si)** ([/docs](https://easysi.si/docs)).
 
 ---
@@ -100,6 +100,7 @@ Thanks to **[88API](https://88api.net/sign-up?aff=VNNV)** for sponsoring this pr
 - [Memory Center](#memory)
   - [Live Client Capture & Distribution Topology](#hive-topology)
   - [Memory deep dive: L0–L3](#memory-deep-dive)
+  - [Cloud Memory Vault & Remote MCP](#cloud-mcp) ([Deploy Guide](./vault/DEPLOY_GUIDE.md))
 - [Skill Management](#skills)
   - [Skill deep dive: scan → publish → equip](#skill-deep-dive)
 - [MCP Server Center](#mcp)
@@ -224,14 +225,21 @@ The published L2 working memory and L3 Profile no longer depend on clicking butt
 
 Hand-written entries under the working-memory or long-term cards — only you can edit or delete them, automatic cleaning never touches them, and they are always injected.
 
-### ☁️ Cloud Memory Vault (optional)
+<a id="cloud-mcp"></a>
 
-Sync published L2/L3 documents (with their source provenance), custom memories, and usage stats across machines — one brain everywhere. On WebDAV, S3 and Baidu Netdisk targets, **all extracted L1 memories — including session-scoped ones — sync as per-device read-only mirrors**: each machine writes only its own aggregate, deletions and re-organization propagate along, receiver-side retagging and pin/recall decisions merge back across devices, and the original scope labels are preserved.
+### ☁️ Cloud Memory Vault & Remote MCP (optional)
 
-- **AES-256-GCM end-to-end encryption**: keys derived from your sync password, never stored; the server only ever sees ciphertext
-- CAS conflict detection, incremental pulls, tombstone deletions; local SQLite stays authoritative, offline sync failures never block injection
-- **Baidu Netdisk** is available alongside the self-hosted, WebDAV and S3 targets. In Settings → Cloud Memory Vault, select Baidu Netdisk, authorize it, paste the refresh token and choose **Deploy in one click**. Select a private tools folder for OpenList, then save settings. Authorize the same account on each device and sync them in turn using the same sync password. Existing deployments keep `/VibeAssistant/agent-manager/vault.amv`. Unpaired devices also recognize an existing `/HiveDock/vault.amv` if it is the only vault found; when both files are present, sync stops instead of picking one. Creating new vaults at the HiveDock path and moving existing ones are not enabled until the live gateway cutover is verified.
-- Single-file self-hostable server, open source in [`vault/`](vault/README.md) — Docker / Railway / Orange Pi + Tailscale
+Sync published L2/L3 documents (with their source provenance), custom memories, and usage stats across machines — and connect mobile or remote AI clients (Google Gemini, Cherry Studio, RikkaHub, OpenWebUI, iOS Shortcuts) even when your desktop is powered off. On WebDAV, S3 and Baidu Netdisk targets, **all extracted L1 memories — including session-scoped ones — sync as per-device read-only mirrors**: each machine writes only its own aggregate, deletions and re-organization propagate along, receiver-side retagging and pin/recall decisions merge back across devices, and the original scope labels are preserved.
+
+- **Remote Streamable HTTP MCP (`/mcp`) & REST endpoints**: exposes `get_session_context`, `get_user_profile`, `list_memory_domains`, `recall_memory`, `save_memory`, and `forget_memory`, plus `/memory/context`, `/memory/profile`, `/memory/domains`, `/memory/recall`, `/memory/save`, and `/memory/forget`. Supports single-user **OAuth 2.1** (RFC 9728 / RFC 8414 / DCR / PKCE `S256` and static confidential client ID/secret) as well as **Bearer PAT** auth (OAuth tokens are scoped strictly away from `/objects*`, `/tombstones`, and `/vault/upstream/sync`).
+- **Dual-mode compatibility**: choose **Mode 1 (`server`)** for direct per-object CAS sync to `agent-manager-vault`, or **Mode 2 (`baidu` / `webdav` / `s3` + upstream envelope bridge)** to keep syncing the encrypted `vault.amv` (`AMVAULT1`) envelope while a cloud/edge vault bidsirectionally bridges it (`VAULT_UPSTREAM_KIND=webdav|file`, ETag skip, `If-Match` conditional writes, 1s debounced push-back, optional desktop external Cloud MCP linking & post-push sync nudge).
+- **Hybrid semantic search, orthogonal filtering & priority tiering**: optional OpenAI-compatible embedding with **SQLite-persisted vector cache**, cooperative background pre-warming, and bounded per-query budget (`VAULT_EMBEDDING_QUERY_BUDGET`); `recall_memory` supports orthogonal `domains` × `memory_types`, inclusive `date_from`/`date_to` filtering, and empty-query chronological browsing (`recent_browse` / `date_only_browse`). User-written and pinned memories always rank above auto-extracted summaries (`constraint`/`preference` default to `l3` + `pinned=true` on `save_memory`).
+- **Live desktop status & diagnostics**: top contextbar Cloud Vault & Cloud MCP status pill with 3-step connectivity / auth / MCP handshake diagnostics and one-click endpoint copy boxes (lightweight 60s visible-tab polling in `server` mode; on-demand probes in bridge mode to avoid drive rate limits).
+- **AES-256-GCM end-to-end encryption**: keys derived from your sync password, never stored; blind ciphertext storage by default, optional server-side `VAULT_SYNC_PASSWORD` for keyless mobile access.
+- **Baidu Netdisk** is available alongside the self-hosted, WebDAV and S3 targets. In Settings → Cloud Memory Vault, select Baidu Netdisk, authorize it, paste the refresh token and choose **Deploy in one click**. Select a private tools folder for OpenList, then save settings. Authorize the same account on each device (use a separate refresh token per device since OpenList rotates tokens on renewal) and sync them in turn using the same sync password. Existing deployments keep `/VibeAssistant/agent-manager/vault.amv`. Unpaired devices also recognize an existing `/HiveDock/vault.amv` if it is the only vault found; when both files are present, sync stops instead of picking one.
+- **Documentation & deployment**:
+  - **[📖 Cloud MCP Deployment Guide (`vault/DEPLOY_GUIDE.md`)](./vault/DEPLOY_GUIDE.md)** — step-by-step setup for Linux VPS (Docker + Caddy / Nginx / `systemd`), Railway, Render, Fly.io, Google Cloud Run, Orange Pi / Raspberry Pi (shared Caddy, single-NPU vector tuning, persistent logs outside `tmpfs` `/var/log`), Tailscale / Cloudflare Tunnel, dual-mode switching, and troubleshooting.
+  - **[Server API & Architecture (`vault/README.md`)](./vault/README.md)** — endpoint contract, environment variables, and tests.
 
 ---
 

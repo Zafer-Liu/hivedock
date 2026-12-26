@@ -1,8 +1,10 @@
 import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Activity, Loader2, RefreshCw, Terminal } from 'lucide-react'
+import { Activity, Check, Cloud, Copy, Loader2, RefreshCw, Settings2, Terminal } from 'lucide-react'
 import { TARGETS } from '../targets'
 import { useMcpFields } from '../../../store/mcpStore'
+import { deriveCloudMcpState, useCloudVaultFields } from '../../../store/cloudVaultStore'
+import { cloudKindLabelKey, cloudMcpStateStyle, copyText } from '../../../lib/cloudVaultUi'
 import type { ConfirmOptions } from '../../../components/ConfirmDialog'
 import type { MemoryMcpTarget } from '../../../types/mcp'
 
@@ -14,6 +16,7 @@ export const MemoryMcpBridgeCards = memo(function MemoryMcpBridgeCards({
   onObservationNotice,
   onNotice,
   confirm,
+  onOpenCloudSettings,
 }: {
   loading: boolean
   configBusy: boolean
@@ -22,8 +25,15 @@ export const MemoryMcpBridgeCards = memo(function MemoryMcpBridgeCards({
   onObservationNotice: (notice: { message: string; tone: 'success' | 'warning' | 'error' } | null) => void
   onNotice: (message: string) => void
   confirm: (options: ConfirmOptions) => Promise<boolean>
+  onOpenCloudSettings?: () => void
 }) {
   const { t } = useTranslation()
+  const {
+    status: cloudStatus,
+    probe: cloudProbe,
+    probing: cloudProbing,
+    runProbe: runCloudProbe,
+  } = useCloudVaultFields('status', 'probe', 'probing', 'runProbe')
   const {
     memoryMcp,
     memoryMcpRuntime,
@@ -55,7 +65,22 @@ export const MemoryMcpBridgeCards = memo(function MemoryMcpBridgeCards({
   const [expanded, setExpanded] = useState(false)
   const [memoryMcpAction, setMemoryMcpAction] = useState<MemoryMcpTarget | null>(null)
   const [memoryMcpActionError, setMemoryMcpActionError] = useState('')
+  const [copiedCloudKey, setCopiedCloudKey] = useState<string | null>(null)
   const [now] = useState(() => Date.now())
+
+  const cloudMcpState = deriveCloudMcpState(cloudStatus, cloudProbe, cloudProbing)
+  const cloudMcpStyle = cloudMcpStateStyle(cloudMcpState)
+  const cloudKind = cloudStatus?.kind ?? cloudProbe?.kind ?? 'server'
+  const cloudEndpoint = cloudProbe?.mcp?.endpoint ?? (cloudKind === 'server' && cloudStatus?.base_url ? `${cloudStatus.base_url}/mcp` : null)
+  const cloudMcp = cloudProbe?.mcp
+  const cloudPrompt = t('memory.injection.cloudMcp.systemPromptText')
+
+  async function handleCloudCopy(key: string, value: string) {
+    const ok = await copyText(value)
+    if (!ok) return
+    setCopiedCloudKey(key)
+    window.setTimeout(() => setCopiedCloudKey((curr) => (curr === key ? null : curr)), 2000)
+  }
 
   const dshBridgeInstalled = dshBridge?.installed ?? false
 
@@ -237,6 +262,129 @@ export const MemoryMcpBridgeCards = memo(function MemoryMcpBridgeCards({
           {memoryMcpActionError && <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">{t('mcpLibrary.memoryMcpActionFailed', { error: memoryMcpActionError })}</p>}
           {memoryMcpRuntimeError && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{t('mcpLibrary.memoryMcpRuntimeError', { error: memoryMcpRuntimeError })}</p>}
         </div>}
+      </article>
+
+      {/* 内置云端共享记忆 MCP 服务器（hivedock-memory-cloud） */}
+      <article className="mb-3 rounded-xl border border-[var(--app-stroke)] bg-[var(--app-surface)] p-4 transition hover:border-[var(--app-control-bottom)]">
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="rounded-lg bg-[var(--app-accent-soft)] p-2 text-[var(--app-accent)]">
+            <Cloud size={16} aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="min-w-0 truncate font-mono text-sm font-semibold text-[var(--app-text)]">hivedock-memory-cloud</h3>
+              <span className="shrink-0 rounded-lg bg-[var(--app-accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--app-accent)]">{t('mcpLibrary.cloudBadge')}</span>
+              <span className="shrink-0 rounded-lg border border-[var(--app-stroke)] bg-[var(--app-layer)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--app-secondary)]">Streamable HTTP</span>
+              <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] font-medium ${cloudMcpStyle.pill}`}>
+                <span className={`h-1.5 w-1.5 rounded-full ${cloudMcpStyle.dot}`} aria-hidden="true" />
+                {t(`cloudVaultStatus.mcpShort.${cloudMcpState}`)}
+              </span>
+              {cloudMcp?.protocol_version && (
+                <span className="rounded bg-[var(--app-layer)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--app-secondary)]">
+                  MCP {cloudMcp.protocol_version}
+                </span>
+              )}
+              {cloudMcp?.latency_ms !== null && cloudMcp?.latency_ms !== undefined && (
+                <span className="rounded bg-[var(--app-layer)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--app-secondary)]">
+                  {t('memory.cloudCard.latencyMs', { ms: cloudMcp.latency_ms })}
+                </span>
+              )}
+              {cloudMcp?.semantic_search_enabled === true && (
+                <span className="rounded-lg border border-[var(--app-stroke)] bg-[var(--app-accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--app-accent)]">
+                  {t('cloudVaultStatus.capSemantic')}
+                </span>
+              )}
+              {cloudMcp?.oauth_enabled === true && (
+                <span className="rounded-lg border border-[var(--app-stroke)] bg-[var(--app-accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--app-accent)]">
+                  {t('cloudVaultStatus.capOAuth')}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs leading-5 text-[var(--app-secondary)]">{t('mcpLibrary.cloudMemoryMcpDesc')}</p>
+          </div>
+        </div>
+
+        <div className="mt-3 space-y-2 text-xs">
+          {!cloudStatus?.configured ? (
+            <p className="text-[var(--app-secondary)]">{t('mcpLibrary.cloudMemoryMcpNotConfigured')}</p>
+          ) : !cloudStatus.enabled ? (
+            <p className="text-[var(--app-secondary)]">{t('memory.injection.cloudMcp.disabled')}</p>
+          ) : cloudKind !== 'server' ? (
+            <p className="text-[var(--app-secondary)]">{t('mcpLibrary.cloudMemoryMcpUnsupported', { target: t(cloudKindLabelKey(cloudKind)) })}</p>
+          ) : (
+            <>
+              {cloudEndpoint && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded border border-[var(--app-stroke)] bg-[var(--app-layer)] px-2 py-1 text-[11px] text-[var(--app-text)]" title={cloudEndpoint}>
+                    {cloudEndpoint}
+                  </code>
+                </div>
+              )}
+              {cloudMcp && cloudMcp.tools.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-[var(--app-secondary)]">
+                    {t('mcpLibrary.cloudMemoryMcpTools', { count: cloudMcp.tools.length })}
+                  </span>
+                  {cloudMcp.tools.map((tool) => (
+                    <code key={tool} className="rounded border border-[var(--app-stroke)] bg-[var(--app-layer)] px-1.5 py-0.5 text-[11px] text-[var(--app-text)]">
+                      {tool}
+                    </code>
+                  ))}
+                </div>
+              )}
+              {(cloudMcpState === 'zero_knowledge' || cloudMcpState === 'unsupported' || cloudMcpState === 'auth_error' || cloudMcpState === 'offline') && (
+                <p role={cloudMcpState === 'auth_error' || cloudMcpState === 'offline' ? 'alert' : 'status'} className={`text-[11px] ${cloudMcpStyle.text}`}>
+                  {t(`cloudVaultStatus.mcpLabel.${cloudMcpState}`)}
+                  {cloudMcp?.error ? ` · ${cloudMcp.error}` : ''}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {cloudStatus?.configured && cloudStatus.enabled && cloudKind === 'server' && (
+            <button
+              type="button"
+              disabled={cloudProbing}
+              onClick={() => { void runCloudProbe({ force: true }) }}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2 py-1 text-[11px] font-medium text-[var(--app-text)] transition hover:bg-[var(--app-hover)] disabled:opacity-50"
+            >
+              {cloudProbing ? <Loader2 size={11} className="animate-spin motion-reduce:animate-none" /> : <RefreshCw size={11} />}
+              {t('mcpLibrary.cloudMemoryMcpCheck')}
+            </button>
+          )}
+          {cloudEndpoint && (
+            <>
+              <button
+                type="button"
+                onClick={() => { void handleCloudCopy('endpoint', cloudEndpoint) }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2 py-1 text-[11px] font-medium text-[var(--app-text)] transition hover:bg-[var(--app-hover)]"
+              >
+                {copiedCloudKey === 'endpoint' ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                {copiedCloudKey === 'endpoint' ? t('common.copied') : t('mcpLibrary.cloudMemoryMcpCopyEndpoint')}
+              </button>
+              <button
+                type="button"
+                onClick={() => { void handleCloudCopy('prompt', cloudPrompt) }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-surface)] px-2 py-1 text-[11px] font-medium text-[var(--app-text)] transition hover:bg-[var(--app-hover)]"
+              >
+                {copiedCloudKey === 'prompt' ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
+                {copiedCloudKey === 'prompt' ? t('common.copied') : t('mcpLibrary.cloudMemoryMcpCopyPrompt')}
+              </button>
+            </>
+          )}
+          {onOpenCloudSettings && (
+            <button
+              type="button"
+              onClick={onOpenCloudSettings}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-control-stroke)] bg-[var(--app-layer)] px-2 py-1 text-[11px] font-medium text-[var(--app-secondary)] transition hover:bg-[var(--app-hover)] hover:text-[var(--app-text)]"
+            >
+              <Settings2 size={11} />
+              {t('mcpLibrary.cloudMemoryMcpOpenSettings')}
+            </button>
+          )}
+        </div>
       </article>
     </>
   )

@@ -67,7 +67,9 @@ pub(crate) fn prepare(
 
 pub(crate) fn search(
     store: &TelemetryStore, value: Value, path: &Path, query: &str, limit: u32,
-    domains: Option<&[String]>, budget: &RecallBudget,
+    domains: Option<&[String]>, date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+    memory_types: Option<&[String]>, soft_user_domain_bypass: bool,
+    budget: &RecallBudget,
 ) -> Result<crate::memory_backend::SemanticRecall, String> {
-    search_interactive_at(store, value, query, limit, domains, budget, Some(path))
+    search_interactive_at(store, value, query, limit, domains, date_range, memory_types, soft_user_domain_bypass, budget, Some(path))
 }

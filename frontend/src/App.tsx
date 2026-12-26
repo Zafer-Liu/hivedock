@@ -17,6 +17,7 @@ import { UpdateChecker } from './components/UpdateChecker'
 import { Onboarding, needsOnboarding } from './components/Onboarding'
 import { ThemeSwitcher } from './components/ThemeSwitcher'
 import { NavigationSearch, type NavigationDestination } from './components/NavigationSearch'
+import { CloudVaultStatusPill } from './components/CloudVaultStatusPill'
 import { usePageMotion } from './hooks/usePageMotion'
 import { setLanguage } from './i18n'
 import { useResizable } from './hooks/useResizable'
@@ -200,6 +201,7 @@ export default function App() {
   const openSettingsLlm = useCallback(() => setPage('settings-llm'), [])
   const openSettingsMemory = useCallback(() => setPage('settings-memory'), [])
   const openSettingsCloud = useCallback(() => setPage('settings-cloud'), [])
+  const openMcpLibrary = useCallback(() => setPage('mcp-library'), [])
 
   /** 折叠分组：切换展开；若当前不在该分组内，顺手跳到它的入口页。 */
   const toggleNavGroup = (group: string, pages: readonly string[], entry: NavPage) => {
@@ -403,13 +405,13 @@ export default function App() {
 
       {/* ── Main panel ─────────────────────────────────── */}
       <main id="workspace-main" tabIndex={-1} className="app-content">
-        <div className="app-contextbar"><Home size={14} aria-hidden="true" /><span>{currentDestination.group}</span>{currentDestination.group !== currentDestination.label && <><ChevronRight size={12} aria-hidden="true" /><span className="app-contextbar-current">{currentDestination.label}</span></>}<button type="button" onClick={() => setNavigationOpen(true)} className="app-contextbar-search" aria-label={t('shell.searchPages')}><Search size={13} /><span>Ctrl K</span></button></div>
+        <div className="app-contextbar"><Home size={14} aria-hidden="true" /><span>{currentDestination.group}</span>{currentDestination.group !== currentDestination.label && <><ChevronRight size={12} aria-hidden="true" /><span className="app-contextbar-current">{currentDestination.label}</span></>}<div className="app-contextbar-actions"><CloudVaultStatusPill onOpenCloudSettings={openSettingsCloud} onOpenMcpLibrary={openMcpLibrary} active={documentVisible} /><button type="button" onClick={() => setNavigationOpen(true)} className="app-contextbar-search" aria-label={t('shell.searchPages')}><Search size={13} /><span>Ctrl K</span></button></div></div>
         <div className="app-page-host" data-page={page} ref={pageHost}>
 
         {keptNow.has('memory') && (
           <div className={`flex flex-1 flex-col overflow-hidden ${page === 'memory' ? '' : 'hidden'}`}>
             <ErrorBoundary>
-              <MemoryCenter onOpenUsage={openUsage} onOpenGraph={openMemoryGraph} onOpenPending={openPendingMemories} onOpenOrganized={openOrganizedConversations} onOpenDreaming={openMemoryDreaming} onOpenLetter={openMemoryLetter} onOpenCapture={openMemoryCapture} onOpenInjection={openMemoryInjection} active={page === 'memory' && documentVisible} />
+              <MemoryCenter onOpenUsage={openUsage} onOpenGraph={openMemoryGraph} onOpenPending={openPendingMemories} onOpenOrganized={openOrganizedConversations} onOpenDreaming={openMemoryDreaming} onOpenLetter={openMemoryLetter} onOpenCapture={openMemoryCapture} onOpenInjection={openMemoryInjection} onOpenCloudSettings={openSettingsCloud} active={page === 'memory' && documentVisible} />
             </ErrorBoundary>
           </div>
         )}
@@ -464,7 +466,7 @@ export default function App() {
         {keptNow.has('memory-injection') && (
           <div className={`flex flex-1 flex-col overflow-hidden ${page === 'memory-injection' ? '' : 'hidden'}`}>
             <PageLoadBoundary>
-              <MemoryInjection onBack={openMemory} onOpenCapture={openMemoryCapture} active={page === 'memory-injection' && documentVisible} />
+              <MemoryInjection onBack={openMemory} onOpenCapture={openMemoryCapture} onOpenCloudSettings={openSettingsCloud} active={page === 'memory-injection' && documentVisible} />
             </PageLoadBoundary>
           </div>
         )}
@@ -501,6 +503,7 @@ export default function App() {
                 active={MCP_PAGES.includes(page as typeof MCP_PAGES[number]) && documentVisible}
                 section={page === 'mcp-tools' ? 'tools' : page === 'mcp-calls' ? 'calls' : page === 'mcp-errors' ? 'errors' : 'services'}
                 onSectionChange={openMcpSection}
+                onOpenCloudSettings={openSettingsCloud}
               />
             </PageLoadBoundary>
           </div>

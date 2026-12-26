@@ -19,6 +19,7 @@ import { useConfirmDialog } from '../components/ConfirmDialog'
 import { ErrorRecovery } from '../components/ErrorRecovery'
 import { Plug, Plus, Download, RefreshCw, Search, Trash2, Pencil, Loader2, Terminal, Globe, X, Check, Activity, ChevronRight } from 'lucide-react'
 import { useMcpStore, useMcpFields } from '../store/mcpStore'
+import { useCloudVaultStore } from '../store/cloudVaultStore'
 import type { McpDashboardStats, McpCatalogEntry } from '../types/mcp'
 
 /** 装备目标：id 与后端 MemoryMcpTarget 一致；remote 标记该目标支持 SSE/HTTP。
@@ -29,10 +30,11 @@ import type { McpDashboardStats, McpCatalogEntry } from '../types/mcp'
 
 type McpSection = 'services' | 'tools' | 'calls' | 'errors'
 
-export const McpLibrary = memo(function McpLibrary({ active = true, section = 'services', onSectionChange }: {
+export const McpLibrary = memo(function McpLibrary({ active = true, section = 'services', onSectionChange, onOpenCloudSettings }: {
   active?: boolean
   section?: McpSection
   onSectionChange?: (section: McpSection) => void
+  onOpenCloudSettings?: () => void
 }) {
   const { t, i18n } = useTranslation()
   const { confirm, confirmDialog } = useConfirmDialog()
@@ -96,6 +98,12 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
         loadDashboard(),
         checkMemoryMcp().catch(() => {}),
         checkMemoryMcpRuntime().catch(() => {}),
+        useCloudVaultStore.getState().refreshStatus().then((st) => {
+          if (st?.configured && st.enabled && st.kind === 'server') {
+            return useCloudVaultStore.getState().runProbe({ silent: true })
+          }
+          return null
+        }).catch(() => {}),
       ])
       setCallsRefreshToken(n => n + 1)
       // Import the historical baseline in the background on first use. The
@@ -484,6 +492,7 @@ export const McpLibrary = memo(function McpLibrary({ active = true, section = 's
           onObservationNotice={setObservationNotice}
           onNotice={setNotice}
           confirm={confirm}
+          onOpenCloudSettings={onOpenCloudSettings}
         />
         {visible.length === 0 ? (
           <div className="mx-auto max-w-md py-16 text-center">

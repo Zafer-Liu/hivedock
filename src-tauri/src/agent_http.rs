@@ -458,6 +458,38 @@ async fn route(
             handle_skills_read(body)
         }
 
+        ("POST", p) if p == "/memory/save" || p.starts_with("/memory/save?") => {
+            let payload = body.to_string();
+            let source = telemetry_source(p).unwrap_or("http_bridge").to_string();
+            match tauri::async_runtime::spawn_blocking(move || {
+                handle_memory_save(&payload, &source, crate::telemetry_store::shared_store().as_deref())
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => (
+                    "500 Internal Server Error",
+                    json!({"error": "save task interrupted"}).to_string(),
+                ),
+            }
+        }
+
+        ("POST", p) if p == "/memory/forget" || p.starts_with("/memory/forget?") => {
+            let payload = body.to_string();
+            let source = telemetry_source(p).unwrap_or("http_bridge").to_string();
+            match tauri::async_runtime::spawn_blocking(move || {
+                handle_memory_forget(&payload, &source, crate::telemetry_store::shared_store().as_deref())
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => (
+                    "500 Internal Server Error",
+                    json!({"error": "forget task interrupted"}).to_string(),
+                ),
+            }
+        }
+
         ("POST", p) if p.starts_with("/telemetry/usage") => {
             // 逐条 usage 是 dsh 插件专属通道，不复用 /telemetry/events/<source>
             // （后者是整会话报告语义，白名单刻意排除 dsh）。
@@ -563,6 +595,84 @@ fn handle_memory_profile(
     match crate::memory_mcp::user_profile_with_store(store) {
         Ok(value) => ("200 OK", value.to_string()),
         Err(error) => ("500 Internal Server Error", json!({ "error": error }).to_string()),
+    }
+}
+
+/// `POST /memory/save`：与 MCP `save_memory` 同构。
+fn handle_memory_save(
+    body: &str,
+    client_name: &str,
+    store: Option<&crate::telemetry_store::TelemetryStore>,
+) -> (&'static str, String) {
+    let arguments = match parse_json_body(body) {
+        Ok(value) => value,
+        Err(error) => return bad_request(error),
+    };
+    let Some(store) = store else {
+        return store_unavailable();
+    };
+    match crate::memory_write::save_memory_with_store(store, &arguments, client_name, false) {
+        Ok(value) => {
+            let detail = crate::memory_evidence::audit_detail("save_memory", &arguments, Some(&value), None);
+            let _ = store.try_record_mcp_access(
+                client_name,
+                "save_memory",
+                "通过 HTTP 桥写入共享记忆",
+                Some(&detail),
+                true,
+            );
+            ("200 OK", value.to_string())
+        }
+        Err(error) => {
+            let detail = crate::memory_evidence::audit_detail("save_memory", &arguments, None, Some(&error));
+            let _ = store.try_record_mcp_access(
+                client_name,
+                "save_memory",
+                "写入共享记忆失败",
+                Some(&detail),
+                false,
+            );
+            bad_request(error)
+        }
+    }
+}
+
+/// `POST /memory/forget`：与 MCP `forget_memory` 同构。
+fn handle_memory_forget(
+    body: &str,
+    client_name: &str,
+    store: Option<&crate::telemetry_store::TelemetryStore>,
+) -> (&'static str, String) {
+    let arguments = match parse_json_body(body) {
+        Ok(value) => value,
+        Err(error) => return bad_request(error),
+    };
+    let Some(store) = store else {
+        return store_unavailable();
+    };
+    match crate::memory_write::forget_memory_with_store(store, &arguments, client_name, false) {
+        Ok(value) => {
+            let detail = crate::memory_evidence::audit_detail("forget_memory", &arguments, Some(&value), None);
+            let _ = store.try_record_mcp_access(
+                client_name,
+                "forget_memory",
+                "通过 HTTP 桥遗忘共享记忆",
+                Some(&detail),
+                true,
+            );
+            ("200 OK", value.to_string())
+        }
+        Err(error) => {
+            let detail = crate::memory_evidence::audit_detail("forget_memory", &arguments, None, Some(&error));
+            let _ = store.try_record_mcp_access(
+                client_name,
+                "forget_memory",
+                "遗忘共享记忆失败",
+                Some(&detail),
+                false,
+            );
+            bad_request(error)
+        }
     }
 }
 
@@ -861,13 +971,12 @@ mod tests {
     #[test]
     fn memory_recall_rejects_empty_query_with_injected_store() {
         let store = crate::telemetry_store::TelemetryStore::in_memory();
-        // 空 query 在检索启动前被拒；不触发语义检索（其内部会自开生产库
-        // 连接，单测不触达），故只以空 query 断言 400 路径。
+        // 空 query 走 recent_browse 时间倒序浏览路径（不触发语义检索，可安全在内存库单测）。
         let (status, body) = super::handle_memory_recall(r#"{"query":"   "}"#, Some(&store));
-        assert_eq!(status, "400 Bad Request");
+        assert_eq!(status, "200 OK");
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"],
-            "query 不能为空"
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["retrieval"]["mode"],
+            "recent_browse"
         );
         assert_eq!(
             super::handle_memory_recall(r#"{"query":"x"}"#, None).0,

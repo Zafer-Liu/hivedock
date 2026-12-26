@@ -73,6 +73,7 @@ mod read_access;
 mod projections;
 pub(crate) mod memory_queries;
 pub(crate) mod annual_letter;
+pub(crate) mod mcp_write;
 mod schema;
 mod transcripts;
 
@@ -93,11 +94,35 @@ pub(crate) use types::{
     is_plaza_memory_id, normalize_l1_memory_type, user_defined_memory_scope, validate_l1_durability,
     PLAZA_DOMAIN_ID, PLAZA_MEMORY_ID_PREFIX,
 };
+
+/// Expand canonical L1 memory types into all legacy lowercase SQL values stored
+/// in `local_memory_items.memory_type` so prefiltering and Rust checks agree.
+pub(crate) fn expand_memory_type_sql_values(types: &[String]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for raw in types {
+        let values: &[&'static str] = match normalize_l1_memory_type(raw) {
+            "fact" => &["fact", "conversation"],
+            "decision" => &["decision"],
+            "constraint" => &["constraint"],
+            "preference_candidate" => &["preference_candidate", "preference", "profile"],
+            "open_item" => &["open_item"],
+            "summary" => &["summary"],
+            _ => &["fact"],
+        };
+        for &v in values {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
 pub use annual_letter::{
     AnnualLetterCorpus, AnnualLetterDialogueRhythm, AnnualLetterEvidenceSummary,
     AnnualLetterMemoryCandidate, AnnualLetterMonthCount, AnnualLetterNamedCount,
     AnnualLetterRecord, AnnualLetterSummary, AnnualLetterYearOption,
 };
+pub use memory_store::{BatchDeleteResult, FilterDeletePreview};
 pub use types::{
     CloudDomainCatalog, CloudDomainTombstone, CloudLayerProvenance, CloudLayerSourceRef,
     CloudL1Memory, CloudMemoryDomain, CloudMemoryDomainLink, CloudTagOverride, CloudUserStateEntry,

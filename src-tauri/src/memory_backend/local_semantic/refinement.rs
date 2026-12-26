@@ -10,7 +10,7 @@ pub(super) fn search(
     budget.remaining()?;
     let config = Config::parse(value)?;
     let (memory_id, text) = query;
-    let documents = interactive_stage("refinement_snapshot", || interactive_documents(telemetry, domains, budget))?;
+    let documents = interactive_stage("refinement_snapshot", || interactive_documents(telemetry, domains, None, None, false, budget))?;
     let Some(position) = documents.iter().position(|document| document.id == memory_id && document.memory == text) else {
         return Err("refinement source changed".into());
     };
@@ -62,7 +62,7 @@ pub(super) fn search(
     };
     drop(conn);
     budget.remaining()?;
-    let current = interactive_stage("refinement_revalidate", || interactive_documents(telemetry, domains, budget))?;
+    let current = interactive_stage("refinement_revalidate", || interactive_documents(telemetry, domains, None, None, false, budget))?;
     if !current.iter().any(|document| document.id == memory_id && document.memory == text) {
         return Err("refinement source changed".into());
     }

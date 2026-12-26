@@ -226,6 +226,13 @@ pub(super) fn build_envelope(
         .map_err(|e| format!("l1: 读取自定义记忆失败 {e}"))?;
     for item in &items {
         let key = format!("l1-user:{}", item.id);
+        let pinned = store
+            .find_l1_memory_by_id(&item.id)
+            .ok()
+            .flatten()
+            .map(|(_, _, p)| p)
+            .filter(|&p| p);
+        let source = (item.source != "user" && !item.source.is_empty()).then(|| item.source.clone());
         let payload = L1Payload {
             content: item.memory.clone(),
             memory_type: item.memory_type.clone(),
@@ -233,6 +240,8 @@ pub(super) fn build_envelope(
             domains: item.domains.clone(),
             event_time: item.event_time.clone(),
             created_at: Some(item.created_at.clone()),
+            pinned,
+            source,
         };
         let plain = serde_json::to_string(&payload).unwrap_or_default();
         let local_hash = sha256_hex(plain.as_bytes());

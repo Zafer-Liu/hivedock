@@ -1560,6 +1560,47 @@ pub async fn local_memory_delete(
         .await.map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+pub async fn local_memory_delete_batch(
+    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    ids: Vec<String>,
+) -> Result<crate::telemetry_store::BatchDeleteResult, String> {
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.delete_local_l1_memories_batch(&ids))
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn local_memory_filter_delete_preview(
+    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    domain_id: Option<String>,
+    memory_type: Option<String>,
+) -> Result<crate::telemetry_store::FilterDeletePreview, String> {
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.preview_delete_local_l1_by_filter(domain_id.as_deref(), memory_type.as_deref())
+    })
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn local_memory_delete_by_filter(
+    telemetry: tauri::State<'_, crate::telemetry_store::TelemetryStore>,
+    domain_id: Option<String>,
+    memory_type: Option<String>,
+    include_user_defined: bool,
+) -> Result<crate::telemetry_store::BatchDeleteResult, String> {
+    let store = telemetry.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.delete_local_l1_memories_by_filter(
+            domain_id.as_deref(),
+            memory_type.as_deref(),
+            include_user_defined,
+        )
+    })
+        .await.map_err(|error| error.to_string())?
+}
+
 /// 用户手动添加自定义长期记忆：固定 long_term 并标记 user_defined，
 /// 自动整理与 L1 重建都会跳过它，只有用户能在面板删改；scope 指定
 /// 归属层级（l2 工作记忆 / l3 长期 Profile，默认 l3），两层相互独立。
@@ -1571,9 +1612,18 @@ pub async fn local_memory_add_user(
     scope: Option<String>,
 ) -> Result<crate::telemetry_store::LocalMemory, String> {
     let store = telemetry.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.add_user_defined_l1_memory(
-        &content, memory_type.as_deref().unwrap_or("fact"), scope.as_deref().unwrap_or("l3"),
-    )).await.map_err(|error| error.to_string())?
+    let created = tauri::async_runtime::spawn_blocking(move || {
+        let created = store.add_user_defined_l1_memory(
+            &content, memory_type.as_deref().unwrap_or("fact"), scope.as_deref().unwrap_or("l3"),
+        )?;
+        let snapshot = store.find_l1_memory_by_id(&created.id).ok().flatten().map(|(s, _, _)| s);
+        Ok::<_, String>((created, snapshot, store))
+    }).await.map_err(|error| error.to_string())??;
+    let (item, snapshot, store) = created;
+    if let Some(snapshot) = snapshot {
+        crate::memory_domain::spawn_best_effort_domain_classify(store, snapshot);
+    }
+    Ok(item)
 }
 
 // ────────────────────────────────────────────────────────────────────────────

@@ -189,6 +189,8 @@ fn envelope_with(content: &str) -> VaultEnvelope {
         domains: None,
         event_time: None,
         created_at: None,
+        pinned: None,
+        source: None,
     };
     let plain = serde_json::to_vec(&payload).expect("序列化 L1 载荷");
     VaultEnvelope {
@@ -401,6 +403,8 @@ fn envelope_roundtrip_preserves_every_field() {
         domains: None,
         event_time: None,
         created_at: None,
+        pinned: None,
+        source: None,
     })
     .expect("序列化载荷");
     let source = VaultEnvelope {
@@ -1639,4 +1643,935 @@ fn resolved_local_edit_is_pushed() {
         object(&remote_envelope(&server), "l1-user:alpha").expect("应有 alpha"),
     );
     assert!(remote.contains("本地第二版"), "远端应收到裁决后的版本：{remote}");
+}
+
+/// 轻量内存版 Vault REST 假服务：用于验证 `RemoteKind::Server` 模式下
+/// `server_sync.rs` 同步全量记忆对象、墓碑与云端写回 `l1-user:*` 的闭环。
+mod fake_vault {
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    pub struct Stored {
+        pub key: String,
+        pub revision: i64,
+        pub content_hash: String,
+        pub payload: String,
+        pub updated_at: String,
+        pub device_id: String,
+    }
+
+    #[derive(Clone)]
+    pub struct Tomb {
+        pub key: String,
+        pub revision: i64,
+        pub deleted_at: String,
+    }
+
+    pub struct State {
+        pub rev: i64,
+        pub objects: BTreeMap<String, Stored>,
+        pub tombstones: BTreeMap<String, Tomb>,
+        pub expected_pat: Option<String>,
+        pub cloud_mcp_enabled: bool,
+        pub domains_status: u16,
+        pub mcp_route_enabled: bool,
+        pub mcp_decrypt_error: bool,
+        pub semantic_search_enabled: bool,
+        pub oauth_enabled: bool,
+        pub mcp_request_count: usize,
+        pub last_mcp_methods: Vec<String>,
+        pub health_override: Option<String>,
+        pub objects_override: Option<String>,
+        pub mcp_override: Option<String>,
+        pub reject_batch_invalid_request: bool,
+    }
+
+    impl Default for State {
+        fn default() -> Self {
+            Self {
+                rev: 0,
+                objects: BTreeMap::new(),
+                tombstones: BTreeMap::new(),
+                expected_pat: None,
+                cloud_mcp_enabled: true,
+                domains_status: 200,
+                mcp_route_enabled: true,
+                mcp_decrypt_error: false,
+                semantic_search_enabled: false,
+                oauth_enabled: false,
+                mcp_request_count: 0,
+                last_mcp_methods: Vec::new(),
+                health_override: None,
+                objects_override: None,
+                mcp_override: None,
+                reject_batch_invalid_request: false,
+            }
+        }
+    }
+
+    pub struct Server {
+        pub url: String,
+        pub state: Arc<Mutex<State>>,
+    }
+
+    impl Server {
+        pub fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake vault");
+            let addr = listener.local_addr().unwrap();
+            let state = Arc::new(Mutex::new(State::default()));
+            let cloned = Arc::clone(&state);
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let s = Arc::clone(&cloned);
+                    std::thread::spawn(move || handle(stream, s));
+                }
+            });
+            Self {
+                url: format!("http://{addr}"),
+                state,
+            }
+        }
+    }
+
+    fn read_req(stream: &mut TcpStream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let mut lines = head.split("\r\n");
+        let first = lines.next()?;
+        let mut parts = first.split_whitespace();
+        let method = parts.next()?.to_string();
+        let path = parts.next()?.to_string();
+        let mut headers = Vec::new();
+        let mut content_len = 0usize;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let kl = k.trim().to_ascii_lowercase();
+                let vt = v.trim().to_string();
+                if kl == "content-length" {
+                    content_len = vt.parse().unwrap_or(0);
+                }
+                headers.push((kl, vt));
+            }
+        }
+        let mut body = buf[header_end..].to_vec();
+        while body.len() < content_len {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(content_len);
+        Some((method, path, headers, body))
+    }
+
+    fn respond(stream: &mut TcpStream, status: &str, body: &str) {
+        let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+    }
+
+    fn handle(mut stream: TcpStream, state: Arc<Mutex<State>>) {
+        let Some((method, target, headers, body)) = read_req(&mut stream) else {
+            return;
+        };
+        let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        if method == "GET" && path == "/health" {
+            let (enabled, semantic_on, oauth_on, health_override) = {
+                let st = state.lock().unwrap();
+                (
+                    st.cloud_mcp_enabled,
+                    st.semantic_search_enabled,
+                    st.oauth_enabled,
+                    st.health_override.clone(),
+                )
+            };
+            if let Some(raw) = health_override {
+                respond(&mut stream, "200 OK", &raw);
+                return;
+            }
+            let payload = serde_json::json!({
+                "status": "ok",
+                "service": "agent-manager-vault",
+                "version": "0.1.0",
+                "cloud_mcp_enabled": enabled,
+                "semantic_search_enabled": semantic_on,
+                "oauth_enabled": oauth_on,
+            });
+            respond(&mut stream, "200 OK", &payload.to_string());
+            return;
+        }
+        {
+            let expected = state.lock().unwrap().expected_pat.clone();
+            if let Some(expected_pat) = expected {
+                let auth = header("authorization").unwrap_or("");
+                if auth != format!("Bearer {expected_pat}") {
+                    respond(&mut stream, "401 Unauthorized", "invalid token");
+                    return;
+                }
+            }
+        }
+        if method == "POST" && path == "/mcp" {
+            let (route_enabled, mcp_enabled, decrypt_error, mcp_override, reject_batch) = {
+                let mut st = state.lock().unwrap();
+                st.mcp_request_count += 1;
+                (
+                    st.mcp_route_enabled,
+                    st.cloud_mcp_enabled,
+                    st.mcp_decrypt_error,
+                    st.mcp_override.clone(),
+                    st.reject_batch_invalid_request,
+                )
+            };
+            if !route_enabled {
+                respond(&mut stream, "404 Not Found", "not found");
+                return;
+            }
+            if let Some(raw) = mcp_override {
+                respond(&mut stream, "200 OK", &raw);
+                return;
+            }
+            let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let handle_one = |item: &serde_json::Value| -> (serde_json::Value, Option<&'static str>) {
+                let id = item.get("id").cloned().unwrap_or(serde_json::Value::Null);
+                let rpc_method = item.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                if !mcp_enabled {
+                    return (
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32001, "message": "cloud decryption key unavailable" }
+                        }),
+                        None,
+                    );
+                }
+                match rpc_method {
+                    "ping" => {
+                        if decrypt_error {
+                            (
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": { "code": -32002, "message": "decrypt failed" }
+                                }),
+                                None,
+                            )
+                        } else {
+                            (
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {}
+                                }),
+                                None,
+                            )
+                        }
+                    }
+                    "initialize" => {
+                        if decrypt_error {
+                            (
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": { "code": -32002, "message": "decrypt failed" }
+                                }),
+                                None,
+                            )
+                        } else {
+                            (
+                                serde_json::json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "protocolVersion": "2025-03-26",
+                                        "capabilities": { "tools": { "listChanged": false } },
+                                        "serverInfo": { "name": "hivedock-memory-cloud", "version": "0.1.0" },
+                                        "instructions": ""
+                                    }
+                                }),
+                                Some("test-session-1"),
+                            )
+                        }
+                    }
+                    "tools/list" => (
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [
+                                    { "name": "get_session_context" },
+                                    { "name": "get_user_profile" },
+                                    { "name": "list_memory_domains" },
+                                    { "name": "recall_memory" },
+                                    { "name": "save_user_memory" }
+                                ]
+                            }
+                        }),
+                        None,
+                    ),
+                    _ => (
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "method not found" }
+                        }),
+                        None,
+                    ),
+                }
+            };
+            if let Some(items) = parsed.as_array() {
+                if reject_batch {
+                    let err = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": { "code": -32600, "message": "Invalid Request" }
+                    });
+                    respond(&mut stream, "200 OK", &err.to_string());
+                    return;
+                }
+                let methods: Vec<String> = items
+                    .iter()
+                    .filter_map(|v| v.get("method").and_then(|m| m.as_str()).map(str::to_string))
+                    .collect();
+                state.lock().unwrap().last_mcp_methods = methods;
+                let mut responses = Vec::with_capacity(items.len());
+                let mut sid: Option<&'static str> = None;
+                for item in items {
+                    let (r, s) = handle_one(item);
+                    if s.is_some() {
+                        sid = s;
+                    }
+                    responses.push(r);
+                }
+                let body_str = serde_json::Value::Array(responses).to_string();
+                let extra = sid
+                    .map(|s| format!("Mcp-Session-Id: {s}\r\n"))
+                    .unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+                    body_str.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                return;
+            }
+            let single_method = parsed
+                .get("method")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+                .into_iter()
+                .collect();
+            state.lock().unwrap().last_mcp_methods = single_method;
+            let (ok, sid) = handle_one(&parsed);
+            let body_str = ok.to_string();
+            let extra = sid
+                .map(|s| format!("Mcp-Session-Id: {s}\r\n"))
+                .unwrap_or_default();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+                body_str.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        if method == "GET" && path == "/memory/domains" {
+            let code = state.lock().unwrap().domains_status;
+            let status = match code {
+                200 => "200 OK",
+                401 => "401 Unauthorized",
+                403 => "403 Forbidden",
+                503 => "503 Service Unavailable",
+                _ => "500 Internal Server Error",
+            };
+            let body = if code == 200 {
+                r#"{"domains":[],"revision":0}"#
+            } else {
+                r#"{"error":"probe error"}"#
+            };
+            respond(&mut stream, status, body);
+            return;
+        }
+        if method == "GET" && path == "/objects" {
+            if let Some(raw) = state.lock().unwrap().objects_override.clone() {
+                respond(&mut stream, "200 OK", &raw);
+                return;
+            }
+            let since: i64 = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("since_rev="))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let st = state.lock().unwrap();
+            let objects: Vec<_> = st
+                .objects
+                .values()
+                .filter(|o| o.revision > since)
+                .map(|o| {
+                    serde_json::json!({
+                        "key": o.key,
+                        "revision": o.revision,
+                        "content_hash": o.content_hash,
+                        "payload": o.payload,
+                        "updated_at": o.updated_at,
+                        "device_id": o.device_id,
+                    })
+                })
+                .collect();
+            let tombstones: Vec<_> = st
+                .tombstones
+                .values()
+                .filter(|t| t.revision > since)
+                .map(|t| {
+                    serde_json::json!({
+                        "key": t.key,
+                        "revision": t.revision,
+                        "deleted_at": t.deleted_at,
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "objects": objects,
+                "tombstones": tombstones,
+                "revision": st.rev,
+            });
+            respond(&mut stream, "200 OK", &payload.to_string());
+            return;
+        }
+        if method == "POST" && path == "/tombstones" {
+            let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let mut st = state.lock().unwrap();
+            let mut inserted = 0;
+            if let Some(keys) = parsed.get("keys").and_then(|v| v.as_array()) {
+                for key in keys.iter().filter_map(|v| v.as_str()) {
+                    if !st.tombstones.contains_key(key) {
+                        st.rev += 1;
+                        let rev = st.rev;
+                        st.objects.remove(key);
+                        st.tombstones.insert(
+                            key.to_string(),
+                            Tomb {
+                                key: key.to_string(),
+                                revision: rev,
+                                deleted_at: chrono::Utc::now().to_rfc3339(),
+                            },
+                        );
+                        inserted += 1;
+                    }
+                }
+            }
+            respond(
+                &mut stream,
+                "200 OK",
+                &serde_json::json!({ "revision": st.rev, "inserted": inserted }).to_string(),
+            );
+            return;
+        }
+        if let Some(key) = path.strip_prefix("/objects/") {
+            match method.as_str() {
+                "GET" => {
+                    let st = state.lock().unwrap();
+                    if let Some(o) = st.objects.get(key) {
+                        let json = serde_json::json!({
+                            "key": o.key,
+                            "revision": o.revision,
+                            "content_hash": o.content_hash,
+                            "payload": o.payload,
+                            "updated_at": o.updated_at,
+                            "device_id": o.device_id,
+                        });
+                        respond(&mut stream, "200 OK", &json.to_string());
+                    } else {
+                        respond(&mut stream, "404 Not Found", "not found");
+                    }
+                }
+                "PUT" => {
+                    let base: i64 = header("if-match").and_then(|v| v.parse().ok()).unwrap_or(-1);
+                    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let mut st = state.lock().unwrap();
+                    let current = st.objects.get(key).map(|o| o.revision).unwrap_or(0);
+                    if current != base {
+                        respond(
+                            &mut stream,
+                            "409 Conflict",
+                            &serde_json::json!({ "current_revision": current }).to_string(),
+                        );
+                        return;
+                    }
+                    st.rev += 1;
+                    let new_rev = st.rev;
+                    st.tombstones.remove(key);
+                    st.objects.insert(
+                        key.to_string(),
+                        Stored {
+                            key: key.to_string(),
+                            revision: new_rev,
+                            content_hash: parsed["content_hash"].as_str().unwrap_or("").into(),
+                            payload: parsed["payload"].as_str().unwrap_or("").into(),
+                            updated_at: parsed["updated_at"].as_str().unwrap_or("").into(),
+                            device_id: parsed["device_id"].as_str().unwrap_or("").into(),
+                        },
+                    );
+                    respond(
+                        &mut stream,
+                        "200 OK",
+                        &serde_json::json!({ "revision": new_rev }).to_string(),
+                    );
+                }
+                "DELETE" => {
+                    let mut st = state.lock().unwrap();
+                    if st.objects.remove(key).is_some() {
+                        st.rev += 1;
+                        let rev = st.rev;
+                        st.tombstones.insert(
+                            key.to_string(),
+                            Tomb {
+                                key: key.to_string(),
+                                revision: rev,
+                                deleted_at: chrono::Utc::now().to_rfc3339(),
+                            },
+                        );
+                        respond(&mut stream, "204 No Content", "");
+                    } else {
+                        respond(&mut stream, "404 Not Found", "not found");
+                    }
+                }
+                _ => respond(&mut stream, "405 Method Not Allowed", ""),
+            }
+            return;
+        }
+        respond(&mut stream, "404 Not Found", "unknown");
+    }
+}
+
+fn paired_server(url: &str) -> TelemetryStore {
+    let store = TelemetryStore::in_memory();
+    store.app_setting_set(SETTING_KIND, &"server").unwrap();
+    store.app_setting_set(SETTING_URL, &url).unwrap();
+    store.app_setting_set(SETTING_CRED_KIND, &"server").unwrap();
+    store.app_setting_set(SETTING_ENABLED, &true).unwrap();
+    for (setting, plain) in [(SETTING_PAT, "test-pat"), (SETTING_PASSWORD, SYNC_PASSWORD)] {
+        let sealed = crate::llm::encrypt_api_key(plain).expect("加密凭据");
+        store.app_setting_set(setting, &sealed).unwrap();
+    }
+    store
+}
+
+#[test]
+fn server_sync_pushes_full_memory_objects_tombstones_and_pulls_cloud_l1() {
+    let server = fake_vault::Server::start();
+    let a = paired_server(&server.url);
+    let b = paired_server(&server.url);
+
+    // Seed Device A with L3, custom L1, extracted L1, custom domain, and a tombstone.
+    a.save_memory_layer_document("l3", "Profile L3", "published", "l1", &[], None, None)
+        .unwrap();
+    add_l1(&a, "local-user-l3:manual-1", "手动长期约束");
+    add_extracted(&a, "auto-1", "自动提取记忆 A", "short_term");
+    add_extracted(&a, "auto-deleted", "待删除记忆", "session");
+    a.delete_local_l1_memory("auto-deleted").unwrap();
+    a.save_memory_domain(None, "阿尔法", "desc", &[], true).unwrap();
+
+    let r1 = run_sync(&a).expect("A 推送");
+    assert!(r1.errors.is_empty(), "{:?}", r1.errors);
+    {
+        let st = server.state.lock().unwrap();
+        assert!(st.objects.contains_key("l3:published"));
+        assert!(st.objects.contains_key("l1-user:local-user-l3:manual-1"));
+        assert!(st.objects.contains_key(&agg_key_of(&a)));
+        assert!(st.objects.contains_key(DOMAIN_CATALOG_KEY));
+        assert!(st.tombstones.contains_key("l1-auto:auto-deleted"));
+    }
+
+    // Device B pulls everything cleanly, and an idle second round pushes nothing.
+    let rb = run_sync(&b).expect("B 拉取");
+    assert!(rb.errors.is_empty(), "{:?}", rb.errors);
+    assert_eq!(l1_of(&b, "local-user-l3:manual-1").as_deref(), Some("手动长期约束"));
+    let inv = extracted_inventory(&b);
+    assert!(inv.iter().any(|(id, mem, origin)| id == "auto-1" && mem == "自动提取记忆 A" && origin.is_some()), "B 应镜像 auto-1：{inv:?}");
+    assert!(!inv.iter().any(|(id, _, _)| id == "auto-deleted"), "已删除的记忆不应镜像");
+    assert!(b.memory_domains().unwrap().iter().any(|d| d.name == "阿尔法"));
+
+    let idle = run_sync(&a).expect("A 空闲轮");
+    assert!(idle.errors.is_empty(), "{:?}", idle.errors);
+    assert_eq!(idle.pushed, 0, "无变化时不应重复推送");
+
+    // Simulate cloud `save_user_memory` writing a new encrypted `l1-user:*` directly into vault.
+    let cloud_id = "local-user-l3:cloud-created-01";
+    let cloud_payload = serde_json::json!({
+        "content": "来自手机云端的记忆",
+        "memory_type": "preference_candidate",
+        "updated_at": "2026-12-24T12:00:00Z",
+        "event_time": "2026-12-24T11:30:00Z",
+        "created_at": "2026-12-24T11:30:00Z"
+    })
+    .to_string();
+    let hash = sha256_hex(cloud_payload.as_bytes());
+    let sealed = b64_encode(&vault_encrypt(&vault_key(SYNC_PASSWORD), cloud_payload.as_bytes()).unwrap());
+    {
+        let mut st = server.state.lock().unwrap();
+        st.rev += 1;
+        let rev = st.rev;
+        st.objects.insert(
+            format!("l1-user:{cloud_id}"),
+            fake_vault::Stored {
+                key: format!("l1-user:{cloud_id}"),
+                revision: rev,
+                content_hash: hash,
+                payload: sealed,
+                updated_at: "2026-12-24T12:00:00Z".into(),
+                device_id: "cloud-mcp".into(),
+            },
+        );
+    }
+
+    let pull_cloud = run_sync(&a).expect("A 拉取云端写回");
+    assert!(pull_cloud.errors.is_empty(), "{:?}", pull_cloud.errors);
+    let saved = a.find_user_defined_l1(cloud_id).unwrap().expect("应落库云端记忆");
+    assert_eq!(saved.memory, "来自手机云端的记忆");
+    assert_eq!(saved.event_time.as_deref(), Some("2026-12-24T11:30:00Z"));
+}
+
+#[tokio::test]
+async fn cloud_vault_probe_reports_online_degraded_auth_error_and_offline() {
+    // 1. unconfigured
+    let empty = TelemetryStore::in_memory();
+    let res = probe_cloud_vault(empty, CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "unconfigured");
+    assert_eq!(res.mcp.state, "unconfigured");
+    assert!(res.steps.is_empty());
+
+    // 2. disabled
+    let server = fake_vault::Server::start();
+    {
+        let mut st = server.state.lock().unwrap();
+        st.expected_pat = Some("test-pat".into());
+        st.cloud_mcp_enabled = true;
+        st.domains_status = 200;
+        st.mcp_route_enabled = true;
+        st.mcp_decrypt_error = false;
+        st.semantic_search_enabled = true;
+        st.oauth_enabled = true;
+    }
+    let disabled = paired_server(&server.url);
+    disabled.app_setting_set(SETTING_ENABLED, &false).unwrap();
+    let res = probe_cloud_vault(disabled, CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "disabled");
+    assert_eq!(res.mcp.state, "disabled");
+    assert!(res.steps.is_empty());
+
+    // 3. online (Vault sync online + real POST /mcp initialize & tools/list)
+    let store = paired_server(&format!("{}/", server.url));
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "online", "{res:?}");
+    assert_eq!(res.server_version.as_deref(), Some("0.1.0"));
+    assert_eq!(res.cloud_mcp_enabled, Some(true));
+    assert_eq!(res.cloud_mcp_decrypt_ok, Some(true));
+    assert!(res.latency_ms.is_some());
+    assert_eq!(res.base_url.as_deref(), Some(server.url.as_str()));
+    assert_eq!(res.mcp.state, "online", "{:?}", res.mcp);
+    assert_eq!(res.mcp.endpoint.as_deref(), Some(format!("{}/mcp", server.url).as_str()));
+    assert_eq!(res.mcp.server_name.as_deref(), Some("hivedock-memory-cloud"));
+    assert_eq!(res.mcp.server_version.as_deref(), Some("0.1.0"));
+    assert_eq!(res.mcp.protocol_version.as_deref(), Some("2025-03-26"));
+    assert_eq!(res.mcp.tools.len(), 5);
+    assert!(res.mcp.latency_ms.is_some());
+    assert_eq!(res.mcp.semantic_search_enabled, Some(true));
+    assert_eq!(res.mcp.oauth_enabled, Some(true));
+    assert_eq!(res.steps.len(), 3);
+    assert!(res.steps.iter().all(|s| s.status == CloudProbeStepStatus::Ok));
+
+    // 4. zero-knowledge (Vault stays online; MCP reports zero_knowledge via -32001)
+    server.state.lock().unwrap().cloud_mcp_enabled = false;
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "online", "{res:?}");
+    assert_eq!(res.mcp.state, "zero_knowledge", "{:?}", res.mcp);
+    assert_eq!(res.cloud_mcp_enabled, Some(false));
+    assert_eq!(res.cloud_mcp_decrypt_ok, None);
+    assert_eq!(res.steps[2].id, "mcp");
+    assert_eq!(res.steps[2].status, CloudProbeStepStatus::Warn);
+
+    // 5. wrong sync password (-32002 on /mcp initialize): Vault online, MCP auth_error
+    {
+        let mut st = server.state.lock().unwrap();
+        st.cloud_mcp_enabled = true;
+        st.mcp_decrypt_error = true;
+    }
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "online", "{res:?}");
+    assert_eq!(res.mcp.state, "auth_error", "{:?}", res.mcp);
+    assert_eq!(res.cloud_mcp_decrypt_ok, Some(false));
+    assert_eq!(res.steps[2].status, CloudProbeStepStatus::Error);
+
+    // 6. missing /mcp route (404): Vault online, MCP unsupported
+    {
+        let mut st = server.state.lock().unwrap();
+        st.mcp_decrypt_error = false;
+        st.mcp_route_enabled = false;
+    }
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "online", "{res:?}");
+    assert_eq!(res.mcp.state, "unsupported", "{:?}", res.mcp);
+    assert_eq!(res.steps[2].status, CloudProbeStepStatus::Warn);
+
+    // 7. auth_error (401 invalid PAT): both Vault & MCP report auth_error
+    server.state.lock().unwrap().mcp_route_enabled = true;
+    let bad_pat_store = paired_server(&server.url);
+    bad_pat_store
+        .app_setting_set(SETTING_PAT, &crate::llm::encrypt_api_key("wrong-pat").unwrap())
+        .unwrap();
+    let res = probe_cloud_vault(bad_pat_store, CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "auth_error", "{res:?}");
+    assert_eq!(res.mcp.state, "auth_error", "{:?}", res.mcp);
+    assert_eq!(res.steps[0].status, CloudProbeStepStatus::Ok);
+    assert_eq!(res.steps[1].status, CloudProbeStepStatus::Error);
+    assert_eq!(res.steps[2].status, CloudProbeStepStatus::Skipped);
+
+    // 8. offline (unreachable local port): both Vault & MCP report offline
+    let dead_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let offline_store = paired_server(&format!("http://127.0.0.1:{dead_port}"));
+    let res = probe_cloud_vault(offline_store, CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "offline", "{res:?}");
+    assert_eq!(res.mcp.state, "offline", "{:?}", res.mcp);
+    assert_eq!(res.steps[0].status, CloudProbeStepStatus::Error);
+    assert_eq!(res.steps[1].status, CloudProbeStepStatus::Skipped);
+    assert_eq!(res.steps[2].status, CloudProbeStepStatus::Skipped);
+
+    // 9. sanitize_url_host strips credentials, query, fragment, and accidental /mcp suffix
+    let (host, base) = sanitize_url_host(
+        RemoteKind::Server,
+        "https://user:secret@vault.example.com:8443/sub/mcp/?token=abc#frag",
+        "",
+    );
+    assert_eq!(host.as_deref(), Some("vault.example.com:8443"));
+    assert_eq!(base.as_deref(), Some("https://vault.example.com:8443/sub"));
+}
+
+#[tokio::test]
+async fn cloud_vault_probe_batches_mcp_supports_ping_validates_payloads_and_normalizes_url() {
+    let server = fake_vault::Server::start();
+    server.state.lock().unwrap().expected_pat = Some("test-pat".into());
+
+    // 1. Batch [initialize, tools/list] completes in 1 HTTP call, and trailing /mcp normalizes cleanly.
+    let store = paired_server(&format!("{}/mcp/", server.url));
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "online", "{res:?}");
+    assert_eq!(res.base_url.as_deref(), Some(server.url.as_str()));
+    assert_eq!(res.mcp.state, "online", "{:?}", res.mcp);
+    assert_eq!(res.mcp.tools.len(), 5);
+    {
+        let st = server.state.lock().unwrap();
+        assert_eq!(st.mcp_request_count, 1, "full handshake should batch initialize + tools/list");
+        assert_eq!(st.last_mcp_methods, vec!["initialize", "tools/list"]);
+    }
+
+    // 2. Lightweight ping succeeds in 1 small RPC and detects -32001 / -32002.
+    let light = CloudProbeOverrides {
+        lightweight: true,
+        ..Default::default()
+    };
+    let res = probe_cloud_vault(store.clone(), light).await.unwrap();
+    assert_eq!(res.state, "online");
+    assert_eq!(res.mcp.state, "online");
+    assert_eq!(server.state.lock().unwrap().last_mcp_methods, vec!["ping"]);
+
+    server.state.lock().unwrap().cloud_mcp_enabled = false;
+    let res = probe_cloud_vault(
+        store.clone(),
+        CloudProbeOverrides { lightweight: true, ..Default::default() },
+    ).await.unwrap();
+    assert_eq!(res.mcp.state, "zero_knowledge");
+
+    {
+        let mut st = server.state.lock().unwrap();
+        st.cloud_mcp_enabled = true;
+        st.mcp_decrypt_error = true;
+    }
+    let res = probe_cloud_vault(
+        store.clone(),
+        CloudProbeOverrides { lightweight: true, ..Default::default() },
+    ).await.unwrap();
+    assert_eq!(res.mcp.state, "auth_error");
+    assert_eq!(res.cloud_mcp_decrypt_ok, Some(false));
+    server.state.lock().unwrap().mcp_decrypt_error = false;
+
+    // 3. Reject non-Vault 200 /health JSON.
+    server.state.lock().unwrap().health_override = Some(r#"{"status":"ok","service":"other"}"#.into());
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "offline");
+    assert_eq!(res.steps[0].status, CloudProbeStepStatus::Error);
+    server.state.lock().unwrap().health_override = None;
+
+    // 4. Reject invalid 200 /objects payload.
+    server.state.lock().unwrap().objects_override = Some(r#"<html>login</html>"#.into());
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "offline");
+    assert_eq!(res.steps[0].status, CloudProbeStepStatus::Ok);
+    assert_eq!(res.steps[1].status, CloudProbeStepStatus::Error);
+    server.state.lock().unwrap().objects_override = None;
+
+    // 5. Reject empty {} 200 /mcp payload.
+    server.state.lock().unwrap().mcp_override = Some(r#"{}"#.into());
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "online");
+    assert_eq!(res.mcp.state, "offline");
+    assert_eq!(res.steps[2].status, CloudProbeStepStatus::Error);
+    server.state.lock().unwrap().mcp_override = None;
+
+    // 6. Reject invalid URL scheme.
+    let bad_scheme = paired_server("ftp://vault.example.com");
+    let res = probe_cloud_vault(bad_scheme, CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "offline");
+    assert_eq!(res.mcp.state, "offline");
+    assert!(res.error.unwrap_or_default().contains("http://"));
+
+    // 7. Batch rejection with JSON-RPC -32600 falls back to sequential initialize + tools/list.
+    server.state.lock().unwrap().reject_batch_invalid_request = true;
+    let res = probe_cloud_vault(store.clone(), CloudProbeOverrides::default()).await.unwrap();
+    assert_eq!(res.state, "online", "{res:?}");
+    assert_eq!(res.mcp.state, "online", "{:?}", res.mcp);
+    assert_eq!(res.mcp.tools.len(), 5);
+    server.state.lock().unwrap().reject_batch_invalid_request = false;
+
+    // 8. run_sync normalizes legacy stored URL with trailing /mcp/.
+    let sync_store = store.clone();
+    let sync_report = tokio::task::spawn_blocking(move || run_sync(&sync_store))
+        .await
+        .expect("join spawn_blocking")
+        .expect("run_sync with /mcp/ URL");
+    assert!(sync_report.errors.is_empty(), "{:?}", sync_report.errors);
+}
+
+#[tokio::test]
+async fn vault_health_probe_prefers_vault_health_and_falls_back_to_health() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn http_json_resp(status_line: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    async fn spawn_health_server(
+        vault_health_resp: String,
+        health_resp: String,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let vh = vault_health_resp.clone();
+                let h = health_resp.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let resp = if req.starts_with("GET /vault/health ") { vh } else { h };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let vault_ok = http_json_resp(
+        "200 OK",
+        r#"{"status":"ok","service":"agent-manager-vault","version":"0.1.0"}"#,
+    );
+    let bge_ok = http_json_resp("200 OK", r#"{"status":"ok","model":"bge-m3"}"#);
+
+    // 1. /vault/health returns vault ok even when /health is an unrelated service (e.g., BGE-M3 on Orange Pi).
+    let (url1, h1) = spawn_health_server(vault_ok.clone(), bge_ok).await;
+    let (body1, _) = probe_vault_server_health(&client, &url1).await.unwrap();
+    assert_eq!(body1["service"], "agent-manager-vault");
+    h1.abort();
+
+    // 2. /vault/health 404 falls back cleanly to /health.
+    let (url2, h2) = spawn_health_server(
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+        vault_ok.clone(),
+    ).await;
+    let (body2, _) = probe_vault_server_health(&client, &url2).await.unwrap();
+    assert_eq!(body2["service"], "agent-manager-vault");
+    h2.abort();
+
+    // 3. /vault/health 401 (older servers gating unknown paths behind auth) falls back cleanly to /health.
+    let (url3, h3) = spawn_health_server(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+        vault_ok,
+    ).await;
+    let (body3, _) = probe_vault_server_health(&client, &url3).await.unwrap();
+    assert_eq!(body3["service"], "agent-manager-vault");
+    h3.abort();
+}
+
+#[test]
+fn external_mcp_settings_persist_independently_and_clear_pat_on_host_change() {
+    // Setting a new URL saves normalized base and clears stale PAT if omitted.
+    let updates = mcp_settings_updates(
+        "https://old.example.com",
+        Some("https://new.example.com/mcp/".into()),
+        None,
+    ).unwrap();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].0, SETTING_MCP_URL);
+    assert_eq!(updates[0].1, serde_json::json!("https://new.example.com"));
+    assert_eq!(updates[1].0, SETTING_MCP_PAT);
+    assert_eq!(updates[1].1, serde_json::json!(""));
+
+    // Same host with blank PAT leaves existing PAT untouched.
+    let same = mcp_settings_updates(
+        "https://new.example.com",
+        Some("https://new.example.com/mcp".into()),
+        Some("".into()),
+    ).unwrap();
+    assert_eq!(same.len(), 1);
+    assert_eq!(same[0].0, SETTING_MCP_URL);
+
+    // Clearing URL clears both URL and PAT.
+    let cleared = mcp_settings_updates(
+        "https://new.example.com",
+        Some("   ".into()),
+        Some("ignored-pat".into()),
+    ).unwrap();
+    assert_eq!(cleared.len(), 2);
+    assert_eq!(cleared[0].1, serde_json::json!(""));
+    assert_eq!(cleared[1].1, serde_json::json!(""));
+
+    // Switching sync target to baidu retains external mcp_url & mcp_pat in vault_config snapshot.
+    let store = paired("https://drive.example/dav");
+    store.app_setting_set(SETTING_KIND, &"baidu").unwrap();
+    store.app_setting_set(SETTING_MCP_URL, &"https://opi.example.com").unwrap();
+    let sealed = crate::llm::encrypt_api_key("ext-pat-123").unwrap();
+    store.app_setting_set(SETTING_MCP_PAT, &sealed).unwrap();
+    let cfg = vault_config(&store).unwrap();
+    assert_eq!(cfg.remote.kind, RemoteKind::Baidu);
+    assert_eq!(cfg.mcp_url, "https://opi.example.com");
+    assert_eq!(cfg.mcp_pat, "ext-pat-123");
 }

@@ -43,6 +43,7 @@ mod memory_mcp;
 mod memory_refinement;
 mod memory_retrieval;
 mod memory_evidence;
+mod memory_write;
 mod network_info;
 mod network_proxy;
 mod ports;
@@ -344,7 +345,16 @@ pub fn run() {
             memory_retrieval::benchmark::memory_retrieval_eval_export,
             memory_ingest::local_memory_update,
             memory_ingest::local_memory_delete,
+            memory_ingest::local_memory_delete_batch,
+            memory_ingest::local_memory_filter_delete_preview,
+            memory_ingest::local_memory_delete_by_filter,
             memory_ingest::local_memory_add_user,
+            memory_write::mcp_memory_write_policy_get,
+            memory_write::mcp_memory_write_policy_set,
+            memory_write::mcp_memory_write_queue_list,
+            memory_write::mcp_memory_write_queue_resolve,
+            memory_write::mcp_memory_undo_write,
+            memory_write::mcp_memory_restore_forgotten,
             memory_ingest::memory_layer_document_update,
             memory_ingest::memory_short_term_consolidate,
             memory_ingest::memory_auto_refresh_get,
@@ -471,6 +481,7 @@ pub fn run() {
             cloud_sync::cloud_vault_get_settings,
             cloud_sync::cloud_vault_save_settings,
             cloud_sync::cloud_vault_test_connection,
+            cloud_sync::cloud_vault_probe,
             cloud_sync::cloud_vault_sync,
             cloud_sync::cloud_vault_pull,
             cloud_sync::cloud_vault_status,

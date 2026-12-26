@@ -305,7 +305,9 @@ pub(crate) fn is_plaza_memory_id(id: &str) -> bool {
 /// 工作记忆；`plaza:` 是广场获取的记忆，不属于任何注入层；`local-user-l3:`
 /// 与旧版 `local-user:` 属于长期 Profile。
 pub(crate) fn user_defined_memory_scope(id: &str) -> &'static str {
-    if id.starts_with("local-user-l2:") {
+    if id.starts_with("local-user-l1:") {
+        "l1"
+    } else if id.starts_with("local-user-l2:") {
         "l2"
     } else if is_plaza_memory_id(id) {
         "plaza"

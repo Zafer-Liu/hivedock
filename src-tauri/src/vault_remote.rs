@@ -498,6 +498,30 @@ impl WebDav {
             Some(_) => Ok(()),
         }
     }
+
+    fn probe_folder(&self) -> Result<String, String> {
+        let resp = self.send(
+            reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
+            &self.folder_url(),
+            Vec::new(),
+            vec![("Depth", "0".to_string())],
+        )?;
+        match resp.status().as_u16() {
+            200..=399 => Ok(format!("WebDAV 连接正常：目录 {} 可用，尚无信封", VAULT_FOLDER)),
+            404 => Ok(format!(
+                "WebDAV 连接正常：目录 {} 将在首次同步时创建",
+                VAULT_FOLDER
+            )),
+            409 => Err(format!(
+                "WebDAV 上级目录不存在（HTTP 409）：请先在网盘里创建父目录，或修正 WebDAV 地址"
+            )),
+            403 => Err(format!(
+                "WebDAV 服务端不允许访问目录 {}（HTTP 403）",
+                VAULT_FOLDER
+            )),
+            status => Err(format!("WebDAV 探测失败：HTTP {status}")),
+        }
+    }
 }
 
 impl Remote for WebDav {
@@ -627,31 +651,34 @@ impl Remote for WebDav {
     }
 
     fn probe(&self) -> Result<String, String> {
-        match self.get()? {
-            Some((bytes, _)) => Ok(format!(
-                "WebDAV 连接正常：已有信封 {} 字节",
-                bytes.len()
+        // 仅探测元数据（PROPFIND Depth: 0），绝不 GET 整个加密信封以免浪费流量或触发限流。
+        let resp = self.send(
+            reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
+            &self.file_url(),
+            Vec::new(),
+            vec![("Depth", "0".to_string())],
+        )?;
+        match resp.status().as_u16() {
+            200..=299 => Ok("WebDAV 连接正常：已发现远端信封".into()),
+            403 => Err(format!(
+                "WebDAV 服务端不允许这个账号访问 {}/{}（HTTP 403）：请检查该目录是否存在、账号是否有权限",
+                self.folder, VAULT_FILE
             )),
-            None => {
-                // 还没有信封时确认目录可写。
-                let resp = self.send(
-                    reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
-                    &self.folder_url(),
-                    Vec::new(),
-                    vec![("Depth", "0".to_string())],
-                );
-                match resp {
-                    Ok(r) if r.status().as_u16() < 400 => {
-                        Ok(format!("WebDAV 连接正常：目录 {} 可用，尚无信封", VAULT_FOLDER))
-                    }
-                    Ok(r) if r.status().as_u16() == 404 => Ok(format!(
-                        "WebDAV 连接正常：目录 {} 将在首次同步时创建",
-                        VAULT_FOLDER
+            404 | 409 | 410 => self.probe_folder(),
+            405 => {
+                // 个别服务拒绝在文件上发 PROPFIND，回退到 HEAD（不读取响应体，也不依赖坚果云恒为 0 的 Content-Length）。
+                let head = self.send(reqwest::Method::HEAD, &self.file_url(), Vec::new(), Vec::new())?;
+                match head.status().as_u16() {
+                    200..=299 => Ok("WebDAV 连接正常：已发现远端信封".into()),
+                    403 => Err(format!(
+                        "WebDAV 服务端不允许这个账号访问 {}/{}（HTTP 403）：请检查该目录是否存在、账号是否有权限",
+                        self.folder, VAULT_FILE
                     )),
-                    Ok(r) => Err(format!("WebDAV 探测失败：HTTP {}", r.status())),
-                    Err(e) => Err(e),
+                    404 | 409 | 410 => self.probe_folder(),
+                    status => Err(format!("WebDAV 探测失败：HTTP {status}")),
                 }
             }
+            status => Err(format!("WebDAV 探测失败：HTTP {status}")),
         }
     }
 }
@@ -971,13 +998,18 @@ impl Remote for S3 {
     }
 
     fn probe(&self) -> Result<String, String> {
-        match self.get()? {
-            Some((bytes, _)) => Ok(format!("S3 连接正常：已有信封 {} 字节", bytes.len())),
-            None => {
-                // 还没有信封：确认桶可写（HeadBucket 需要额外授权，这里用
-                // 一次不存在的对象读取来判断 404 来自桶而不是权限）。
-                Ok(format!("S3 连接正常：桶可访问，尚无信封（首次同步会创建 {VAULT_FILE}）"))
-            }
+        // 仅发 HEAD 读取元数据，避免每次探测都下载整个加密信封产生 S3 出口流量。
+        let resp = self.send(reqwest::Method::HEAD, Vec::new(), &[])?;
+        match resp.status().as_u16() {
+            200 => Ok(match resp.content_length() {
+                Some(len) => format!("S3 连接正常：已有信封 {len} 字节"),
+                None => "S3 连接正常：已发现远端信封".to_string(),
+            }),
+            404 => Ok(format!(
+                "S3 连接正常：桶可访问，尚无信封（首次同步会创建 {VAULT_FILE}）"
+            )),
+            405 => Err("S3 服务端不允许访问该对象（HTTP 405）：请给 Access Key 授权".into()),
+            status => Err(format!("探测 S3 信封失败：HTTP {status}")),
         }
     }
 }
@@ -1231,5 +1263,67 @@ mod tests {
             ..RemoteConfig::default()
         };
         assert!(open(&config).is_err());
+    }
+
+    #[test]
+    fn webdav_probe_uses_propfind_without_downloading_envelope() {
+        let server = fake_dav::Server::start();
+        let config = RemoteConfig {
+            kind: RemoteKind::WebDav,
+            url: server.url.clone(),
+            user: "me@example.com".to_string(),
+            credential: "app-password".to_string(),
+            ..RemoteConfig::default()
+        };
+        let remote = open(&config).expect("webdav remote");
+
+        // 空目录探测：不下载信封，确认目录可用。
+        let msg = remote.probe().expect("empty probe");
+        assert!(msg.contains("尚无信封"), "{msg}");
+        assert_eq!(server.get_count(), 0);
+
+        // 上传信封后再次探测：仍不得发 GET 请求。
+        match remote.put(b"envelope-payload", None).expect("put") {
+            PutOutcome::Written(_) => {}
+            other => panic!("写入应成功，实际 {other:?}"),
+        }
+        let msg = remote.probe().expect("existing probe");
+        assert!(msg.contains("已发现远端信封"), "{msg}");
+        assert_eq!(server.get_count(), 0);
+    }
+
+    #[test]
+    fn webdav_probe_rejects_409_missing_parent() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let req = String::from_utf8_lossy(&buf);
+                let first_line = req.lines().next().unwrap_or("");
+                let status = if first_line.contains(&format!("/{VAULT_FOLDER}/{VAULT_FILE}")) {
+                    "404 Not Found"
+                } else {
+                    "409 Conflict"
+                };
+                let resp = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let config = RemoteConfig {
+            kind: RemoteKind::WebDav,
+            url: format!("http://{addr}/missing-parent"),
+            user: "me@example.com".to_string(),
+            credential: "app-password".to_string(),
+            ..RemoteConfig::default()
+        };
+        let remote = open(&config).expect("webdav remote");
+        let err = remote.probe().expect_err("409 must fail probe");
+        assert!(err.contains("409"), "{err}");
     }
 }

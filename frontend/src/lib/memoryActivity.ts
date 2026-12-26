@@ -36,6 +36,9 @@ function toolLabel(tool: string, t: TFunction) {
     case 'list_memory_domains': return t(`${ns}listTopics`)
     case 'list_shared_skills': return t(`${ns}listSkills`)
     case 'read_shared_skill': return t(`${ns}readSkill`)
+    case 'save_memory':
+    case 'save_user_memory': return t(`${ns}saveMemory`)
+    case 'forget_memory': return t(`${ns}forgetMemory`)
     default: return t(`${ns}sharedAccess`)
   }
 }
@@ -78,6 +81,29 @@ function sharedContent(log: MemoryInjectionLog, t: TFunction) {
       const count = field(result, 'returned_chars')
       return { message: typeof count === 'number' && count > 0
         ? t(`${ns}sourceRead`, { count }) : t(`${ns}noSource`), text: '' }
+    }
+    case 'save_memory':
+    case 'save_user_memory': {
+      const status = textField(result, 'status')
+      const scope = textField(result, 'scope').toUpperCase() || 'L1'
+      const content = textField(result, 'content') || textField(field(exchange, 'arguments'), 'content')
+      const message = status === 'updated'
+        ? t(`${ns}saveUpdated`, { scope })
+        : status === 'deduplicated'
+          ? t(`${ns}saveDeduplicated`, { scope })
+          : status === 'pending_review'
+            ? t(`${ns}savePending`, { scope })
+            : t(`${ns}saveCreated`, { scope })
+      return { message, text: content }
+    }
+    case 'forget_memory': {
+      const status = textField(result, 'status')
+      const deleted = textField(result, 'deleted_content') || textField(result, 'target_content')
+      const reason = textField(result, 'reason')
+      const message = status === 'pending_review'
+        ? t(`${ns}forgetPending`)
+        : t(`${ns}forgetDone`)
+      return { message, text: [deleted, reason && `${t(`${ns}reasonPrefix`)}${reason}`].filter(Boolean).join('\n') }
     }
     default: return completed
   }

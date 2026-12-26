@@ -397,10 +397,15 @@ pub(crate) fn search_semantic_l1_interactive(
     query: &str,
     limit: u32,
     domains: Option<&[String]>,
+    date_range: Option<&crate::memory_retrieval::date_filter::DateRange>,
+    memory_types: Option<&[String]>,
+    soft_user_domain_bypass: bool,
     budget: &crate::memory_retrieval::RecallBudget,
 ) -> Result<SemanticRecall, String> {
     if let Some(config) = semantic_config_read_raw(telemetry)? {
-        let result = local_semantic::search_interactive(telemetry, config, query, limit, domains, budget)?;
+        let result = local_semantic::search_interactive(
+            telemetry, config, query, limit, domains, date_range, memory_types, soft_user_domain_bypass, budget,
+        )?;
         if result.pending.unwrap_or(0) > 0 || result.mode == "local_fallback_runtime" {
             queue_interactive_index(telemetry.clone(), result.mode == "local_fallback_runtime");
         }

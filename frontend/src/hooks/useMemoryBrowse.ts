@@ -32,9 +32,12 @@ function useSource<S>(source: Source<S>, active: boolean): S {
   return snapshot
 }
 
-function statsSection(domainId: string) {
+function statsSection(domainId: string, memoryType: string) {
   return createBrowseSection<LocalMemoryStats | null>(null, () => timeStartupPhase('memory_stats', () =>
-    invoke<LocalMemoryStats>('local_memory_browse_stats', { domainId })))
+    invoke<LocalMemoryStats>('local_memory_browse_stats', {
+      domainId,
+      memoryType: memoryType === ALL ? null : memoryType,
+    })))
 }
 
 function createPageLabeler(domains: MemoryDomainItem[]) {
@@ -54,19 +57,24 @@ function createPageLabeler(domains: MemoryDomainItem[]) {
 }
 
 /** Inventory revision starts a new snapshot; importance revision only refreshes badges on loaded rows. */
-export function useMemoryBrowse(domainId: string, active: boolean, revision: number, domains: MemoryDomainItem[], importanceRevision = 0) {
+export function useMemoryBrowse(domainId: string, memoryType: string, active: boolean, revision: number, domains: MemoryDomainItem[], importanceRevision = 0) {
   const visible = useDocumentVisible()
   const enabled = active && visible
   const library = useMemo(() => ({
     revision,
-    stats: statsSection(ALL),
+    stats: statsSection(ALL, ALL),
     custom: createBrowseSection<MemoryItem[]>([], () => invoke<MemoryItem[]>('local_memory_user_items')),
   }), [revision])
   const scope = useMemo(() => {
-    const stats = domainId === ALL ? library.stats : statsSection(domainId)
+    const stats = domainId === ALL && memoryType === ALL ? library.stats : statsSection(domainId, memoryType)
     const inventory = createMemoryBrowseInventory({
       fetchPage: (cursor, limit) => timeStartupPhase('memory_l1', () =>
-        invoke<MemoryBrowsePage>('local_memory_browse_page', { domainId, cursor, limit })),
+        invoke<MemoryBrowsePage>('local_memory_browse_page', {
+          domainId,
+          memoryType: memoryType === ALL ? null : memoryType,
+          cursor,
+          limit,
+        })),
       fetchImportance: memoryIds => timeStartupPhase('memory_importance', () =>
         invoke<MemoryImportance[]>('memory_importance_list', { memoryIds })),
       onEmptyFirstPage: () => recordStartupPhase('memory_importance', 0),
@@ -77,7 +85,7 @@ export function useMemoryBrowse(domainId: string, active: boolean, revision: num
       },
     })
     return { stats, inventory }
-  }, [domainId, library])
+  }, [domainId, memoryType, library])
 
   const inventory = useSource(scope.inventory, enabled)
   const globalStats = useSource(library.stats, enabled)

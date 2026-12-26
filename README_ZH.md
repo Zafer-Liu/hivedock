@@ -65,7 +65,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 - **🧬 共享记忆（L0 → L3）、自动梦境巩固与实时蜂巢拓扑**：跨 11+ 客户端采集与检索会话记忆，沉淀可检索事实、近 30 天工作记忆与人工把关的长期 Profile，支持默认关闭的后台 **Memory Dreaming** 自动记忆巩固（每日预算、失败退避重试与全自动/审阅模式），内置由真实采集/注入事件驱动的「蜜蜂采集分发蜂巢拓扑」与「记忆蜂巢」领域视图，并通过 Hook 与内置 `hivedock-memory` MCP 注入到所有已接入 Agent。
 - **📚 共享 Skill 装备库与蜂巢广场（Hive Plaza）**：集中扫描、对比、发布与装备 `SKILL.md` 技能，支持内容哈希漂移检测、一键回滚、精选技能市场，以及用于发现、获取、发布社区与官方 Skill 卡片的 **Hive Plaza**（按主题安装并仅同步到指定客户端）。
 - **🔌 统一 MCP 中枢**：一处维护服务配置，一键分发至 10+ 客户端原生格式，支持工具发现与本机调用观测（Prompt 与工具内容绝不离机）。
-- **🧰 开发者工具箱**：真实 Token 用量统计、端口占用清理、实时网络与代理测速、可视化环境变量编辑、配置备份与 AES-256-GCM 端到端加密云同步；支持中英文、HiveDock 招牌主题（`hive-light` / `hive-dark`）与 Fluent 明暗界面。
+- **🧰 开发者工具箱**：真实 Token 用量统计、端口占用清理、实时网络与代理测速、可视化环境变量编辑、配置备份与 AES-256-GCM 端到端加密云同步（支持自部署 **云端 Remote MCP**，见 [部署指南](./vault/DEPLOY_GUIDE.md)）；支持中英文、HiveDock 招牌主题（`hive-light` / `hive-dark`）与 Fluent 明暗界面。
 - **📖 独立官网与帮助文档中心**：交互式原理演示与原应用内全部 15 篇中英双语帮助说明已整合上线至 **[easysi.si](https://easysi.si)**（[帮助文档直达](https://easysi.si/docs)）。
 
 ---
@@ -101,6 +101,7 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 - [记忆中心](#记忆中心)
   - [实时蜂巢采集与分发拓扑](#蜂巢拓扑)
   - [记忆原理深入：L0–L3](#记忆原理深入)
+  - [云保险库与云端 Remote MCP](#云端-mcp)（[部署指南](./vault/DEPLOY_GUIDE.md)）
 - [Skill 管理](#skills)
   - [Skill 原理深入：扫描 → 发布 → 装备](#skill原理深入)
 - [MCP 连接中心](#mcp-服务器中心)
@@ -225,22 +226,25 @@ https://github.com/user-attachments/assets/36484416-8366-49db-ab9a-96eec78c5020
 
 在「近 30 天工作记忆」或「长期 Profile」卡片下手写补充记忆：只有用户能删改，自动清洗不会碰它们，且始终注入。
 
-### ☁️ 云保险库 —— 跨设备同步（可选）
+<a id="云端-mcp"></a>
 
-多台设备共享同一份大脑：
+### ☁️ 云保险库与云端 Remote MCP（可选）
 
-- 同步范围：L2 / L3 已发布文档 + 用户自定义记忆 + 用量统计。WebDAV、S3 和百度网盘还将全部自动提取的 L1 记忆按**设备维度只读镜像**共享，包含“仅本会话”、短期与长期记忆并保留原标签。每台设备只写自己的聚合，对端的删除与重整理随之传播，镜像不重复上传
-- 领域分类随记忆同步；WebDAV / S3 另同步独立标签目录，包含尚未关联记忆的自定义标签、名称、说明、别名与启用状态。重命名按更新时间合并，删除标记防止旧标签复活；旧版无标签载荷不会清空已有分类
-- 显式用户状态跨设备合并：置顶按时间戳取最新一票，召回次数按设备累加；接收端对镜像记忆的重新分类会回传给来源端并收敛
-- L2 / L3 的来源证据（来源引用、来源数量、时间窗口、发布时间）随正文同步；自定义记忆保留原始事件时间与创建时间
-- 跨设备恢复（ZIP 导入）会轮换云端设备身份并让旧身份退休，避免两台机器争用同一个单写者聚合对象
-- 可选同步模型配置（WebDAV/S3；设置 → 云端记忆库 → 同步模型配置，默认关闭）：连接、Key、决策模型与语义嵌入配置跨设备共享；Key 在传输中由同步密码加密，落地时用本机系统密钥重新封存，不以明文离开设备
-- 不设置应用内同步数据大小上限，记忆与用量统计不再因超过固定阈值而被整批跳过
-- **AES-256-GCM 端到端加密**：密钥派生自同步密码、不落盘，服务端只存密文、对内容零理解
-- CAS 冲突检测、增量拉取、墓碑删除；本地 SQLite 永远权威，云端不可达不影响注入
-- 同步目标可选自建服务端、WebDAV 网盘、S3 对象存储或**百度网盘**。在「设置 → 云端记忆库 → 百度网盘」获取百度授权，粘贴刷新令牌，点「一键部署」并选择个人工具目录。应用安装本机 OpenList 并挂载网盘，保存设置后即可同步。
-- 百度网盘的已有部署继续使用 `/VibeAssistant/agent-manager/vault.amv`。未绑定的设备也能识别唯一存在的 `/HiveDock/vault.amv`；发现两份时会暂停同步，不自动挑选。新路径的首次创建及旧库迁移须等真实网关的切换验收通过后再启用。每台设备仍需授权同一账号并使用相同的同步密码。
-- 单文件自部署服务端，开源在 [`vault/`](vault/README.md)：支持 Docker / Railway / 香橙派 + Tailscale
+多台设备共享同一份大脑，并让手机端与远程 AI 客户端（Google Gemini、Cherry Studio、RikkaHub、OpenWebUI、iOS 快捷指令等）在桌面端关机时也能直接读写记忆：
+
+- **云端 Remote MCP（Streamable HTTP `/mcp`）与 REST 接口**：提供 `get_session_context`、`get_user_profile`、`list_memory_domains`、`recall_memory`、`save_memory`、`forget_memory` 工具，以及 `/memory/context`、`/memory/profile`、`/memory/domains`、`/memory/recall`、`/memory/save`、`/memory/forget`。支持单用户 **OAuth 2.1**（RFC 9728 / RFC 8414 / 动态注册 / PKCE `S256` 与静态机密 Client ID/Secret）及 **Bearer PAT** 认证（OAuth Token 仅限访问 `/mcp` 与 `/memory/*`，隔离 `/objects*`、`/tombstones` 与 `/vault/upstream/sync`）。
+- **双模式兼容（方案一直连 + 方案二网盘桥接）**：
+  - **方案一（`server` 直连）**：桌面端直接与 `agent-manager-vault`（`/objects` CAS）同步，延迟最低。
+  - **方案二（`baidu` / `webdav` / `s3` + 上游信封桥接）**：桌面端继续向百度网盘 / WebDAV / S3 同步加密信封 `vault.amv`（`AMVAULT1`），香橙派或云端 `vault` 通过 `VAULT_UPSTREAM_KIND=webdav|file` 双向合并该信封（ETag 跳过、`If-Match` 防覆盖、写入 1s 防抖回写）；桌面端支持可选关联该外部云端 MCP（推送后主动通知立即拉取并在记忆中心展示状态）。
+- **混合语义检索、双维度正交过滤与优先级排序**：可选 OpenAI 兼容 Embedding，内置 **SQLite 持久化向量缓存**、后台协同预热与单次查询预算（`VAULT_EMBEDDING_QUERY_BUDGET`）；`recall_memory` 支持 `domains` × `memory_types`、`date_from`/`date_to` 按日期过滤，省略或留空 `query` 可按时间倒序浏览（`recent_browse` / `date_only_browse`）；`save_memory` 写入的 `constraint`/`preference` 默认进 `l3` 并自动置顶。
+- **桌面端实时状态指示与三步诊断**：顶栏内置云保险库与云端 MCP 状态胶囊，支持连通性 / 凭据 / MCP 握手诊断及移动端地址一键复制（方案一每 60s 可见窗口轻量探活；方案二按需探测以免触发网盘限流）。
+- 同步范围：L2 / L3 已发布文档（含来源证据）+ 用户自定义记忆 + 用量统计。WebDAV、S3 和百度网盘还将全部自动提取的 L1 记忆按**设备维度只读镜像**共享，包含“仅本会话”、短期与长期记忆并保留原标签。每台设备只写自己的聚合，对端的删除与重整理随之传播，镜像不重复上传。
+- 领域分类随记忆同步；WebDAV / S3 另同步独立标签目录，显式用户状态（置顶/召回）与镜像重新分类跨设备合并；跨设备恢复（ZIP 导入）自动轮换设备身份。可选同步模型配置（默认关闭），传输中由同步密码加密。
+- **AES-256-GCM 端到端加密**：密钥派生自同步密码、不落盘；默认零知识盲存，配置 `VAULT_SYNC_PASSWORD` 后开启服务端托管解密以支持手机端免传 `X-Vault-Key`。
+- **百度网盘**：在「设置 → 云端记忆库 → 百度网盘」获取授权并粘贴刷新令牌，点「一键部署」选择个人工具目录（多设备请各自申请独立 `refresh_token`，避免 OpenList 轮换互顶）。已有部署继续使用 `/VibeAssistant/agent-manager/vault.amv`；未绑定设备可识别唯一存在的 `/HiveDock/vault.amv`，同时存在两份时会暂停同步。
+- **完整文档索引**：
+  - **[📖 云端 MCP 详细部署指南（`vault/DEPLOY_GUIDE.md`）](./vault/DEPLOY_GUIDE.md)** — 涵盖 Linux VPS（Docker + Caddy / Nginx / `systemd`）、Railway、Render、Fly.io、Cloud Run、香橙派/树莓派（共用反代、单卡 NPU 向量调优、避开 `tmpfs` `/var/log` 持久化日志与轮转）、Tailscale / Cloudflare Tunnel、双模式一键切换与排错表。
+  - **[服务端接口与环境变量说明（`vault/README.md`）](./vault/README.md)** — API 契约、环境变量与单元测试。
 
 ---
 

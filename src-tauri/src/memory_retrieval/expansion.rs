@@ -119,10 +119,14 @@ fn pattern(term: &str) -> String {
 }
 
 fn search(
-    store: &TelemetryStore, variant: &Variant, domains: Option<&[String]>, budget: &RecallBudget,
+    store: &TelemetryStore, variant: &Variant, domains: Option<&[String]>,
+    date_range: Option<&super::date_filter::DateRange>,
+    memory_types: Option<&[String]>, soft_user_domain_bypass: bool,
+    budget: &RecallBudget,
 ) -> Result<Vec<LocalMemory>, String> {
     budget.remaining()?;
     if domains.is_some_and(|scope| scope.is_empty()) { return Ok(Vec::new()); }
+    if memory_types.is_some_and(|items| items.is_empty()) { return Ok(Vec::new()); }
     let mut parameters = vec![pattern(&variant.replacement)];
     let mut conditions = vec!["m.memory LIKE ? ESCAPE '\\'".to_string()];
     for anchor in &variant.required {
@@ -131,8 +135,30 @@ fn search(
     }
     if let Some(scope) = domains {
         let placeholders = vec!["?"; scope.len()].join(",");
-        conditions.push(format!("EXISTS (SELECT 1 FROM local_memory_domains md WHERE md.memory_id=m.id AND md.domain_id IN ({placeholders}))"));
+        let exists = format!("EXISTS (SELECT 1 FROM local_memory_domains md WHERE md.memory_id=m.id AND md.domain_id IN ({placeholders}))");
+        if soft_user_domain_bypass {
+            conditions.push(format!("((m.user_defined = 1 AND m.id NOT LIKE 'plaza:%') OR {exists})"));
+        } else {
+            conditions.push(exists);
+        }
         parameters.extend(scope.iter().cloned());
+    }
+    if let Some(items) = memory_types {
+        let expanded = crate::telemetry_store::expand_memory_type_sql_values(items);
+        let placeholders = vec!["?"; expanded.len()].join(",");
+        conditions.push(format!("lower(m.memory_type) IN ({placeholders})"));
+        parameters.extend(expanded.into_iter().map(str::to_string));
+    }
+    if let Some(range) = date_range {
+        let (from_sql, to_sql) = range.sql_window();
+        if let Some(from_bound) = from_sql {
+            conditions.push("COALESCE(NULLIF(m.event_time, ''), m.updated_at) >= ?".into());
+            parameters.push(from_bound);
+        }
+        if let Some(to_bound) = to_sql {
+            conditions.push("COALESCE(NULLIF(m.event_time, ''), m.updated_at) < ?".into());
+            parameters.push(to_bound);
+        }
     }
     let sql = format!(
         "SELECT m.id,m.memory,m.memory_type,m.durability,m.user_defined,m.updated_at,m.event_time
@@ -147,6 +173,11 @@ fn search(
             budget.remaining()?;
             let Some(row) = rows.next().map_err(|error| error.to_string())? else { break };
             let memory: String = row.get(1).map_err(|error| error.to_string())?;
+            let last_update_at: String = row.get(5).map_err(|error| error.to_string())?;
+            let event_time: Option<String> = row.get(6).map_err(|error| error.to_string())?;
+            if let Some(range) = date_range {
+                if !range.matches(event_time.as_deref(), &last_update_at) { continue; }
+            }
             // LIKE only prefilters. Every retained condition must match its
             // own identity, including numbers, negation and technical names.
             let lower = memory.to_lowercase();
@@ -157,8 +188,8 @@ fn search(
                 memory_type: row.get(2).map_err(|error| error.to_string())?,
                 durability: row.get(3).map_err(|error| error.to_string())?,
                 user_defined: row.get::<_, i64>(4).map_err(|error| error.to_string())? != 0,
-                last_update_at: row.get(5).map_err(|error| error.to_string())?,
-                event_time: row.get(6).map_err(|error| error.to_string())?,
+                last_update_at,
+                event_time,
                 score: Some(0.35),
             });
         }
@@ -167,7 +198,10 @@ fn search(
 }
 
 pub(super) fn backfill(
-    store: &TelemetryStore, query: &str, domains: Option<&[String]>, existing: &mut Vec<LocalMemory>,
+    store: &TelemetryStore, query: &str, domains: Option<&[String]>,
+    date_range: Option<&super::date_filter::DateRange>,
+    memory_types: Option<&[String]>, soft_user_domain_bypass: bool,
+    existing: &mut Vec<LocalMemory>,
     candidate_limit: usize, budget: &RecallBudget,
 ) -> Diagnostics {
     let variants = variants(query);
@@ -182,7 +216,7 @@ pub(super) fn backfill(
     for variant in variants {
         if bounded.remaining().is_err() { diagnostics.status = "budget_exhausted"; break; }
         diagnostics.searched += 1;
-        match search(store, &variant, domains, &bounded) {
+        match search(store, &variant, domains, date_range, memory_types, soft_user_domain_bypass, &bounded) {
             Ok(results) => for memory in results {
                 if !existing_ids.contains(memory.id.as_str()) { additions.entry(memory.id.clone()).or_insert(memory); }
             },

@@ -365,6 +365,13 @@ pub(super) fn push_l1(
         .collect();
     for item in &items {
         let key = format!("l1-user:{}", item.id);
+        let pinned = store
+            .find_l1_memory_by_id(&item.id)
+            .ok()
+            .flatten()
+            .map(|(_, _, p)| p)
+            .filter(|&p| p);
+        let source = (item.source != "user" && !item.source.is_empty()).then(|| item.source.clone());
         let payload = L1Payload {
             content: item.memory.clone(),
             memory_type: item.memory_type.clone(),
@@ -372,6 +379,8 @@ pub(super) fn push_l1(
             domains: item.domains.clone(),
             event_time: item.event_time.clone(),
             created_at: Some(item.created_at.clone()),
+            pinned,
+            source,
         };
         let plain = serde_json::to_string(&payload).unwrap_or_default();
         let local_hash = sha256_hex(plain.as_bytes());
@@ -499,7 +508,7 @@ pub(super) fn push_usage(
     match payloads {
         Ok(payloads) => for (prefix, plain) in payloads {
             let key = format!("{prefix}:{}", device.replace(':', "-"));
-            push_usage_payload(store, client, url, pat, device, vault_key_bytes, report, &key, &plain);
+            push_blob_payload(store, client, url, pat, device, vault_key_bytes, report, &key, &plain, true);
         },
         Err(error) => report.errors.push(format!("用量导出失败：{error}")),
     }
@@ -516,19 +525,34 @@ pub(super) fn push_usage_payload(
     key: &str,
     plain: &[u8],
 ) {
+    push_blob_payload(store, client, url, pat, device, vault_key_bytes, report, key, plain, key != USAGE_PRICING_KEY);
+}
+
+pub(super) fn push_blob_payload(
+    store: &TelemetryStore,
+    client: &reqwest::blocking::Client,
+    url: &str,
+    pat: &str,
+    device: &str,
+    vault_key_bytes: &[u8; 32],
+    report: &mut CloudSyncReport,
+    key: &str,
+    plain: &[u8],
+    allow_force_overwrite: bool,
+) {
     let local_hash = sha256_hex(plain);
-    if let Some((_, Some(hash), state, _)) = store.cloud_sync_meta_row(&key).ok().flatten() {
+    if let Some((_, Some(hash), state, _)) = store.cloud_sync_meta_row(key).ok().flatten() {
         if hash == local_hash && state == "clean" {
             return;
         }
     }
     let base_revision = store
-        .cloud_sync_meta_row(&key)
+        .cloud_sync_meta_row(key)
         .ok()
         .flatten()
         .map(|(rev, _, _, _)| rev)
         .unwrap_or(0);
-    let blob = match vault_encrypt(vault_key_bytes, &plain) {
+    let blob = match vault_encrypt(vault_key_bytes, plain) {
         Ok(b) => b,
         Err(e) => {
             report.errors.push(format!("{key}: {e}"));
@@ -555,12 +579,12 @@ pub(super) fn push_usage_payload(
                 .ok()
                 .and_then(|v| v["revision"].as_i64())
                 .unwrap_or(base_revision);
-            let _ = store.cloud_sync_meta_set(&key, rev, Some(&local_hash), "clean");
+            let _ = store.cloud_sync_meta_set(key, rev, Some(&local_hash), "clean");
             report.pushed += 1;
         }
-        // Per-device usage objects are single-writer. Pricing is shared: on
-        // a stale CAS, pull the winning revision and re-merge next sync.
-        Ok(r) if r.status().as_u16() == 409 && key != USAGE_PRICING_KEY => {
+        // Single-writer objects overwrite on stale CAS; shared objects
+        // (pricing, domain catalog) pull and re-merge on the next round.
+        Ok(r) if r.status().as_u16() == 409 && allow_force_overwrite => {
             let current_rev = r
                 .json::<serde_json::Value>()
                 .ok()
@@ -586,19 +610,177 @@ pub(super) fn push_usage_payload(
                         .ok()
                         .and_then(|v| v["revision"].as_i64())
                         .unwrap_or(current_rev);
-                    let _ = store.cloud_sync_meta_set(&key, rev, Some(&local_hash), "clean");
+                    let _ = store.cloud_sync_meta_set(key, rev, Some(&local_hash), "clean");
                     report.pushed += 1;
                 }
                 Ok(r) => report
                     .errors
-                    .push(format!("{key}: 用量推送失败 HTTP {}", r.status())),
-                Err(e) => report.errors.push(format!("{key}: 用量推送失败 {e}")),
+                    .push(format!("{key}: 推送失败 HTTP {}", r.status())),
+                Err(e) => report.errors.push(format!("{key}: 推送失败 {e}")),
             }
+        }
+        Ok(r) if r.status().as_u16() == 409 => {
+            report.skipped += 1;
         }
         Ok(r) => report
             .errors
-            .push(format!("{key}: 用量推送失败 HTTP {}", r.status())),
-        Err(e) => report.errors.push(format!("{key}: 用量推送失败 {e}")),
+            .push(format!("{key}: 推送失败 HTTP {}", r.status())),
+        Err(e) => report.errors.push(format!("{key}: 推送失败 {e}")),
+    }
+}
+
+/// Push extracted L1 aggregate, provenance, user state, tag overrides, retired
+/// device cleanups, domain catalog, and automatic deletion tombstones so a
+/// self-hosted `vault/` server stays in parity with envelope mode.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_memory_metadata_and_extracted(
+    store: &TelemetryStore,
+    client: &reqwest::blocking::Client,
+    url: &str,
+    pat: &str,
+    device: &str,
+    vault_key_bytes: &[u8; 32],
+    may_push_shared: bool,
+    report: &mut CloudSyncReport,
+) {
+    let safe_device = device.replace(':', "-");
+
+    // L2/L3 provenance objects.
+    for layer in SYNC_LAYERS {
+        let key = format!("{layer}:provenance");
+        match store.cloud_layer_provenance(layer) {
+            Ok(Some(provenance)) => match serde_json::to_vec(&provenance) {
+                Ok(plain) => push_blob_payload(
+                    store, client, url, pat, device, vault_key_bytes, report, &key, &plain, true,
+                ),
+                Err(e) => report.errors.push(format!("{key}: 序列化失败 {e}")),
+            },
+            Ok(None) => {}
+            Err(e) => report.errors.push(format!("{key}: {e}")),
+        }
+    }
+
+    // All extracted L1 memories (including session scope) + deletion tombstones.
+    match store.extracted_l1_sync_snapshot() {
+        Ok(snapshot) => {
+            let agg_key = format!("l1-auto-agg:{safe_device}");
+            let previously_tracked = store.cloud_sync_meta_row(&agg_key).ok().flatten().is_some();
+            if !snapshot.memories.is_empty() || previously_tracked {
+                match serde_json::to_vec(&snapshot.memories) {
+                    Ok(plain) => push_blob_payload(
+                        store, client, url, pat, device, vault_key_bytes, report, &agg_key, &plain, true,
+                    ),
+                    Err(e) => report.errors.push(format!("{agg_key}: 序列化失败 {e}")),
+                }
+            }
+            let mut tomb_keys: Vec<String> = snapshot
+                .deleted_ids
+                .into_iter()
+                .map(|id| format!("l1-auto:{id}"))
+                .filter(|key| store.cloud_sync_meta_row(key).ok().flatten().is_none())
+                .collect();
+            tomb_keys.sort();
+            if !tomb_keys.is_empty() {
+                let body = serde_json::json!({
+                    "keys": tomb_keys,
+                    "device_id": device,
+                });
+                match client
+                    .post(format!("{url}/tombstones"))
+                    .bearer_auth(pat)
+                    .header("x-device-id", device)
+                    .json(&body)
+                    .send()
+                {
+                    Ok(resp) if resp.status().is_success() => {
+                        let rev = resp
+                            .json::<serde_json::Value>()
+                            .ok()
+                            .and_then(|v| v["revision"].as_i64())
+                            .unwrap_or(0);
+                        for key in &tomb_keys {
+                            let _ = store.cloud_sync_meta_set(key, rev, None, "clean");
+                        }
+                        report.pushed += tomb_keys.len() as u32;
+                    }
+                    // Older vault servers lack POST /tombstones; stay compatible.
+                    Ok(resp) if resp.status().as_u16() == 404 => {}
+                    Ok(resp) => report
+                        .errors
+                        .push(format!("l1-auto tombstones: 推送失败 HTTP {}", resp.status())),
+                    Err(e) => report
+                        .errors
+                        .push(format!("l1-auto tombstones: 推送失败 {e}")),
+                }
+            }
+        }
+        Err(e) => report.errors.push(format!("读取 L1 一致性快照失败：{e}")),
+    }
+
+    // Per-device user state (pin / recall_count).
+    let state_key = format!("user-state:{safe_device}");
+    match store.cloud_user_state() {
+        Ok(entries) => {
+            let tracked = store.cloud_sync_meta_row(&state_key).ok().flatten().is_some();
+            if !entries.is_empty() || tracked {
+                match serde_json::to_vec(&entries) {
+                    Ok(plain) => push_blob_payload(
+                        store, client, url, pat, device, vault_key_bytes, report, &state_key, &plain, true,
+                    ),
+                    Err(e) => report.errors.push(format!("{state_key}: 序列化失败 {e}")),
+                }
+            }
+        }
+        Err(e) => report.errors.push(format!("{state_key}: {e}")),
+    }
+
+    // Per-device receiver-side tag overrides.
+    let retag_key = format!("tag-overrides:{safe_device}");
+    match store.cloud_tag_overrides() {
+        Ok(entries) => {
+            let tracked = store.cloud_sync_meta_row(&retag_key).ok().flatten().is_some();
+            if !entries.is_empty() || tracked {
+                match serde_json::to_vec(&entries) {
+                    Ok(plain) => push_blob_payload(
+                        store, client, url, pat, device, vault_key_bytes, report, &retag_key, &plain, true,
+                    ),
+                    Err(e) => report.errors.push(format!("{retag_key}: 序列化失败 {e}")),
+                }
+            }
+        }
+        Err(e) => report.errors.push(format!("{retag_key}: {e}")),
+    }
+
+    // Retired device identities (after ZIP restore): publish empty arrays.
+    let empty_hash = sha256_hex(b"[]");
+    for retired in retired_devices(store) {
+        let safe = retired.replace(':', "-");
+        for prefix in ["l1-auto-agg", "user-state", "tag-overrides"] {
+            let key = format!("{prefix}:{safe}");
+            let needs_clear = store
+                .cloud_sync_meta_row(&key)
+                .ok()
+                .flatten()
+                .is_some_and(|(_, hash, _, _)| hash.as_deref() != Some(empty_hash.as_str()));
+            if needs_clear {
+                push_blob_payload(
+                    store, client, url, pat, device, vault_key_bytes, report, &key, b"[]", true,
+                );
+            }
+        }
+    }
+
+    // Shared domain catalog (never force-overwrite on 409; next pull merges).
+    if may_push_shared {
+        match store.cloud_domain_catalog() {
+            Ok(catalog) => match serde_json::to_vec(&catalog) {
+                Ok(plain) => push_blob_payload(
+                    store, client, url, pat, device, vault_key_bytes, report, DOMAIN_CATALOG_KEY, &plain, false,
+                ),
+                Err(e) => report.errors.push(format!("{DOMAIN_CATALOG_KEY}: 序列化失败 {e}")),
+            },
+            Err(e) => report.errors.push(format!("{DOMAIN_CATALOG_KEY}: {e}")),
+        }
     }
 }
 
@@ -1374,6 +1556,9 @@ pub(super) fn apply_remote_l1(
         report.errors.push(format!("l1-user:{id}: 落地失败 {e}"));
         return false;
     }
+    if payload.pinned == Some(true) {
+        let _ = store.set_memory_pinned(&id, true);
+    }
     let _ = store.cloud_sync_meta_set(&obj.key, obj.revision, Some(&obj.content_hash), "clean");
     let _ = store.cloud_sync_snapshot_set(
         &obj.key,
@@ -1402,11 +1587,12 @@ pub(super) fn run_sync(store: &TelemetryStore) -> Result<CloudSyncReport, String
     if config.remote.kind != RemoteKind::Server {
         return run_sync_envelope(store, &config);
     }
-    let url = config.remote.url.trim().trim_end_matches('/').to_string();
+    let raw_url = config.remote.url.trim();
     let pat = config.remote.credential.clone();
-    if url.is_empty() || pat.is_empty() {
+    if raw_url.is_empty() || pat.is_empty() {
         return Err("云端记忆库未配置服务端 URL 或 PAT".into());
     }
+    let url = normalize_server_url(raw_url)?.1;
     let key = vault_key(&config.password);
     let client = http_client();
     let device = device_id(store);
@@ -1438,6 +1624,16 @@ pub(super) fn run_sync(store: &TelemetryStore) -> Result<CloudSyncReport, String
         );
     }
     push_l1(store, &client, &url, &pat, &device, &key, &mut report);
+    push_memory_metadata_and_extracted(
+        store,
+        &client,
+        &url,
+        &pat,
+        &device,
+        &key,
+        may_push_pricing,
+        &mut report,
+    );
     push_usage(store, &client, &url, &pat, &device, &key, &mut report);
     if may_push_pricing {
         match store.usage_pricing_payload() {
@@ -1467,11 +1663,12 @@ pub(super) fn run_pull_only(store: &TelemetryStore) -> Result<CloudSyncReport, S
     if config.remote.kind != RemoteKind::Server {
         return run_pull_envelope(store, &config);
     }
-    let url = config.remote.url.trim().trim_end_matches('/').to_string();
+    let raw_url = config.remote.url.trim();
     let pat = config.remote.credential.clone();
-    if url.is_empty() || pat.is_empty() {
+    if raw_url.is_empty() || pat.is_empty() {
         return Err("云端记忆库未配置服务端 URL 或 PAT".into());
     }
+    let url = normalize_server_url(raw_url)?.1;
     let mut report = CloudSyncReport {
         pushed: 0,
         pulled: 0,
@@ -1487,7 +1684,7 @@ pub(super) fn run_pull_only(store: &TelemetryStore) -> Result<CloudSyncReport, S
     pull(
         store,
         &http_client(),
-        url.trim().trim_end_matches('/'),
+        &url,
         &pat,
         &vault_key(&config.password),
         &mut report,

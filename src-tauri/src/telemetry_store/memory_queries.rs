@@ -56,8 +56,35 @@ const MEMORY_COLUMNS: &str = "m.id, m.memory, m.memory_type, m.durability, m.use
 const MEMORY_ORDER: &str = "m.user_defined DESC, m.updated_at DESC, m.id DESC";
 // Start a scoped read from registered membership IDs. IN counts an item once
 // even when multiple assignment sources link it to the same topic.
-const DOMAIN_FILTER: &str = "WHERE m.id IN (SELECT md.memory_id FROM local_memory_domains md
+const DOMAIN_FILTER: &str = "m.id IN (SELECT md.memory_id FROM local_memory_domains md
                                             JOIN memory_domains d ON d.id = md.domain_id WHERE d.id = ?)";
+
+fn normalize_browse_memory_type(memory_type: Option<&str>) -> Result<Option<&'static str>, String> {
+    let Some(raw) = memory_type.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "fact" | "conversation" => Ok(Some("fact")),
+        "decision" => Ok(Some("decision")),
+        "constraint" => Ok(Some("constraint")),
+        "preference" | "preference_candidate" | "profile" => Ok(Some("preference_candidate")),
+        "open_item" => Ok(Some("open_item")),
+        "summary" => Ok(Some("summary")),
+        other => Err(format!("无效的记忆类型筛选：{other}")),
+    }
+}
+
+fn browse_memory_type_sql(canonical: &str) -> &'static str {
+    match canonical {
+        "preference_candidate" => "lower(m.memory_type) IN ('preference_candidate', 'preference', 'profile')",
+        "fact" => "lower(m.memory_type) IN ('fact', 'conversation')",
+        "decision" => "lower(m.memory_type) = 'decision'",
+        "constraint" => "lower(m.memory_type) = 'constraint'",
+        "open_item" => "lower(m.memory_type) = 'open_item'",
+        "summary" => "lower(m.memory_type) = 'summary'",
+        _ => "1",
+    }
+}
 
 fn local_memory_row(row: &Row<'_>) -> rusqlite::Result<LocalMemory> {
     Ok(LocalMemory {
@@ -111,7 +138,7 @@ fn local_memory_page_on(
     limit: Option<u32>,
 ) -> Result<MemoryPage, String> {
     let transaction = conn.unchecked_transaction().map_err(|error| error.to_string())?;
-    let page = inventory_page(&transaction, None, cursor, limit)?;
+    let page = inventory_page(&transaction, None, None, cursor, limit)?;
     transaction.commit().map_err(|error| error.to_string())?;
     Ok(page)
 }
@@ -130,6 +157,7 @@ fn parse_cursor_revision(value: &str) -> Result<i64, String> {
 fn inventory_page(
     conn: &Connection,
     domain: Option<&str>,
+    memory_type: Option<&str>,
     cursor: Option<&MemoryPageCursor>,
     limit: Option<u32>,
 ) -> Result<MemoryPage, String> {
@@ -147,11 +175,18 @@ fn inventory_page(
     }
 
     let mut bindings: Vec<&dyn ToSql> = Vec::with_capacity(5);
-    let filter = if let Some(id) = &domain {
+    let mut clauses: Vec<&str> = Vec::with_capacity(3);
+    if let Some(id) = &domain {
         bindings.push(id);
-        DOMAIN_FILTER
+        clauses.push(DOMAIN_FILTER);
+    }
+    if let Some(canonical_type) = memory_type {
+        clauses.push(browse_memory_type_sql(canonical_type));
+    }
+    let filter = if clauses.is_empty() {
+        "WHERE 1".to_string()
     } else {
-        "WHERE 1"
+        format!("WHERE {}", clauses.join(" AND "))
     };
     let after = if let Some(key) = cursor {
         bindings.extend_from_slice(&[&key.user_defined, &key.updated_at, &key.id]);
@@ -186,6 +221,8 @@ fn inventory_page(
 #[serde(deny_unknown_fields)]
 pub struct MemoryBrowseCursor {
     domain_id: String,
+    #[serde(default)]
+    memory_type: Option<String>,
     links_revision: String,
     position: MemoryPageCursor,
 }
@@ -205,25 +242,43 @@ fn browse_domain(domain_id: &str) -> Option<&str> {
 pub async fn local_memory_browse_page(
     state: tauri::State<'_, TelemetryStore>,
     domain_id: String,
+    memory_type: Option<String>,
     cursor: Option<MemoryBrowseCursor>,
     limit: Option<u32>,
 ) -> Result<MemoryBrowsePage, String> {
     let store = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.with_read_connection(|conn| local_memory_browse_page_on(conn, &domain_id, cursor.as_ref(), limit))
+        store.with_read_connection(|conn| {
+            local_memory_browse_page_on_filtered(conn, &domain_id, memory_type.as_deref(), cursor.as_ref(), limit)
+        })
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
+#[cfg(test)]
 fn local_memory_browse_page_on(
     conn: &Connection,
     domain_id: &str,
     cursor: Option<&MemoryBrowseCursor>,
     limit: Option<u32>,
 ) -> Result<MemoryBrowsePage, String> {
+    local_memory_browse_page_on_filtered(conn, domain_id, None, cursor, limit)
+}
+
+fn local_memory_browse_page_on_filtered(
+    conn: &Connection,
+    domain_id: &str,
+    memory_type: Option<&str>,
+    cursor: Option<&MemoryBrowseCursor>,
+    limit: Option<u32>,
+) -> Result<MemoryBrowsePage, String> {
+    let normalized_type = normalize_browse_memory_type(memory_type)?;
     if cursor.is_some_and(|cursor| cursor.domain_id != domain_id) {
         return Err(format!("{MEMORY_INVENTORY_CHANGED_PREFIX} domain changed; restart from the first page"));
+    }
+    if cursor.is_some_and(|cursor| cursor.memory_type.as_deref() != normalized_type) {
+        return Err(format!("{MEMORY_INVENTORY_CHANGED_PREFIX} memory_type changed; restart from the first page"));
     }
     let expected_links = cursor.map(|cursor| parse_cursor_revision(&cursor.links_revision)).transpose()?;
     let transaction = conn.unchecked_transaction().map_err(|error| error.to_string())?;
@@ -232,11 +287,14 @@ fn local_memory_browse_page_on(
         return Err(format!("{MEMORY_INVENTORY_CHANGED_PREFIX} domain links changed; restart from the first page"));
     }
     let position = cursor.map(|cursor| &cursor.position);
-    let page = inventory_page(&transaction, browse_domain(domain_id), position, limit)?;
+    let page = inventory_page(&transaction, browse_domain(domain_id), normalized_type, position, limit)?;
     let links = page_domain_links(&transaction, &page.items)?;
     transaction.commit().map_err(|error| error.to_string())?;
     let next_cursor = page.next_cursor.map(|position| MemoryBrowseCursor {
-        domain_id: domain_id.to_owned(), links_revision: links_revision.to_string(), position,
+        domain_id: domain_id.to_owned(),
+        memory_type: normalized_type.map(str::to_owned),
+        links_revision: links_revision.to_string(),
+        position,
     });
     Ok(MemoryBrowsePage { items: page.items, next_cursor, links })
 }
@@ -268,22 +326,42 @@ fn page_domain_links(conn: &Connection, items: &[LocalMemory]) -> Result<HashMap
 pub async fn local_memory_browse_stats(
     state: tauri::State<'_, TelemetryStore>,
     domain_id: String,
+    memory_type: Option<String>,
 ) -> Result<LocalMemoryStats, String> {
     let store = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        store.with_read_connection(|conn| memory_stats_on(conn, browse_domain(&domain_id)))
+        store.with_read_connection(|conn| {
+            memory_stats_on_filtered(conn, browse_domain(&domain_id), memory_type.as_deref())
+        })
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
 pub(super) fn memory_stats_on(conn: &Connection, domain: Option<&str>) -> Result<LocalMemoryStats, String> {
+    memory_stats_on_filtered(conn, domain, None)
+}
+
+pub(super) fn memory_stats_on_filtered(
+    conn: &Connection,
+    domain: Option<&str>,
+    memory_type: Option<&str>,
+) -> Result<LocalMemoryStats, String> {
+    let normalized_type = normalize_browse_memory_type(memory_type)?;
     // The old global SQL folded durability to lowercase. The domain view in
     // MemoryCenter compared durability literally after filtering its inventory.
-    let (durability, filter) = if domain.is_some() {
-        ("m.durability", DOMAIN_FILTER)
+    let durability = if domain.is_some() { "m.durability" } else { "lower(m.durability)" };
+    let mut clauses: Vec<&str> = Vec::with_capacity(2);
+    if domain.is_some() {
+        clauses.push(DOMAIN_FILTER);
+    }
+    if let Some(canonical_type) = normalized_type {
+        clauses.push(browse_memory_type_sql(canonical_type));
+    }
+    let filter = if clauses.is_empty() {
+        String::new()
     } else {
-        ("lower(m.durability)", "")
+        format!("WHERE {}", clauses.join(" AND "))
     };
     let sql = format!(
         "SELECT COUNT(*), COUNT(*) FILTER (WHERE lower(m.memory_type) IN ('preference', 'profile', 'constraint')),

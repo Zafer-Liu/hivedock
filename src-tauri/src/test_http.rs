@@ -22,6 +22,7 @@ pub mod fake_dav {
         fail_put: Arc<AtomicBool>,
         /// 下一次 PUT 强制返回这个状态码（用完即清），用于复现 412 抢写。
         next_put_status: Arc<Mutex<Option<u16>>>,
+        get_count: Arc<AtomicUsize>,
     }
 
     /// 服务端 ETag 的方言：合规服务按 entity-tag 语法剥引号后比对；
@@ -51,17 +52,19 @@ pub mod fake_dav {
             let fail_put = Arc::new(AtomicBool::new(false));
             let next_put_status = Arc::new(Mutex::new(None));
             let etag_seq = Arc::new(AtomicUsize::new(0));
-            let (f, e, fp, ns, es) = (
+            let get_count = Arc::new(AtomicUsize::new(0));
+            let (f, e, fp, ns, es, gc) = (
                 files.clone(),
                 etags.clone(),
                 fail_put.clone(),
                 next_put_status.clone(),
                 etag_seq.clone(),
+                get_count.clone(),
             );
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     if let Ok(stream) = stream {
-                        handle(stream, &f, &e, &fp, &ns, &es, style);
+                        handle(stream, &f, &e, &fp, &ns, &es, &gc, style);
                     }
                 }
             });
@@ -70,7 +73,12 @@ pub mod fake_dav {
                 files,
                 fail_put,
                 next_put_status,
+                get_count,
             }
+        }
+
+        pub fn get_count(&self) -> usize {
+            self.get_count.load(Ordering::SeqCst)
         }
 
         pub fn body(&self, path: &str) -> Option<Vec<u8>> {
@@ -127,6 +135,7 @@ pub mod fake_dav {
         fail_put: &Arc<AtomicBool>,
         next_put_status: &Arc<Mutex<Option<u16>>>,
         etag_seq: &Arc<AtomicUsize>,
+        get_count: &Arc<AtomicUsize>,
         style: EtagStyle,
     ) {
         let mut buf = Vec::new();
@@ -204,12 +213,21 @@ pub mod fake_dav {
                 write(&mut stream, "201 Created", &etag_header(style, &tag), b"")
             }
             "GET" => {
+                get_count.fetch_add(1, Ordering::SeqCst);
                 if !exists {
                     return write(&mut stream, "404 Not Found", "", b"");
                 }
                 let data = files.lock().unwrap().get(&target).cloned().unwrap_or_default();
                 let tag = etags.lock().unwrap().get(&target).cloned().unwrap_or_default();
                 write(&mut stream, "200 OK", &etag_header(style, &tag), &data)
+            }
+            "PROPFIND" => {
+                if exists || target.ends_with('/') {
+                    let xml = br#"<D:multistatus xmlns:D="DAV:"/>"#;
+                    write(&mut stream, "207 Multi-Status", "Content-Type: application/xml\r\n", xml)
+                } else {
+                    write(&mut stream, "404 Not Found", "", b"")
+                }
             }
             "HEAD" => {
                 if !exists {

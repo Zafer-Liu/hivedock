@@ -130,7 +130,7 @@ fn candidate_snapshot_is_bounded_to_nominated_current_ids_and_links() {
             domain_id: domain.into(), weight: 1.0,
         }]).unwrap();
     }
-    let (ledger, links) = candidate_snapshot(&store, &["b", "a", "missing", "a"]).unwrap();
+    let (ledger, links, _) = candidate_snapshot(&store, &["b", "a", "missing", "a"]).unwrap();
     assert_eq!(ledger.iter().map(|memory| memory.id.as_str()).collect::<HashSet<_>>(), HashSet::from(["a", "b"]));
     assert_eq!(links.len(), 2);
     assert_eq!(links["a"], ["work"]);
@@ -142,7 +142,7 @@ fn candidate_snapshot_is_bounded_to_nominated_current_ids_and_links() {
     store.replace_backfill_memory_domains("b", &[crate::telemetry_store::MemoryDomainAssignment {
         domain_id: "work".into(), weight: 1.0,
     }]).unwrap();
-    let (current, current_links) = candidate_snapshot(&store, &["a", "b"]).unwrap();
+    let (current, current_links, _) = candidate_snapshot(&store, &["a", "b"]).unwrap();
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].memory, "beta edited");
     assert_eq!(current_links["b"], ["work"]);
@@ -262,4 +262,183 @@ fn bounded_trace_keeps_result_identity_without_persisting_memory_text() {
     assert!(decoded.truncated);
     assert_eq!(decoded.results[0].memory_id, "a");
     assert_eq!(decoded.retrieval["trace_truncated"], true);
+}
+
+#[test]
+fn date_range_filters_keyword_and_browses_chronologically_with_evidence() {
+    let store = TelemetryStore::in_memory();
+    {
+        let conn = store.conn.lock().unwrap();
+        for (ev, text) in [
+            ("ev-old", "部署流程旧记录"),
+            ("ev-dec20a", "部署流程周六记录"),
+            ("ev-dec20b", "部署流程深夜记录"),
+            ("ev-dec21", "部署流程周日记录"),
+        ] {
+            conn.execute(
+                "INSERT INTO agent_events(event_key,source,session_id,event_type,occurred_at,payload_json,conversation_state,conversation_message_count,conversation_text)
+                 VALUES(?1,'synthetic',?1,'Stop','2026-12-20T00:00:00Z','{}','full',2,?2)",
+                rusqlite::params![ev, format!("Evidence text for {text}")],
+            ).unwrap();
+        }
+        for (id, ev, ordinal, text, ev_time, updated, user_defined, domain) in [
+            ("old", "ev-old", 0, "部署流程旧记录", Some("2026-12-10T10:00:00Z"), "2026-12-10T10:00:00Z", 0, "work"),
+            ("user-old", "ev-old", 1, "部署流程手动旧约束", Some("2026-12-01T10:00:00Z"), "2026-12-01T10:00:00Z", 1, "work"),
+            ("dec20-early", "ev-dec20a", 0, "部署流程周六记录", Some("2026-12-20T08:00:00Z"), "2026-12-20T08:00:00Z", 0, "work"),
+            // 2026-12-21T01:00:00+08:00 == 2026-12-20T17:00:00Z (still 2026-12-20 UTC, newer than 08:00Z!)
+            ("dec20-late", "ev-dec20b", 0, "部署流程深夜记录", Some("2026-12-21T01:00:00+08:00"), "2026-12-21T01:00:00+08:00", 0, "work"),
+            ("dec20-study", "ev-dec20a", 1, "学习笔记记录", Some("2026-12-20T12:00:00Z"), "2026-12-20T12:00:00Z", 0, "study"),
+            ("dec21", "ev-dec21", 0, "部署流程周日记录", Some("2026-12-21T05:00:00Z"), "2026-12-21T05:00:00Z", 0, "work"),
+        ] {
+            conn.execute(
+                "INSERT INTO local_memory_items(id,source_event_key,ordinal,memory,memory_type,durability,source,session_id,user_defined,event_time,created_at,updated_at)
+                 VALUES(?1,?2,?3,?4,'fact','short_term','synthetic','s',?5,?6,?7,?7)",
+                rusqlite::params![id, ev, ordinal, text, user_defined, ev_time, updated],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO local_memory_domains VALUES(?1,?2,1,'manual','2026-12-20','2026-12-20')",
+                rusqlite::params![id, domain],
+            ).unwrap();
+        }
+    }
+
+    // 1. Hybrid keyword + date filter excludes both auto & user_defined outside window.
+    let hybrid = recall(&store, &json!({
+        "query": "部署流程",
+        "date_from": "2026-12-20",
+        "date_to": "2026-12-20",
+        "domain_mode": "off",
+        "limit": 10
+    }), Some(0)).unwrap();
+    let hybrid_ids: HashSet<_> = hybrid["memories"].as_array().unwrap().iter()
+        .map(|row| row["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(hybrid_ids, HashSet::from(["dec20-early".into(), "dec20-late".into()]));
+    assert_eq!(hybrid["retrieval"]["date_filter"], json!({ "from": "2026-12-20", "to": "2026-12-20" }));
+
+    // 2. Date-only browse with manual domain scope returns newest-first and valid evidence token.
+    let browse = recall(&store, &json!({
+        "date_from": "2026-12-20",
+        "date_to": "2026-12-20",
+        "domain_mode": "manual",
+        "domains": ["work"],
+        "limit": 10
+    }), Some(3_000)).unwrap();
+    let browse_ids: Vec<_> = browse["memories"].as_array().unwrap().iter()
+        .map(|row| row["id"].as_str().unwrap()).collect();
+    assert_eq!(browse_ids, vec!["dec20-late", "dec20-early"]);
+    assert_eq!(browse["retrieval"]["mode"], "date_only_browse");
+    assert_eq!(browse["evidence_access"]["status"], "ready");
+    assert_eq!(browse["retrieval"]["trace_status"], "saved");
+
+    // Verify trace persisted date_from/date_to for inspector rerun.
+    let saved_trace: String = store.conn.lock().unwrap()
+        .query_row("SELECT trace_json FROM memory_recall_traces ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let saved_json: Value = serde_json::from_str(&saved_trace).unwrap();
+    assert_eq!(saved_json["arguments"]["date_from"], "2026-12-20");
+    assert_eq!(saved_json["arguments"]["date_to"], "2026-12-20");
+
+    // 3. Empty query without date bounds browses matching memories chronologically (newest-first).
+    let recent = recall(&store, &json!({ "query": "   " }), Some(0)).unwrap();
+    assert_eq!(recent["retrieval"]["mode"], "recent_browse");
+    assert!(!recent["memories"].as_array().unwrap().is_empty());
+    // 4. Inverted / invalid date bounds are rejected.
+    assert!(recall(&store, &json!({ "date_from": "2026-12-22", "date_to": "2026-12-20" }), Some(0)).is_err());
+    assert!(recall(&store, &json!({ "date_from": "not-a-date" }), Some(0)).is_err());
+}
+
+#[test]
+fn memory_types_filter_soft_user_bypass_priority_tiering_and_mmr_protection() {
+    let mut sum_auto = memory("sum-auto", "部署流程规范");
+    sum_auto.memory_type = "summary".into();
+    let mut fact_auto = memory("fact-auto", "部署流程规范");
+    fact_auto.memory_type = "fact".into();
+    let mut constraint_auto = memory("constraint-auto", "部署流程规范");
+    constraint_auto.memory_type = "constraint".into();
+    let mut user_explicit = memory("local-user-l1:u1", "部署流程规范");
+    user_explicit.memory_type = "fact".into();
+    user_explicit.user_defined = true;
+    user_explicit.source_event_key = "user-defined:u1".into();
+    let mut user_pinned = memory("local-user-l3:u2", "部署流程规范");
+    user_pinned.memory_type = "preference_candidate".into();
+    user_pinned.user_defined = true;
+    user_pinned.source_event_key = "user-defined:u2".into();
+
+    let ledger = vec![sum_auto, fact_auto, constraint_auto, user_explicit, user_pinned];
+    let mut links = HashMap::new();
+    links.insert("sum-auto".into(), vec!["work".into()]);
+    links.insert("fact-auto".into(), vec!["work".into()]);
+    links.insert("constraint-auto".into(), vec!["work".into()]);
+    // Deliberately omit domain links on user memories to test soft auto bypass vs manual strict filter.
+    let pins = HashSet::from(["local-user-l3:u2".to_string()]);
+
+    // 1a. Single-route untagged user memories beat a dual-route rank-1 auto summary, and MMR penalizes the duplicate summary.
+    let sel_vs_summary = select_candidates_filtered(
+        vec![semantic("sum-auto", "部署流程规范")],
+        vec![keyword("local-user-l1:u1", "部署流程规范"), keyword("local-user-l3:u2", "部署流程规范"), keyword("sum-auto", "部署流程规范")],
+        &ledger,
+        &links,
+        &pins,
+        Some(&["work".into()]),
+        None,
+        true,
+        None,
+        5,
+    );
+    let ordered_vs_summary: Vec<&str> = sel_vs_summary.memories.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ordered_vs_summary, vec!["local-user-l3:u2", "local-user-l1:u1", "sum-auto"]);
+    assert_eq!(sel_vs_summary.memories[0]["priority_tier"], "user_pinned");
+    assert_eq!(sel_vs_summary.memories[1]["priority_tier"], "user_explicit");
+    assert!(sel_vs_summary.memories[2]["diversity_penalty"].as_f64().unwrap() > 0.0);
+
+    // 1b. Equal single-route auto coverage obeys exact 5-tier priority ordering: user_pinned > user_explicit > high_value_auto > standard_auto > summary_auto.
+    let sel = select_candidates_filtered(
+        vec![semantic("sum-auto", "部署流程规范"), semantic("fact-auto", "部署流程规范"), semantic("constraint-auto", "部署流程规范")],
+        vec![keyword("local-user-l1:u1", "部署流程规范"), keyword("local-user-l3:u2", "部署流程规范")],
+        &ledger,
+        &links,
+        &pins,
+        Some(&["work".into()]),
+        None,
+        true,
+        None,
+        5,
+    );
+    let ordered: Vec<&str> = sel.memories.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ordered, vec!["local-user-l3:u2", "local-user-l1:u1", "constraint-auto", "fact-auto", "sum-auto"]);
+
+    // 2. Manual mode (soft_user_domain_bypass=false) strictly excludes untagged user memories.
+    let strict = select_candidates_filtered(
+        vec![semantic("sum-auto", "部署流程规范")],
+        vec![keyword("local-user-l1:u1", "部署流程规范")],
+        &ledger,
+        &links,
+        &pins,
+        Some(&["work".into()]),
+        None,
+        false,
+        None,
+        5,
+    );
+    let strict_ids: Vec<&str> = strict.memories.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(strict_ids, vec!["sum-auto"]);
+
+    // 3. memory_types filter accepts 'preference' alias for 'preference_candidate' and rejects bogus types.
+    let parsed = parse_memory_types(Some(&json!(["preference", "constraint"]))).unwrap().unwrap();
+    assert_eq!(parsed, vec!["preference_candidate", "constraint"]);
+    assert!(parse_memory_types(Some(&json!(["invalid_type"]))).is_err());
+    let typed = select_candidates_filtered(
+        vec![semantic("sum-auto", "部署流程规范"), semantic("constraint-auto", "部署流程规范")],
+        vec![keyword("local-user-l3:u2", "部署流程规范")],
+        &ledger,
+        &links,
+        &pins,
+        None,
+        Some(&parsed),
+        false,
+        None,
+        5,
+    );
+    let typed_ids: HashSet<&str> = typed.memories.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(typed_ids, HashSet::from(["local-user-l3:u2", "constraint-auto"]));
 }

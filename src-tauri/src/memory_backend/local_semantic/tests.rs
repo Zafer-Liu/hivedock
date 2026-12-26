@@ -369,17 +369,17 @@ fn refinement_cache_readiness_is_scoped_before_missing_vectors_are_checked() {
     let config = local_config();
     cache_vector(&conn, &signature(&config, "A legal fact"), 2, &[1.0, 0.0]);
     let budget = RecallBudget::new(Duration::from_secs(30));
-    let scoped = interactive_documents(&store, Some(&["custom:law".into()]), &budget).unwrap();
+    let scoped = interactive_documents(&store, Some(&["custom:law".into()]), None, None, false, &budget).unwrap();
     assert_eq!(scoped.len(), 1);
     assert_eq!(scoped[0].id, "law");
     let outcome = interactive_cached_outcome(&conn, &config, &scoped, &budget).unwrap();
     assert_eq!(outcome.embedded, 0);
     assert_eq!(outcome.vectors.len(), 1);
     assert_eq!(interactive_index_recall(&outcome, &budget).unwrap().pending, Some(0));
-    let all = interactive_documents(&store, None, &budget).unwrap();
+    let all = interactive_documents(&store, None, None, None, false, &budget).unwrap();
     let outcome = interactive_cached_outcome(&conn, &config, &all, &budget).unwrap();
     assert_eq!(interactive_index_recall(&outcome, &budget).unwrap().pending, Some(1), "the other label is cold");
-    assert!(interactive_documents(&store, Some(&[]), &budget).unwrap().is_empty());
+    assert!(interactive_documents(&store, Some(&[]), None, None, false, &budget).unwrap().is_empty());
     let cached: i64 = conn.query_row("SELECT count(*) FROM embeddings_v1", [], |row| row.get(0)).unwrap();
     assert_eq!(cached, 1, "readiness must not index missing documents");
 }
