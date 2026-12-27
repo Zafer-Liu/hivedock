@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.6.0](https://github.com/Zafer-Liu/hivedock/compare/v2.5.0...v2.6.0) (2026-12-27)
+
+### Features
+
+* **memory:** filter Memory Hive to long-term memories ([#16](https://github.com/Zafer-Liu/hivedock/issues/16)) ([53e968b](https://github.com/Zafer-Liu/hivedock/commit/53e968b412910eb685ccb63e090d9acff95346e3))
+
 ## [2.5.0](https://github.com/Zafer-Liu/hivedock/compare/v2.4.0...v2.5.0) (2026-12-26)
 
 ### Features
