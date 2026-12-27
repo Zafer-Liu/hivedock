@@ -1849,6 +1849,8 @@ const en: TranslationSchema = {
       subtitle: 'Keywords and source memory links grouped by domain',
       statsSummary: '{{shown}} / {{total}} domains · {{keywords}} keywords · {{memories}} memories · {{synapses}} links',
       searchPlaceholder: 'Search keywords or domains…',
+      longTermOnly: 'Long-term only',
+      longTermEmptyHint: 'Uncheck “Long-term only” to see all memories.',
       toggleSynapses: 'Show or hide relationship links',
       synapsesToggleLabel: 'Links',
       zoomIn: 'Zoom in',

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { selectGraphMemories } from '../frontend/src/features/memory-graph/selectGraphMemories.ts'
+import { extractKeywordCorpus } from '../frontend/src/features/memory-graph/extractKeywords.ts'
+import { buildGraphTopology } from '../frontend/src/features/memory-graph/buildGraphTopology.ts'
 import {
   dreamDisplayStatus,
   isDreamReviewActive,
@@ -27,6 +30,31 @@ import {
   letterNonPunctuationCount,
   resolveAnnualLetterReadiness,
 } from '../frontend/src/lib/annualLetterFormat.ts'
+
+test('Memory Hive filters before counting keywords, linking domains and sampling sources', () => {
+  const atlas = { id: 'atlas', name: 'Atlas' }
+  const beacon = { id: 'beacon', name: 'Beacon' }
+  const memories = [
+    { id: 'kept', memory: 'orchard', durability: 'long_term', domains: [atlas, beacon] },
+    { id: 'temp', memory: 'orchard willow', durability: 'short_term', domains: [atlas] },
+    { id: 'pinned', memory: 'willow', durability: 'session', pinned: true, domains: [beacon] },
+    { id: 'legacy', memory: 'cedar' },
+  ]
+  const domains = [atlas, beacon].map((item, slotIndex) => ({ item, slotIndex }))
+  const all = extractKeywordCorpus(selectGraphMemories(memories, false))
+  const filtered = extractKeywordCorpus(selectGraphMemories(memories, true))
+  assert.equal(all.memoryById.size, 4)
+  assert.equal(all.domains.get('atlas').keywords.get('orchard').frequency, 2)
+  assert.deepEqual([...filtered.memoryById.keys()], ['kept'])
+  assert.equal(filtered.domains.size, 2)
+  assert.equal(filtered.domains.get('atlas').keywords.get('orchard').frequency, 1)
+
+  const graph = buildGraphTopology(filtered, domains, null, '')
+  assert.equal(graph.sampledMemoryCount, 1)
+  assert.equal(graph.edges.filter((edge) => edge.kind === 'shared-keyword').length, 1)
+  assert.equal(buildGraphTopology(filtered, domains, 'atlas', 'willow').keywordCount, 0)
+  assert.equal(buildGraphTopology(all, domains, 'atlas', 'willow').keywordCount, 1)
+})
 
 function makeDreamRun(overrides = {}) {
   return {

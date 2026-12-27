@@ -12,6 +12,7 @@ interface GraphCanvasViewportProps {
   topology: GraphTopology
   selectedNodeId: string | null
   searchActive: boolean
+  longTermOnly: boolean
   loading: boolean
   adjacencyMap: Map<string, Set<string>>
   showCrossSynapses: boolean
@@ -790,7 +791,9 @@ export const GraphCanvasViewport = memo(function GraphCanvasViewport(props: Grap
               {t(props.searchActive ? 'memory.brainGraph.noSearchResults' : 'memory.brainGraph.emptyTitle')}
             </p>
             {!props.searchActive && (
-              <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">{t('memory.brainGraph.emptyHint')}</p>
+              <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                {t(props.longTermOnly ? 'memory.brainGraph.longTermEmptyHint' : 'memory.brainGraph.emptyHint')}
+              </p>
             )}
           </div>
         </div>
