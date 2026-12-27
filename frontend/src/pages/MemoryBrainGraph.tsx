@@ -30,6 +30,7 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
   const [searchQuery, setSearchQuery] = useState('')
   const deferredSearch = useDeferredValue(searchQuery)
   const [activeLobeId, setActiveLobeId] = useState<string | null>(null)
+  const [longTermOnly, setLongTermOnly] = useState(false)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [showCrossSynapses, setShowCrossSynapses] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -52,10 +53,12 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
     }
   }, [refreshing, invalidateMemoryViews])
 
-  const { corpus, loading: keywordLoading, failed: keywordFailed } = useKeywordCorpus(memories, active && memoryCacheReady, keywordRevision)
+  const { corpus, loading: keywordLoading, failed: keywordFailed } = useKeywordCorpus(
+    memories, active && memoryCacheReady, keywordRevision, longTermOnly,
+  )
   const effectiveLobes = useMemo<EffectiveLobe[]>(() => {
     const byId = new Map(memoryDomains.map((domain) => [domain.id, domain]))
-    for (const memory of memories) {
+    for (const memory of corpus.memoryById.values()) {
       for (const domain of memory.domains ?? []) {
         if (!byId.has(domain.id)) byId.set(domain.id, domain)
       }
@@ -75,13 +78,14 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
         palette: UNCATEGORIZED_PALETTE,
         slotIndex: index,
       }))
-  }, [memoryDomains, memories, corpus, t])
+  }, [memoryDomains, corpus, t])
 
   useEffect(() => {
+    if (!active || !memoryCacheReady || keywordLoading || keywordFailed) return
     if (activeLobeId && !effectiveLobes.some((domain) => domain.item.id === activeLobeId)) {
       setActiveLobeId(null)
     }
-  }, [activeLobeId, effectiveLobes])
+  }, [active, memoryCacheReady, activeLobeId, effectiveLobes, keywordLoading, keywordFailed])
 
   const topology = useMemo(
     () => buildGraphTopology(corpus, effectiveLobes, activeLobeId, deferredSearch),
@@ -141,6 +145,8 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
         crossSynapseCount={topology.edges.length}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
+        longTermOnly={longTermOnly}
+        onLongTermOnlyChange={setLongTermOnly}
         showCrossSynapses={showCrossSynapses}
         onToggleCrossSynapses={() => setShowCrossSynapses((value) => !value)}
         onZoomIn={() => viewportControllerRef.current?.zoomIn()}
@@ -167,6 +173,7 @@ export const MemoryBrainGraph = memo(function MemoryBrainGraph({
           adjacencyMap={adjacencyMap}
           showCrossSynapses={showCrossSynapses}
           searchActive={deferredSearch.trim().length > 0}
+          longTermOnly={longTermOnly}
           loading={!memoryCacheReady || keywordLoading}
           onSelectNode={setSelectedNodeId}
           controllerRef={viewportControllerRef}

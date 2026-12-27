@@ -1,6 +1,6 @@
 import type { MemoryItem } from '../../types/memory'
-import { UNCATEGORIZED_ID } from './types'
-import { KEYWORD_STOP_WORDS } from './keywordStopWords'
+import { UNCATEGORIZED_ID } from './types.ts'
+import { KEYWORD_STOP_WORDS } from './keywordStopWords.ts'
 
 export interface KeywordStat {
   key: string

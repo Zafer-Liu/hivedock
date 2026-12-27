@@ -1847,6 +1847,8 @@ const zh = {
       subtitle: '按领域展示关键词与来源记忆关联',
       statsSummary: '{{shown}} / {{total}} 领域 · {{keywords}} 关键词 · {{memories}} 记忆 · {{synapses}} 关联',
       searchPlaceholder: '搜索关键词或领域…',
+      longTermOnly: '仅显示长期记忆',
+      longTermEmptyHint: '取消勾选“仅显示长期记忆”即可查看所有记忆。',
       toggleSynapses: '显示或隐藏关联连线',
       synapsesToggleLabel: '关联连线',
       zoomIn: '放大',

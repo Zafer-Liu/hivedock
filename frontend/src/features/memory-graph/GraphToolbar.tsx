@@ -20,6 +20,8 @@ interface GraphToolbarProps {
   crossSynapseCount: number
   searchQuery: string
   onSearchChange: (q: string) => void
+  longTermOnly: boolean
+  onLongTermOnlyChange: (checked: boolean) => void
   showCrossSynapses: boolean
   onToggleCrossSynapses: () => void
   onZoomIn: () => void
@@ -42,6 +44,8 @@ export const GraphToolbar = memo(function GraphToolbar({
   crossSynapseCount,
   searchQuery,
   onSearchChange,
+  longTermOnly,
+  onLongTermOnlyChange,
   showCrossSynapses,
   onToggleCrossSynapses,
   onZoomIn,
@@ -174,6 +178,15 @@ export const GraphToolbar = memo(function GraphToolbar({
       </div>
 
       <div className="flex max-h-28 shrink-0 flex-wrap items-center gap-1.5 overflow-y-auto rounded-lg border border-gray-200 bg-white px-3 py-2 dark:border-gray-700 dark:bg-gray-800">
+        <label className="mr-1.5 inline-flex cursor-pointer items-center gap-1.5 border-r border-gray-200 py-1 pr-3 text-xs font-medium text-gray-700 select-none dark:border-gray-700 dark:text-gray-200">
+          <input
+            type="checkbox"
+            checked={longTermOnly}
+            onChange={(event) => onLongTermOnlyChange(event.target.checked)}
+            className="cursor-pointer accent-blue-600"
+          />
+          {t('memory.brainGraph.longTermOnly')}
+        </label>
         <span className="mr-1 text-xs font-medium text-gray-500 dark:text-gray-400">
           {t('memory.brainGraph.lobeFilterLabel')}
         </span>

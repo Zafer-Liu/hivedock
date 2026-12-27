@@ -1,45 +1,51 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { MemoryItem } from '../../types/memory'
 import type { KeywordCorpus } from './extractKeywords'
+import { selectGraphMemories } from './selectGraphMemories'
 
-export function useKeywordCorpus(memories: MemoryItem[], active: boolean, revision: number) {
-  const [corpus, setCorpus] = useState<KeywordCorpus>(() => ({ domains: new Map(), memoryById: new Map() }))
-  const [loading, setLoading] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const processedRef = useRef<{ memories: MemoryItem[]; revision: number } | null>(null)
+const EMPTY_CORPUS: KeywordCorpus = { domains: new Map(), memoryById: new Map() }
+
+interface KeywordResult {
+  memories: MemoryItem[]
+  revision: number
+  longTermOnly: boolean
+  corpus: KeywordCorpus | null
+}
+
+export function useKeywordCorpus(memories: MemoryItem[], active: boolean, revision: number, longTermOnly: boolean) {
+  const [result, setResult] = useState<KeywordResult | null>(null)
+  const sameFilter = result?.longTermOnly === longTermOnly
+  const current = sameFilter && result.memories === memories && result.revision === revision
 
   useEffect(() => {
-    if (!active || (processedRef.current?.memories === memories && processedRef.current.revision === revision)) return
+    if (!active || current) return
     let cancelled = false
     let worker: Worker | undefined
-    setLoading(true)
-    setFailed(false)
-    const fail = () => {
+    const finish = (corpus: KeywordCorpus | null) => {
       if (cancelled) return
-      setLoading(false)
-      setFailed(true)
+      setResult({ memories, revision, longTermOnly, corpus })
       worker?.terminate()
     }
     try {
       worker = new Worker(new URL('./keywordWorker.ts', import.meta.url), { type: 'module' })
-      worker.onmessage = (event: MessageEvent<KeywordCorpus>) => {
-        if (cancelled) return
-        processedRef.current = { memories, revision }
-        setCorpus(event.data)
-        setLoading(false)
-        worker?.terminate()
-      }
-      worker.onerror = fail
-      worker.onmessageerror = fail
-      worker.postMessage(memories)
+      worker.onmessage = (event: MessageEvent<KeywordCorpus>) => finish(event.data)
+      const fail = () => finish(null)
+      worker.addEventListener('error', fail)
+      worker.addEventListener('messageerror', fail)
+      worker.postMessage(selectGraphMemories(memories, longTermOnly))
     } catch {
-      fail()
+      finish(null)
     }
     return () => {
       cancelled = true
       worker?.terminate()
     }
-  }, [memories, active, revision])
+  }, [memories, active, revision, longTermOnly, current])
 
-  return { corpus, loading, failed }
+  // Keep the graph during a refresh, but never show results from a different filter.
+  return {
+    corpus: sameFilter && result.corpus ? result.corpus : EMPTY_CORPUS,
+    loading: active && !current,
+    failed: current && result.corpus === null,
+  }
 }
