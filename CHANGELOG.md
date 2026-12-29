@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.6.1](https://github.com/Zafer-Liu/hivedock/compare/v2.6.0...v2.6.1) (2026-12-29)
+
+### Bug Fixes
+
+* **cloud-sync:** handle empty cloud MCP domain timestamps and L1 upgrade fields ([d1be1e1](https://github.com/Zafer-Liu/hivedock/commit/d1be1e126bcf786aa0273d2f49c3658bde51a87f))
+
 ## [2.6.0](https://github.com/Zafer-Liu/hivedock/compare/v2.5.0...v2.6.0) (2026-12-27)
 
 ### Features
