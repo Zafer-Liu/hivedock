@@ -299,22 +299,41 @@ fn l1_matches_known_hash(
     }
     let baseline_has_domains = baseline.get("domains").is_some();
     let baseline_has_times = baseline.get("created_at").is_some();
-    if baseline_has_domains && baseline_has_times {
-        return Ok(false);
-    }
-    // Upgrade-only additions (tags, original timestamps) must not read as local
-    // edits. Nonempty local tags were never tracked by a tag-less baseline, so
-    // they stay protected through conflict review.
+    let baseline_has_pinned = baseline.get("pinned").is_some();
+    let baseline_has_source = baseline.get("source").is_some();
+    // Upgrade-only additions (tags, original timestamps, pinned, source) must not
+    // read as local edits. Nonempty local tags were never tracked by a tag-less
+    // baseline, so they stay protected through conflict review.
     if !baseline_has_domains && payload.domains.as_ref().is_some_and(|domains| !domains.is_empty()) {
         return Ok(false);
     }
     let mut legacy = payload.clone();
-    if !baseline_has_domains {
+    let mut adjusted = false;
+    if !baseline_has_domains && legacy.domains.is_some() {
         legacy.domains = None;
+        adjusted = true;
     }
-    if !baseline_has_times {
+    if !baseline_has_times && (legacy.event_time.is_some() || legacy.created_at.is_some()) {
         legacy.event_time = None;
         legacy.created_at = None;
+        adjusted = true;
+    }
+    if !baseline_has_pinned && legacy.pinned.is_some() {
+        legacy.pinned = None;
+        adjusted = true;
+    }
+    if !baseline_has_source && legacy.source.is_some() {
+        legacy.source = None;
+        adjusted = true;
+    }
+    if baseline_has_source && legacy.source.is_none() {
+        if let Some(base_source) = baseline.get("source").and_then(|v| v.as_str()) {
+            legacy.source = Some(base_source.to_string());
+            adjusted = true;
+        }
+    }
+    if !adjusted {
+        return Ok(false);
     }
     let plain = serde_json::to_vec(&legacy).map_err(|error| error.to_string())?;
     Ok(sha256_hex(&plain) == known_hash)

@@ -69,6 +69,21 @@ pub(super) fn domain_timestamp(value: &str) -> Result<chrono::DateTime<chrono::U
         .map_err(|_| "云端领域标签的时间戳无效".to_string())
 }
 
+const LEGACY_MISSING_DOMAIN_TIMESTAMP: &str = "1970-01-01T00:00:00Z";
+
+fn parse_cloud_domain_timestamp(
+    value: &str,
+) -> Result<(String, chrono::DateTime<chrono::Utc>), String> {
+    if value.trim().is_empty() {
+        return Ok((
+            LEGACY_MISSING_DOMAIN_TIMESTAMP.to_string(),
+            chrono::DateTime::UNIX_EPOCH,
+        ));
+    }
+    let parsed = domain_timestamp(value)?;
+    Ok((value.to_string(), parsed))
+}
+
 /// Definition updates converge by timestamp, with a deterministic tie-break for equal timestamps.
 /// Deletion is permanent for an ID; creating a new label gives it a new UUID.
 fn upsert_cloud_domain(transaction: &Transaction, domain: &CloudMemoryDomain) -> Result<Option<String>, String> {
@@ -77,8 +92,8 @@ fn upsert_cloud_domain(transaction: &Transaction, domain: &CloudMemoryDomain) ->
     {
         return Err("云端领域标签无效".into());
     }
-    domain_timestamp(&domain.created_at)?;
-    let incoming_time = domain_timestamp(&domain.updated_at)?;
+    let (incoming_created_at, _) = parse_cloud_domain_timestamp(&domain.created_at)?;
+    let (incoming_updated_at, incoming_time) = parse_cloud_domain_timestamp(&domain.updated_at)?;
     let deleted: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM memory_domain_tombstones WHERE domain_id = ?1)",
         [&domain.id], |row| row.get(0),
@@ -100,7 +115,7 @@ fn upsert_cloud_domain(transaction: &Transaction, domain: &CloudMemoryDomain) ->
     if let Some((name, kind, description, old_aliases, enabled, created_at, updated_at)) = existing {
         let old_time = domain_timestamp(&updated_at)?;
         let incoming_order = (&domain.name, &domain.kind, &domain.description, &aliases,
-            domain.enabled, &domain.created_at, &domain.updated_at);
+            domain.enabled, &incoming_created_at, &incoming_updated_at);
         let old_order = (&name, &kind, &description, &old_aliases, enabled, &created_at, &updated_at);
         if incoming_time < old_time || (incoming_time == old_time && incoming_order <= old_order) {
             return domain_merge::resolve(transaction, &domain.id);
@@ -115,7 +130,7 @@ fn upsert_cloud_domain(transaction: &Transaction, domain: &CloudMemoryDomain) ->
             aliases_json = excluded.aliases_json, enabled = excluded.enabled,
             created_at = excluded.created_at, updated_at = excluded.updated_at",
         params![domain.id, domain.name, domain.kind, domain.description, aliases,
-            domain.enabled, domain.created_at, domain.updated_at],
+            domain.enabled, incoming_created_at, incoming_updated_at],
     ).map_err(|error| error.to_string())?;
     domain_merge::merge_duplicate_names(transaction)?;
     domain_merge::resolve(transaction, &domain.id)

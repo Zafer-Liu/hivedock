@@ -257,6 +257,120 @@ fn custom_domain_upgrade_uses_legacy_baseline_without_false_conflict() {
 }
 
 #[test]
+fn pinned_and_source_upgrade_fields_do_not_trigger_false_conflicts() {
+    let store = new_store();
+    // Pre-v2.5.0 baseline: includes domains and timestamps, omits pinned and source.
+    let pre_v250 = L1Payload {
+        content: "长期偏好".into(),
+        memory_type: "preference_candidate".into(),
+        updated_at: "2026-10-08T10:00:00Z".into(),
+        domains: Some(domain_links()),
+        event_time: Some("2026-10-08T09:00:00Z".into()),
+        created_at: Some("2026-10-08T09:00:00Z".into()),
+        pinned: None,
+        source: None,
+    };
+    let pre_plain = serde_json::to_vec(&pre_v250).unwrap();
+    let pre_hash = sha256_hex(&pre_plain);
+    let pre_obj = RemoteObject {
+        key: "l1-user:shared".into(),
+        revision: 1,
+        content_hash: pre_hash.clone(),
+        payload: b64_encode(&vault_encrypt(&key(), &pre_plain).unwrap()),
+        updated_at: pre_v250.updated_at.clone(),
+        device_id: "peer-device".into(),
+    };
+    let mut report = CloudSyncReport {
+        pushed: 0, pulled: 0, skipped: 0, conflicts: 0, usage_imported: 0, errors: Vec::new(),
+    };
+    assert!(apply_remote_objects(&store, &[pre_obj.clone()], &[], &key(), &mut report));
+    // Simulate local pin before upgrading to v2.5.0.
+    store.set_memory_pinned("shared", true).unwrap();
+    let local = store.find_user_defined_l1("shared").unwrap().unwrap();
+    let local_payload = local_l1_payload(&store, &local).unwrap();
+    assert_eq!(local_payload.pinned, Some(true));
+    assert!(l1_matches_known_hash(&store, "l1-user:shared", &local_payload, Some(&pre_hash)).unwrap());
+
+    // Source field absent from baseline also matches if local payload carries a non-"user" source.
+    let mut with_source = local_payload.clone();
+    with_source.source = Some("mcp:cloud".into());
+    assert!(l1_matches_known_hash(&store, "l1-user:shared", &with_source, Some(&pre_hash)).unwrap());
+
+    // Real local text edit on the pinned memory must still conflict.
+    let mut edited = local_payload.clone();
+    edited.content = "本地修改过的内容".into();
+    assert!(!l1_matches_known_hash(&store, "l1-user:shared", &edited, Some(&pre_hash)).unwrap());
+
+    // Remote edit applies cleanly with 0 conflicts and preserves local pin state.
+    let mut remote_edit = pre_v250.clone();
+    remote_edit.content = "远端更新后的偏好".into();
+    let remote_plain = serde_json::to_vec(&remote_edit).unwrap();
+    let remote_obj = RemoteObject {
+        key: "l1-user:shared".into(),
+        revision: 2,
+        content_hash: sha256_hex(&remote_plain),
+        payload: b64_encode(&vault_encrypt(&key(), &remote_plain).unwrap()),
+        updated_at: "2026-10-09T10:00:00Z".into(),
+        device_id: "peer-device".into(),
+    };
+    assert!(apply_remote_objects(&store, &[remote_obj], &[], &key(), &mut report));
+    assert_eq!(report.conflicts, 0);
+    assert_eq!(l1_of(&store, "shared").as_deref(), Some("远端更新后的偏好"));
+    assert_eq!(store.find_l1_memory_by_id("shared").unwrap().unwrap().2, true);
+
+    // Remote tombstone against a pinned pre-v2.5.0 record also deletes cleanly without conflict.
+    let tomb_store = new_store();
+    let mut tomb_report = CloudSyncReport {
+        pushed: 0, pulled: 0, skipped: 0, conflicts: 0, usage_imported: 0, errors: Vec::new(),
+    };
+    assert!(apply_remote_objects(&tomb_store, &[pre_obj], &[], &key(), &mut tomb_report));
+    tomb_store.set_memory_pinned("shared", true).unwrap();
+    let tomb = RemoteTombstone {
+        key: "l1-user:shared".into(),
+        revision: 2,
+        deleted_at: "2026-11-02T00:00:00Z".into(),
+    };
+    assert!(apply_remote_objects(&tomb_store, &[], &[tomb], &key(), &mut tomb_report));
+    assert_eq!(tomb_report.conflicts, 0);
+    assert!(l1_of(&tomb_store, "shared").is_none());
+
+    // Cloud MCP baseline with `"source": "mcp:cloud"` landed locally as `"user"` matches when unchanged.
+    let mcp_store = new_store();
+    let mcp_payload = L1Payload {
+        content: "云端写入".into(),
+        memory_type: "fact".into(),
+        updated_at: "2026-12-29T00:00:00Z".into(),
+        domains: Some(domain_links()),
+        event_time: Some("2026-12-29T00:00:00Z".into()),
+        created_at: Some("2026-12-29T00:00:00Z".into()),
+        pinned: None,
+        source: Some("mcp:cloud".into()),
+    };
+    let mcp_plain = serde_json::to_vec(&mcp_payload).unwrap();
+    let mcp_hash = sha256_hex(&mcp_plain);
+    let mcp_obj = RemoteObject {
+        key: "l1-user:local-user-l3:mcp-item".into(),
+        revision: 1,
+        content_hash: mcp_hash.clone(),
+        payload: b64_encode(&vault_encrypt(&key(), &mcp_plain).unwrap()),
+        updated_at: mcp_payload.updated_at.clone(),
+        device_id: "cloud-mcp".into(),
+    };
+    let mut mcp_report = CloudSyncReport {
+        pushed: 0, pulled: 0, skipped: 0, conflicts: 0, usage_imported: 0, errors: Vec::new(),
+    };
+    assert!(apply_remote_objects(&mcp_store, &[mcp_obj], &[], &key(), &mut mcp_report));
+    let mcp_local = mcp_store.find_user_defined_l1("local-user-l3:mcp-item").unwrap().unwrap();
+    let mcp_local_payload = local_l1_payload(&mcp_store, &mcp_local).unwrap();
+    assert!(mcp_local_payload.source.is_none());
+    assert!(l1_matches_known_hash(&mcp_store, "l1-user:local-user-l3:mcp-item", &mcp_local_payload, Some(&mcp_hash)).unwrap());
+
+    let mut mcp_edited = mcp_local_payload;
+    mcp_edited.content = "本地修改".into();
+    assert!(!l1_matches_known_hash(&mcp_store, "l1-user:local-user-l3:mcp-item", &mcp_edited, Some(&mcp_hash)).unwrap());
+}
+
+#[test]
 fn custom_local_edit_conflict_snapshots_and_exports_keep_domains() {
     let store = new_store();
     let legacy = envelope_with("original");
@@ -2250,6 +2364,106 @@ fn server_sync_pushes_full_memory_objects_tombstones_and_pulls_cloud_l1() {
     let saved = a.find_user_defined_l1(cloud_id).unwrap().expect("应落库云端记忆");
     assert_eq!(saved.memory, "来自手机云端的记忆");
     assert_eq!(saved.event_time.as_deref(), Some("2026-12-24T11:30:00Z"));
+}
+
+#[test]
+fn cloud_mcp_empty_domain_timestamps_land_in_envelope_and_server_sync_and_unblock_push() {
+    let broken_id = "local-user-l3:7ee62cc8f296d6894fc6bdee";
+    let broken_payload = serde_json::json!({
+        "content": "云端 MCP 写入的带空时间戳领域标签记忆",
+        "memory_type": "constraint",
+        "updated_at": "2026-12-29T04:00:00Z",
+        "event_time": "2026-12-29T04:00:00Z",
+        "created_at": "2026-12-29T04:00:00Z",
+        "pinned": true,
+        "source": "mcp:cloud",
+        "domains": [{
+            "domain": {
+                "id": "work",
+                "name": "工作",
+                "kind": "builtin",
+                "description": "",
+                "aliases": [],
+                "enabled": true,
+                "created_at": "",
+                "updated_at": ""
+            },
+            "weight": 1.0,
+            "source": "manual"
+        }]
+    })
+    .to_string();
+    let hash = sha256_hex(broken_payload.as_bytes());
+    let sealed = b64_encode(&vault_encrypt(&vault_key(SYNC_PASSWORD), broken_payload.as_bytes()).unwrap());
+
+    // 1. Envelope sync (WebDAV / OpenList Baidu Netdisk): lands cleanly and unblocks local pushes.
+    let dav = fake_dav::Server::start();
+    let initial_envelope = VaultEnvelope {
+        format: ENVELOPE_FORMAT,
+        revision: 1,
+        objects: vec![RemoteObject {
+            key: format!("l1-user:{broken_id}"),
+            revision: 1,
+            content_hash: hash.clone(),
+            payload: sealed.clone(),
+            updated_at: "2026-12-29T04:00:00Z".into(),
+            device_id: "cloud-mcp".into(),
+        }],
+        tombstones: Vec::new(),
+    };
+    let encoded = encode_envelope(&vault_key(SYNC_PASSWORD), &initial_envelope).unwrap();
+    open_remote(&dav.url).put(&encoded, None).expect("写入初始信封");
+
+    let env_store = paired(&dav.url);
+    let original_work = env_store
+        .memory_domains()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == "work")
+        .unwrap();
+    add_l1(&env_store, "local-user-l3:local-after-unblock", "本地待推送记忆");
+
+    let env_report = run_sync(&env_store).expect("信封同步应成功");
+    assert!(env_report.errors.is_empty(), "{:?}", env_report.errors);
+    assert!(env_report.pushed > 0, "错误解除后本机修改应正常推送");
+    assert_eq!(l1_of(&env_store, broken_id).as_deref(), Some("云端 MCP 写入的带空时间戳领域标签记忆"));
+    assert_eq!(env_store.cloud_l1_domains(broken_id).unwrap()[0].domain.id, "work");
+    let after_work = env_store
+        .memory_domains()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == "work")
+        .unwrap();
+    assert_eq!(after_work.description, original_work.description);
+    assert!(object(&remote_envelope(&dav), "l1-user:local-user-l3:local-after-unblock").is_some());
+
+    let idle = run_sync(&env_store).expect("空闲轮");
+    assert!(idle.errors.is_empty(), "{:?}", idle.errors);
+    assert_eq!(idle.pushed, 0, "收敛后不应重复推送");
+
+    // 2. Self-hosted server sync: same payload also lands cleanly.
+    let server = fake_vault::Server::start();
+    {
+        let mut st = server.state.lock().unwrap();
+        st.rev += 1;
+        let rev = st.rev;
+        st.objects.insert(
+            format!("l1-user:{broken_id}"),
+            fake_vault::Stored {
+                key: format!("l1-user:{broken_id}"),
+                revision: rev,
+                content_hash: hash,
+                payload: sealed,
+                updated_at: "2026-12-29T04:00:00Z".into(),
+                device_id: "cloud-mcp".into(),
+            },
+        );
+    }
+    let srv_store = paired_server(&server.url);
+    let srv_report = run_sync(&srv_store).expect("服务端同步应成功");
+    assert!(srv_report.errors.is_empty(), "{:?}", srv_report.errors);
+    assert_eq!(l1_of(&srv_store, broken_id).as_deref(), Some("云端 MCP 写入的带空时间戳领域标签记忆"));
+    assert_eq!(srv_store.cloud_l1_domains(broken_id).unwrap()[0].domain.id, "work");
 }
 
 #[tokio::test]

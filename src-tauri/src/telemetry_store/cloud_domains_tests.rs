@@ -400,3 +400,124 @@ fn user_defined_memory_sync_restores_tags_atomically() {
     ).unwrap();
     assert_eq!(store.cloud_l1_domains("local-user:tagged").unwrap().len(), 1);
 }
+
+#[test]
+fn empty_legacy_timestamps_preserve_existing_domains_and_seed_epoch_for_new() {
+    let store = TelemetryStore::in_memory();
+
+    // Seed a custom domain with real metadata and timestamps.
+    let real_custom = domain_link("custom:existing", "已有领域").domain;
+    store
+        .merge_cloud_domain_catalog(&CloudDomainCatalog {
+            domains: vec![real_custom.clone()],
+            tombstones: Vec::new(),
+        })
+        .unwrap();
+    let original_work = store
+        .memory_domains()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == "work")
+        .unwrap();
+
+    // Incoming legacy links with empty timestamps for builtin "work" and existing custom domain.
+    let mut empty_work = domain_link("work", "工作");
+    empty_work.domain.kind = "builtin".into();
+    empty_work.domain.description = String::new();
+    empty_work.domain.created_at = String::new();
+    empty_work.domain.updated_at = String::new();
+
+    let mut empty_existing = domain_link("custom:existing", "已有领域");
+    empty_existing.domain.description = String::new();
+    empty_existing.domain.created_at = String::new();
+    empty_existing.domain.updated_at = String::new();
+
+    store
+        .upsert_synced_l1_memory_with_domains(
+            "local-user-l3:legacy-empty-existing",
+            "来自旧版云端 MCP 的记忆",
+            "constraint",
+            "2026-12-29T00:00:00Z",
+            Some(&[empty_work, empty_existing]),
+        )
+        .unwrap();
+
+    let after_work = store
+        .memory_domains()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == "work")
+        .unwrap();
+    assert_eq!(after_work.description, original_work.description);
+    let after_existing = store
+        .memory_domains()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == "custom:existing")
+        .unwrap();
+    assert_eq!(after_existing.description, real_custom.description);
+    assert_eq!(store.cloud_l1_domains("local-user-l3:legacy-empty-existing").unwrap().len(), 2);
+
+    // Brand-new custom domain with empty timestamps gets epoch placeholder, then upgrades on catalog merge.
+    let mut empty_new = domain_link("custom:placeholder", "占位领域");
+    empty_new.domain.description = "placeholder".into();
+    empty_new.domain.created_at = String::new();
+    empty_new.domain.updated_at = String::new();
+    store
+        .upsert_synced_l1_memory_with_domains(
+            "local-user-l3:legacy-empty-new",
+            "新领域占位记忆",
+            "fact",
+            "2026-12-29T00:00:00Z",
+            Some(&[empty_new]),
+        )
+        .unwrap();
+    let placeholder = store
+        .cloud_domain_catalog()
+        .unwrap()
+        .domains
+        .into_iter()
+        .find(|d| d.id == "custom:placeholder")
+        .unwrap();
+    assert_eq!(placeholder.created_at, "1970-01-01T00:00:00Z");
+    assert_eq!(placeholder.updated_at, "1970-01-01T00:00:00Z");
+
+    let mut real_new = domain_link("custom:placeholder", "正式领域").domain;
+    real_new.description = "正式描述".into();
+    real_new.created_at = "2026-12-28T00:00:00Z".into();
+    real_new.updated_at = "2026-12-29T01:00:00Z".into();
+    store
+        .merge_cloud_domain_catalog(&CloudDomainCatalog {
+            domains: vec![real_new],
+            tombstones: Vec::new(),
+        })
+        .unwrap();
+    let upgraded = store
+        .memory_domains()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == "custom:placeholder")
+        .unwrap();
+    assert_eq!(upgraded.name, "正式领域");
+    assert_eq!(upgraded.description, "正式描述");
+}
+
+#[test]
+fn non_empty_malformed_domain_timestamp_still_errors_and_rolls_back() {
+    let store = TelemetryStore::in_memory();
+    let mut bad = domain_link("custom:bad-ts", "坏时间戳");
+    bad.domain.created_at = "not-a-timestamp".into();
+    bad.domain.updated_at = "not-a-timestamp".into();
+    let err = store
+        .upsert_synced_l1_memory_with_domains(
+            "local-user-l3:bad-ts",
+            "不应落库的记忆",
+            "fact",
+            "2026-12-29T00:00:00Z",
+            Some(&[bad]),
+        )
+        .unwrap_err();
+    assert_eq!(err, "云端领域标签的时间戳无效");
+    assert!(store.find_user_defined_l1("local-user-l3:bad-ts").unwrap().is_none());
+    assert!(!store.memory_domains().unwrap().iter().any(|d| d.id == "custom:bad-ts"));
+}

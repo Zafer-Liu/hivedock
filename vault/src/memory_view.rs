@@ -16,6 +16,33 @@ const MEMORY_TOPIC_INJECTION_LIMIT: usize = 12;
 const MEMORY_TOPIC_NAME_MAX_CHARS: usize = 40;
 const PLAZA_DOMAIN_ID: &str = "square_acquisition";
 const MAX_RESULTS: usize = 50;
+const FALLBACK_DOMAIN_TIMESTAMP: &str = "1970-01-01T00:00:00Z";
+
+fn valid_domain_timestamp(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if chrono::DateTime::parse_from_rfc3339(trimmed).is_ok()
+        || chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f").is_ok()
+    {
+        trimmed.to_string()
+    } else {
+        FALLBACK_DOMAIN_TIMESTAMP.to_string()
+    }
+}
+
+fn merge_fallback_domain(domain_map: &mut BTreeMap<String, CloudMemoryDomain>, dom: CloudMemoryDomain) {
+    match domain_map.get_mut(&dom.id) {
+        None => {
+            domain_map.insert(dom.id.clone(), dom);
+        }
+        Some(existing) if existing.updated_at.trim().is_empty() && !dom.updated_at.trim().is_empty() => {
+            if existing.created_at.trim().is_empty() && !dom.created_at.trim().is_empty() {
+                existing.created_at = dom.created_at;
+            }
+            existing.updated_at = dom.updated_at;
+        }
+        Some(_) => {}
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextScope {
@@ -151,6 +178,10 @@ pub struct DomainView {
     pub aliases: Vec<String>,
     pub enabled: bool,
     pub memory_count: i64,
+    #[serde(skip_serializing)]
+    pub(crate) created_at: String,
+    #[serde(skip_serializing)]
+    pub(crate) updated_at: String,
 }
 
 #[derive(Clone, Debug)]
@@ -419,7 +450,7 @@ pub fn build_index(store: &Store, key: &[u8; 32]) -> Result<MemoryIndex, String>
                     if let Some(links) = payload.domains {
                         for link in links {
                             let dom_id = link.domain.id.clone();
-                            domain_map.entry(dom_id.clone()).or_insert(link.domain);
+                            merge_fallback_domain(&mut domain_map, link.domain);
                             if !dom_ids.contains(&dom_id) {
                                 dom_ids.push(dom_id);
                             }
@@ -465,7 +496,7 @@ pub fn build_index(store: &Store, key: &[u8; 32]) -> Result<MemoryIndex, String>
                             for link in links {
                                 let _ = link.weight;
                                 let dom_id = link.domain.id.clone();
-                                domain_map.entry(dom_id.clone()).or_insert(link.domain);
+                                merge_fallback_domain(&mut domain_map, link.domain);
                                 if !dom_ids.contains(&dom_id) {
                                     dom_ids.push(dom_id);
                                 }
@@ -530,7 +561,7 @@ pub fn build_index(store: &Store, key: &[u8; 32]) -> Result<MemoryIndex, String>
                         let mut dom_ids = Vec::new();
                         for link in entry.domains {
                             let dom_id = link.domain.id.clone();
-                            domain_map.entry(dom_id.clone()).or_insert(link.domain);
+                            merge_fallback_domain(&mut domain_map, link.domain);
                             if !dom_ids.contains(&dom_id) {
                                 dom_ids.push(dom_id);
                             }
@@ -601,6 +632,8 @@ pub fn build_index(store: &Store, key: &[u8; 32]) -> Result<MemoryIndex, String>
                 aliases: dom.aliases,
                 enabled: dom.enabled,
                 memory_count,
+                created_at: dom.created_at,
+                updated_at: dom.updated_at,
             }
         })
         .collect();
@@ -1304,8 +1337,8 @@ fn domain_link_wire(dom: &DomainView, source: &str) -> CloudMemoryDomainLinkWire
             description: dom.description.clone(),
             aliases: dom.aliases.clone(),
             enabled: dom.enabled,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: valid_domain_timestamp(&dom.created_at),
+            updated_at: valid_domain_timestamp(&dom.updated_at),
         },
         weight: 1.0,
         source: source.to_string(),
@@ -1472,7 +1505,24 @@ pub fn save_memory(
         let next_domains = if explicit_domains {
             Some(domain_wires)
         } else {
-            existing_plain.domains
+            existing_plain.domains.map(|links| {
+                links
+                    .into_iter()
+                    .map(|mut link| {
+                        if let Some(catalog_dom) = index.domains().iter().find(|d| d.id == link.domain.id) {
+                            if link.domain.created_at.trim().is_empty() {
+                                link.domain.created_at = catalog_dom.created_at.clone();
+                            }
+                            if link.domain.updated_at.trim().is_empty() {
+                                link.domain.updated_at = catalog_dom.updated_at.clone();
+                            }
+                        }
+                        link.domain.created_at = valid_domain_timestamp(&link.domain.created_at);
+                        link.domain.updated_at = valid_domain_timestamp(&link.domain.updated_at);
+                        link
+                    })
+                    .collect()
+            })
         };
         let next_domain_ids: Vec<String> = next_domains
             .as_ref()
@@ -1672,6 +1722,8 @@ mod tests {
                     aliases: vec!["项目".into()],
                     enabled: true,
                     memory_count: 3,
+                    created_at: "2026-12-01T00:00:00Z".into(),
+                    updated_at: "2026-12-01T00:00:00Z".into(),
                 },
                 DomainView {
                     id: "study".into(),
@@ -1681,6 +1733,8 @@ mod tests {
                     aliases: vec![],
                     enabled: true,
                     memory_count: 1,
+                    created_at: String::new(),
+                    updated_at: String::new(),
                 },
             ],
             memories: vec![
@@ -1770,5 +1824,118 @@ mod tests {
         assert_eq!(saved["pinned"], true);
         assert_eq!(saved["domain_source"], "auto");
         assert_eq!(saved["domains"], json!(["work"]));
+    }
+
+    #[test]
+    fn domain_view_serialization_omits_internal_timestamps() {
+        let index = test_index();
+        let json = serde_json::to_value(&index.domains()[0]).unwrap();
+        assert!(json.get("created_at").is_none());
+        assert!(json.get("updated_at").is_none());
+    }
+
+    #[test]
+    fn save_memory_emits_valid_domain_timestamps_and_heals_legacy_entries() {
+        let store = crate::store::open(":memory:").unwrap();
+        let key = [9u8; 32];
+        let index = test_index();
+
+        // Real catalog timestamps preserved for "work".
+        let saved_work = save_memory(
+            &store,
+            &key,
+            &index,
+            &json!({
+                "content": "工作规范",
+                "memory_type": "fact",
+                "domains": ["work"]
+            }),
+            false,
+        )
+        .unwrap();
+        let work_id = saved_work["id"].as_str().unwrap();
+        let work_obj = crate::store::get_object(&store, &format!("l1-user:{work_id}")).unwrap();
+        let work_bytes = crate::crypto::b64_decode(&work_obj.payload).unwrap();
+        let work_plain = vault_decrypt(&key, &work_bytes).unwrap();
+        let work_payload: L1Payload = serde_json::from_slice(&work_plain).unwrap();
+        let work_dom = &work_payload.domains.unwrap()[0].domain;
+        assert_eq!(work_dom.created_at, "2026-12-01T00:00:00Z");
+        assert_eq!(work_dom.updated_at, "2026-12-01T00:00:00Z");
+
+        // Missing catalog timestamps fall back to RFC3339 epoch, never "".
+        let saved_study = save_memory(
+            &store,
+            &key,
+            &index,
+            &json!({
+                "content": "学习笔记",
+                "memory_type": "fact",
+                "domains": ["study"]
+            }),
+            false,
+        )
+        .unwrap();
+        let study_id = saved_study["id"].as_str().unwrap();
+        let study_obj = crate::store::get_object(&store, &format!("l1-user:{study_id}")).unwrap();
+        let study_bytes = crate::crypto::b64_decode(&study_obj.payload).unwrap();
+        let study_plain = vault_decrypt(&key, &study_bytes).unwrap();
+        let study_payload: L1Payload = serde_json::from_slice(&study_plain).unwrap();
+        let study_dom = &study_payload.domains.unwrap()[0].domain;
+        assert_eq!(study_dom.created_at, FALLBACK_DOMAIN_TIMESTAMP);
+        assert_eq!(study_dom.updated_at, FALLBACK_DOMAIN_TIMESTAMP);
+
+        // Replacing a legacy memory with empty domain timestamps without explicit `domains` heals them.
+        let legacy_id = "local-user-l3:legacy-empty-ts";
+        let legacy_payload = json!({
+            "content": "旧版云端规则",
+            "memory_type": "constraint",
+            "updated_at": "2026-12-20T00:00:00Z",
+            "domains": [{
+                "domain": {
+                    "id": "work",
+                    "name": "工作",
+                    "kind": "builtin",
+                    "description": "",
+                    "aliases": [],
+                    "enabled": true,
+                    "created_at": "",
+                    "updated_at": ""
+                },
+                "weight": 1.0,
+                "source": "manual"
+            }]
+        })
+        .to_string();
+        let legacy_sealed = vault_encrypt(&key, legacy_payload.as_bytes()).unwrap();
+        crate::store::put_object(
+            &store,
+            &format!("l1-user:{legacy_id}"),
+            0,
+            sha256_hex(legacy_payload.as_bytes()),
+            legacy_sealed,
+            "2026-12-20T00:00:00Z",
+            "cloud-mcp",
+        )
+        .unwrap();
+
+        save_memory(
+            &store,
+            &key,
+            &index,
+            &json!({
+                "content": "更新后的云端规则",
+                "memory_type": "constraint",
+                "replaces_id": legacy_id
+            }),
+            false,
+        )
+        .unwrap();
+        let healed_obj = crate::store::get_object(&store, &format!("l1-user:{legacy_id}")).unwrap();
+        let healed_bytes = crate::crypto::b64_decode(&healed_obj.payload).unwrap();
+        let healed_plain = vault_decrypt(&key, &healed_bytes).unwrap();
+        let healed_payload: L1Payload = serde_json::from_slice(&healed_plain).unwrap();
+        let healed_dom = &healed_payload.domains.unwrap()[0].domain;
+        assert_eq!(healed_dom.created_at, "2026-12-01T00:00:00Z");
+        assert_eq!(healed_dom.updated_at, "2026-12-01T00:00:00Z");
     }
 }
