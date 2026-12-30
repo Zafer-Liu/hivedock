@@ -9,6 +9,7 @@
 [![版本](https://img.shields.io/github/v/release/Zafer-Liu/hivedock?label=%E7%89%88%E6%9C%AC&color=blue)](./CHANGELOG.md)
 [![官网主页](https://img.shields.io/badge/官网主页-HiveDock-F5A623?style=flat-square)](https://easysi.si)
 [![帮助文档](https://img.shields.io/badge/帮助文档-15%20篇指南-D97706?style=flat-square)](https://easysi.si/docs)
+[![Discord 交流群](https://img.shields.io/badge/Discord-交流群-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/37qjgNskwm)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Zafer-Liu/hivedock?style=flat-square)](https://github.com/Zafer-Liu/hivedock/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/hivedock/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/hivedock/actions)
@@ -20,7 +21,7 @@
 
 <a href="https://trendshift.io/repositories/49930?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-49930" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/49930/daily?language=Rust" alt="Zafer-Liu%2Fhivedock | Trendshift" width="250" height="55"/></a>
 
-[🌐 官网主页](https://easysi.si) · [📖 帮助文档](https://easysi.si/docs) · [📝 更新日志](./CHANGELOG.md) · [💌 特别活动](#特别活动) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
+[🌐 官网主页](https://easysi.si) · [📖 帮助文档](https://easysi.si/docs) · [💬 Discord 交流群](https://discord.gg/37qjgNskwm) · [📝 更新日志](./CHANGELOG.md) · [💌 特别活动](#特别活动) · [🎬 演示视频](#演示视频) · [✨ 项目亮点](#亮点) · [🧬 记忆中心](#记忆中心) · [📚 Skill 库](#skills) · [🔌 MCP 中心](#mcp-服务器中心) · [⚙️ 快速安装](#安装) · [🚀 快速上手](#快速上手) · [❓ FAQ](#faq)
 
 [English](./README.md) | **简体中文**
 
@@ -587,7 +588,7 @@ taskkill /PID <PID> /F
 
 > Squash Merge 时将以 PR 标题作为 `main` 上的提交信息，请同步遵循上述规范；版本号与 `CHANGELOG.md` 由 CI 自动更新，无需手动修改。
 
-Bug 报告或功能建议：[Issues](https://github.com/Zafer-Liu/hivedock/issues)。开发环境搭建见[从源码构建](#安装)。
+Bug 报告或功能建议：[Issues](https://github.com/Zafer-Liu/hivedock/issues) · 社区交流：[Discord 交流群](https://discord.gg/37qjgNskwm)。开发环境搭建见[从源码构建](#安装)。
 
 ---
 

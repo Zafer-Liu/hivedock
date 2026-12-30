@@ -10,6 +10,7 @@ Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Ki
 [![Version](https://img.shields.io/github/v/release/Zafer-Liu/hivedock?label=Version&color=blue)](./CHANGELOG.md)
 [![Website](https://img.shields.io/badge/Website-HiveDock-F5A623?style=flat-square)](https://easysi.si)
 [![Help Docs](https://img.shields.io/badge/Help%20Docs-15%20Guides-D97706?style=flat-square)](https://easysi.si/docs)
+[![Discord](https://img.shields.io/badge/Discord-Community-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/37qjgNskwm)
 [![License](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Zafer-Liu/hivedock?style=flat-square)](https://github.com/Zafer-Liu/hivedock/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/Zafer-Liu/hivedock/ci.yml?style=flat-square&label=CI)](https://github.com/Zafer-Liu/hivedock/actions)
@@ -21,7 +22,7 @@ Sync **Memory**, **Skills**, and **MCP** across Claude Code, Codex, DeepSeek, Ki
 
 <a href="https://trendshift.io/repositories/49930?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-49930" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/49930/daily?language=Rust" alt="Zafer-Liu%2Fhivedock | Trendshift" width="250" height="55"/></a>
 
-[🌐 Website](https://easysi.si) · [📖 Help Docs](https://easysi.si/docs) · [📝 Changelog](./CHANGELOG.md) · [💌 Special Event](#special-event) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
+[🌐 Website](https://easysi.si) · [📖 Help Docs](https://easysi.si/docs) · [💬 Discord](https://discord.gg/37qjgNskwm) · [📝 Changelog](./CHANGELOG.md) · [💌 Special Event](#special-event) · [🎬 Demo](#demo) · [✨ Highlights](#highlights) · [🧠 Memory Center](#memory) · [📚 Skills](#skills) · [🔌 MCP Center](#mcp) · [⚙️ Install](#install) · [🚀 Quick Start](#quickstart) · [❓ FAQ](#faq)
 
 **[简体中文](./README_ZH.md)** | English
 
@@ -586,7 +587,7 @@ PRs and issues are welcome (see full guidelines in [CONTRIBUTING.md](./CONTRIBUT
 
 > Please follow this convention for both commit messages and PR titles (used on Squash Merge), and do not manually edit version numbers or `CHANGELOG.md`.
 
-Bugs and ideas: [Issues](https://github.com/Zafer-Liu/hivedock/issues). For a dev setup see [Build from source](#install).
+Bugs and ideas: [Issues](https://github.com/Zafer-Liu/hivedock/issues) · Community & discussion: [Discord](https://discord.gg/37qjgNskwm). For a dev setup see [Build from source](#install).
 
 ---
 
