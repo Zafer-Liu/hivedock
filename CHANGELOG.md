@@ -9,6 +9,12 @@ lists the changes from the interval between its release tag and the previous
 one. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each version lists Chinese first, then English.
 
+## [2.6.3](https://github.com/Zafer-Liu/hivedock/compare/v2.6.2...v2.6.3) (2026-12-30)
+
+### Bug Fixes
+
+* **backup:** pre-validate all restore dirs before DB import and harden path checks ([b4ce31c](https://github.com/Zafer-Liu/hivedock/commit/b4ce31c996b82730924327340bc282675e7f3257))
+
 ## [2.6.2](https://github.com/Zafer-Liu/hivedock/compare/v2.6.1...v2.6.2) (2026-12-30)
 
 ### Bug Fixes
