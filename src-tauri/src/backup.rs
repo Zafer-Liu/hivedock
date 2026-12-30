@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{backup, Connection};
 use serde::Serialize;
@@ -391,22 +391,30 @@ fn extract_dir<R: Read + std::io::Seek>(
         })
         .collect();
 
-    if names.is_empty() {
-        return Ok(0);
-    }
-
-    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-
+    // Validate every destination before writing anything. Entry names come
+    // from the imported bundle, so `prefix/../../x`, `prefix/..\\..\\x`
+    // (after backslash normalization) or `prefix//abs/x` must not escape
+    // dest_dir, and a bad entry must not leave a half-restored directory.
+    let mut plan: Vec<(&String, PathBuf)> = Vec::new();
     for name in &names {
         let rel = name.strip_prefix(&format!("{}/", prefix)).unwrap_or("");
         if rel.is_empty() {
             continue;
         }
-        let dest_path = dest_dir.join(rel.replace('\\', "/"));
+        plan.push((name, validated_dest_path(dest_dir, name, rel)?));
+    }
+
+    if plan.is_empty() {
+        return Ok(0);
+    }
+
+    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+
+    for (name, dest_path) in &plan {
 
         // Directory entry.
         if name.ends_with('/') {
-            fs::create_dir_all(&dest_path).map_err(|e| e.to_string())?;
+            fs::create_dir_all(dest_path).map_err(|e| e.to_string())?;
             continue;
         }
 
@@ -415,7 +423,7 @@ fn extract_dir<R: Read + std::io::Seek>(
         }
 
         let mut entry = archive.by_name(name).map_err(|e| e.to_string())?;
-        let mut out = fs::File::create(&dest_path).map_err(|e| e.to_string())?;
+        let mut out = fs::File::create(dest_path).map_err(|e| e.to_string())?;
         let mut buf = [0u8; 65536];
         loop {
             let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
@@ -465,4 +473,54 @@ where
         let _ = fs::remove_dir_all(old_archive);
     }
     Ok(())
+}
+
+/// Resolve one bundle entry to its restore path, rejecting anything that
+/// would land outside `dest_dir`. Mirrors `safe_relative_path` in
+/// skill_marketplace.rs and `resolve_shard_path` in history_archive.rs.
+fn validated_dest_path(dest_dir: &Path, name: &str, rel: &str) -> Result<PathBuf, String> {
+    let normalized = rel.replace('\\', "/");
+    let rel_path = Path::new(&normalized);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(format!("备份包包含不安全路径：{name}"));
+    }
+    Ok(dest_dir.join(rel_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validated_dest_path_rejects_entries_escaping_dest_dir() {
+        let dest = Path::new("/data/shared-skills");
+        for (name, rel) in [
+            ("shared-skills/../../evil.txt", "../../evil.txt"),
+            ("shared-skills/..\\..\\evil.txt", "..\\..\\evil.txt"),
+            ("shared-skills//tmp/evil.txt", "/tmp/evil.txt"),
+            ("shared-skills/./evil.txt", "./evil.txt"),
+        ] {
+            assert!(
+                validated_dest_path(dest, name, rel).is_err(),
+                "{name} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validated_dest_path_keeps_normal_entries_inside_dest_dir() {
+        let dest = Path::new("/data/shared-skills");
+        assert_eq!(
+            validated_dest_path(dest, "shared-skills/ok/SKILL.md", "ok/SKILL.md").unwrap(),
+            dest.join("ok").join("SKILL.md")
+        );
+        assert_eq!(
+            validated_dest_path(dest, "shared-skills/ok/", "ok/").unwrap(),
+            dest.join("ok")
+        );
+    }
 }
