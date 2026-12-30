@@ -279,13 +279,24 @@ pub(crate) fn import_bundle_into_dir(
     // Stage archive shards first so we can verify every shard referenced by
     // the imported database BEFORE touching live DB or live archive files.
     let staging_archive = dir.join(format!(".{HISTORY_ARCHIVE_DIR}-staging-{}", uuid::Uuid::new_v4()));
-    let archive_shards_restored = match extract_dir(&mut archive, HISTORY_ARCHIVE_DIR, &staging_archive) {
-        Ok(count) => count,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging_archive);
-            return Err(error);
-        }
-    };
+    let skills_dir = dir.join(SKILLS_DIR);
+    let backups_dir = dir.join(BACKUPS_DIR);
+
+    // Validate every directory entry in the bundle BEFORE writing any files
+    // or mutating the live database, so a malformed skills/backups entry
+    // never leaves the live DB overwritten or skips device identity retirement.
+    let archive_plan = plan_dir_extraction(&mut archive, HISTORY_ARCHIVE_DIR, &staging_archive)?;
+    let skills_plan = plan_dir_extraction(&mut archive, SKILLS_DIR, &skills_dir)?;
+    let backups_plan = plan_dir_extraction(&mut archive, BACKUPS_DIR, &backups_dir)?;
+
+    let archive_shards_restored =
+        match extract_planned_dir(&mut archive, &staging_archive, &archive_plan) {
+            Ok(count) => count,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&staging_archive);
+                return Err(error);
+            }
+        };
 
     // Extract the database to a temp file, verify shard integrity against the
     // staged archive root, then use SQLite Backup API to replace live DB contents.
@@ -350,8 +361,8 @@ pub(crate) fn import_bundle_into_dir(
     }
 
     // Extract shared-skills/ and memory-backups/ directories.
-    let skills_restored = extract_dir(&mut archive, SKILLS_DIR, &dir.join(SKILLS_DIR))?;
-    let backups_restored = extract_dir(&mut archive, BACKUPS_DIR, &dir.join(BACKUPS_DIR))?;
+    let skills_restored = extract_planned_dir(&mut archive, &skills_dir, &skills_plan)?;
+    let backups_restored = extract_planned_dir(&mut archive, &backups_dir, &backups_plan)?;
 
     // 恢复的数据库带着源机器的云端设备身份。若源机仍在同步，两台机器会争用
     // 同一个单写者聚合对象；轮换身份并让旧身份退休，避免互相覆盖。
@@ -369,61 +380,74 @@ pub(crate) fn import_bundle_into_dir(
     })
 }
 
-/// Extract all entries whose name starts with `prefix/` into `dest_dir`.
-/// Returns the number of files written.
-fn extract_dir<R: Read + std::io::Seek>(
+struct PlannedEntry {
+    name: String,
+    dest_path: PathBuf,
+    is_dir: bool,
+}
+
+/// Collect and validate every entry whose name starts with `prefix/` before
+/// creating any directories or writing files. Entry names come from the
+/// imported bundle, so `prefix/../../x`, `prefix/..\\..\\x` (after backslash
+/// normalization), `prefix//abs/x`, or Windows drive-prefixed paths must not
+/// escape `dest_dir`, and a bad entry must not leave a half-restored directory.
+fn plan_dir_extraction<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     prefix: &str,
     dest_dir: &Path,
-) -> Result<usize, String> {
-    let mut count = 0usize;
-
-    // Collect matching entry names first (avoids holding a borrow while writing).
-    let names: Vec<String> = (0..archive.len())
-        .filter_map(|i| {
-            let entry = archive.by_index(i).ok()?;
-            let name = entry.name().to_string();
-            if name.starts_with(&format!("{}/", prefix)) || name == prefix {
-                Some(name)
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    // Validate every destination before writing anything. Entry names come
-    // from the imported bundle, so `prefix/../../x`, `prefix/..\\..\\x`
-    // (after backslash normalization) or `prefix//abs/x` must not escape
-    // dest_dir, and a bad entry must not leave a half-restored directory.
-    let mut plan: Vec<(&String, PathBuf)> = Vec::new();
-    for name in &names {
-        let rel = name.strip_prefix(&format!("{}/", prefix)).unwrap_or("");
+) -> Result<Vec<PlannedEntry>, String> {
+    let prefix_slash = format!("{prefix}/");
+    let mut plan = Vec::new();
+    for i in 0..archive.len() {
+        let entry = match archive.by_index(i) {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        let name = entry.name().to_string();
+        let Some(rel) = name.strip_prefix(&prefix_slash) else {
+            continue;
+        };
         if rel.is_empty() {
             continue;
         }
-        plan.push((name, validated_dest_path(dest_dir, name, rel)?));
+        let normalized = rel.replace('\\', "/");
+        let is_dir = normalized.ends_with('/');
+        let dest_path = validated_dest_path(dest_dir, &name, rel)?;
+        plan.push(PlannedEntry {
+            name,
+            dest_path,
+            is_dir,
+        });
     }
+    Ok(plan)
+}
 
+/// Extract a pre-validated list of archive entries into `dest_dir`.
+/// Returns the number of files written.
+fn extract_planned_dir<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    dest_dir: &Path,
+    plan: &[PlannedEntry],
+) -> Result<usize, String> {
     if plan.is_empty() {
         return Ok(0);
     }
 
     fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
 
-    for (name, dest_path) in &plan {
-
-        // Directory entry.
-        if name.ends_with('/') {
-            fs::create_dir_all(dest_path).map_err(|e| e.to_string())?;
+    let mut count = 0usize;
+    for item in plan {
+        if item.is_dir {
+            fs::create_dir_all(&item.dest_path).map_err(|e| e.to_string())?;
             continue;
         }
 
-        if let Some(parent) = dest_path.parent() {
+        if let Some(parent) = item.dest_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
 
-        let mut entry = archive.by_name(name).map_err(|e| e.to_string())?;
-        let mut out = fs::File::create(dest_path).map_err(|e| e.to_string())?;
+        let mut entry = archive.by_name(&item.name).map_err(|e| e.to_string())?;
+        let mut out = fs::File::create(&item.dest_path).map_err(|e| e.to_string())?;
         let mut buf = [0u8; 65536];
         loop {
             let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
@@ -436,6 +460,16 @@ fn extract_dir<R: Read + std::io::Seek>(
     }
 
     Ok(count)
+}
+
+#[cfg(test)]
+fn extract_dir<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    prefix: &str,
+    dest_dir: &Path,
+) -> Result<usize, String> {
+    let plan = plan_dir_extraction(archive, prefix, dest_dir)?;
+    extract_planned_dir(archive, dest_dir, &plan)
 }
 
 fn swap_archive_directory(
@@ -481,24 +515,56 @@ where
 fn validated_dest_path(dest_dir: &Path, name: &str, rel: &str) -> Result<PathBuf, String> {
     let normalized = rel.replace('\\', "/");
     let rel_path = Path::new(&normalized);
-    if rel_path.is_absolute()
-        || rel_path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-    {
+    if normalized.is_empty() || rel_path.is_absolute() {
         return Err(format!("备份包包含不安全路径：{name}"));
     }
-    Ok(dest_dir.join(rel_path))
+    let mut dest_path = dest_dir.to_path_buf();
+    let mut component_count = 0usize;
+    for component in rel_path.components() {
+        match component {
+            Component::Normal(part) => {
+                dest_path.push(part);
+                component_count += 1;
+            }
+            _ => return Err(format!("备份包包含不安全路径：{name}")),
+        }
+    }
+    if component_count == 0 {
+        return Err(format!("备份包包含不安全路径：{name}"));
+    }
+    Ok(dest_path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn write_zip_entries(zip_path: &Path, entries: &[(&str, Option<&[u8]>)]) {
+        let file = fs::File::create(zip_path).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, content) in entries {
+            match content {
+                Some(bytes) => {
+                    writer.start_file(*name, options).unwrap();
+                    writer.write_all(bytes).unwrap();
+                }
+                None => {
+                    writer.add_directory(*name, options).unwrap();
+                }
+            }
+        }
+        writer.finish().unwrap();
+    }
+
     #[test]
     fn validated_dest_path_rejects_entries_escaping_dest_dir() {
         let dest = Path::new("/data/shared-skills");
         for (name, rel) in [
+            ("shared-skills/", ""),
+            ("shared-skills//", "/"),
+            ("shared-skills/\\", "\\"),
+            ("shared-skills/.", "."),
             ("shared-skills/../../evil.txt", "../../evil.txt"),
             ("shared-skills/..\\..\\evil.txt", "..\\..\\evil.txt"),
             ("shared-skills//tmp/evil.txt", "/tmp/evil.txt"),
@@ -507,6 +573,19 @@ mod tests {
             assert!(
                 validated_dest_path(dest, name, rel).is_err(),
                 "{name} must be rejected"
+            );
+        }
+
+        #[cfg(windows)]
+        for (name, rel) in [
+            ("shared-skills/C:/evil.txt", "C:/evil.txt"),
+            ("shared-skills/C:\\evil.txt", "C:\\evil.txt"),
+            ("shared-skills/C:evil.txt", "C:evil.txt"),
+            ("shared-skills/\\\\server\\share\\evil.txt", "\\\\server\\share\\evil.txt"),
+        ] {
+            assert!(
+                validated_dest_path(dest, name, rel).is_err(),
+                "{name} must be rejected on Windows"
             );
         }
     }
@@ -522,5 +601,113 @@ mod tests {
             validated_dest_path(dest, "shared-skills/ok/", "ok/").unwrap(),
             dest.join("ok")
         );
+        assert_eq!(
+            validated_dest_path(dest, "shared-skills/ok\\", "ok\\").unwrap(),
+            dest.join("ok")
+        );
+    }
+
+    #[test]
+    fn extract_dir_writes_nothing_when_any_entry_escapes() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("traversal.zip");
+        write_zip_entries(
+            &zip_path,
+            &[
+                ("shared-skills/good/SKILL.md", Some(b"ok")),
+                ("shared-skills/../../evil.txt", Some(b"boom")),
+            ],
+        );
+
+        let dest_dir = temp.path().join("nested").join(SKILLS_DIR);
+        let file = fs::File::open(&zip_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let err = extract_dir(&mut archive, SKILLS_DIR, &dest_dir).unwrap_err();
+
+        assert!(err.contains("不安全路径"), "unexpected error: {err}");
+        assert!(!dest_dir.exists());
+        assert!(!temp.path().join("evil.txt").exists());
+    }
+
+    #[test]
+    fn extract_dir_handles_backslash_directory_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("backslash.zip");
+        write_zip_entries(
+            &zip_path,
+            &[
+                ("shared-skills/sub\\", None),
+                ("shared-skills/sub\\SKILL.md", Some(b"hello")),
+            ],
+        );
+
+        let dest_dir = temp.path().join(SKILLS_DIR);
+        let file = fs::File::open(&zip_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let count = extract_dir(&mut archive, SKILLS_DIR, &dest_dir).unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("sub").join("SKILL.md")).unwrap(),
+            "hello"
+        );
+    }
+
+    #[test]
+    fn import_bundle_rejects_malicious_skills_before_mutating_live_db() {
+        let temp = tempfile::tempdir().unwrap();
+        let live_store = TelemetryStore::in_memory();
+        {
+            let conn = live_store.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO mcp_access_logs (occurred_at, client_name, tool_name, summary, detail, success)
+                 VALUES ('2026-12-01T00:00:00.000Z', 'claude', 'session_start_inject', 'live', 'keep-live-db', 1)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let bundle_store = TelemetryStore::in_memory();
+        {
+            let conn = bundle_store.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO mcp_access_logs (occurred_at, client_name, tool_name, summary, detail, success)
+                 VALUES ('2026-12-02T00:00:00.000Z', 'claude', 'session_start_inject', 'bundle', 'from-malicious-bundle', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let bundle_db_path = temp.path().join("bundle.sqlite3");
+        {
+            let src_conn = bundle_store.conn.lock().unwrap();
+            let mut dst_conn = Connection::open(&bundle_db_path).unwrap();
+            let db_backup = backup::Backup::new(&src_conn, &mut dst_conn).unwrap();
+            db_backup
+                .run_to_completion(100, std::time::Duration::from_millis(50), None)
+                .unwrap();
+        }
+        let bundle_db_bytes = fs::read(&bundle_db_path).unwrap();
+
+        let zip_path = temp.path().join("malicious.zip");
+        write_zip_entries(
+            &zip_path,
+            &[
+                (DB_FILENAME, Some(&bundle_db_bytes)),
+                ("shared-skills/ok/SKILL.md", Some(b"ok")),
+                ("shared-skills/../../evil.txt", Some(b"boom")),
+            ],
+        );
+
+        let restore_root = temp.path().join("app-data");
+        let err = import_bundle_into_dir(&restore_root, &zip_path, &live_store)
+            .err()
+            .expect("malicious bundle must be rejected before mutating live DB");
+
+        assert!(err.contains("不安全路径"), "unexpected error: {err}");
+        let logs = live_store.mcp_access_logs(10).unwrap();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].detail.as_deref(), Some("keep-live-db"));
+        assert!(!restore_root.join(SKILLS_DIR).exists());
+        assert!(!temp.path().join("evil.txt").exists());
     }
 }
